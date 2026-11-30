@@ -18,7 +18,7 @@ jobs:
           java-version: "17"
           cache: gradle
       - name: Install native build tools
-        run: sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"'
       - name: Verify
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
