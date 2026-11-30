@@ -381,9 +381,10 @@ class LocalRecognizer internal constructor(
             result()
         }
 
-        internal fun acceptPcm16(samples: ShortArray): RecognitionResult = synchronized(lock) {
+        internal fun acceptPcm16(samples: ShortArray, quiet: Boolean = false): RecognitionResult = synchronized(lock) {
             // sherpa-onnx reads the array synchronously and releases its JNI elements before returning.
             val normalized = samples.normalizedPcm16(pcmBuffer)
+            if (quiet) normalized.amplifyQuietAudio()
             pcmBuffer = normalized
             feed(normalized)
             result()

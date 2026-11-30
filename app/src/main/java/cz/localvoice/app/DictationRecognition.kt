@@ -140,6 +140,7 @@ internal class DictationRecognition(
             verifyModel(choice.model)
             openSpeechModel(choice)
         } ?: return incomplete
+        val quiet = routedPrefix?.quiet == true
         val result = recognizer.use {
             val stream = tryPreview { it.openStream() } ?: return incomplete
             stream.use streamUse@{
@@ -153,11 +154,11 @@ internal class DictationRecognition(
                 for (chunk in input) {
                     coroutineContext.ensureActive()
                     if (overflow()) return@streamUse null
-                    val partial = tryPreview { stream.acceptPcm16(chunk) } ?: return incomplete
+                    val partial = tryPreview { stream.acceptPcm16(chunk, quiet) } ?: return incomplete
                     publish(partial)
                 }
                 coroutineContext.ensureActive()
-                if (overflow()) null else tryPreview { stream.finish() }
+                if (quiet || overflow()) null else tryPreview { stream.finish() }
             }
         }
         return SessionRecognition(choice, result, contextSamples)
@@ -221,6 +222,7 @@ internal class DictationRecognition(
         verifyModel: suspend (ModelSpec) -> Unit,
         detectLanguage: suspend (FloatArray) -> String?,
         previewLanguage: String? = null,
+        quietAudioStart: Int? = null,
         retireLiveCleanup: suspend () -> Unit,
     ): SessionRecognition {
         val reusable = preview?.takeIf { it.result != null && !overflow }
@@ -238,7 +240,17 @@ internal class DictationRecognition(
                 else preview?.choice ?: selectModel(config, null)
                 if (reusable != null && reusable.choice == choice) return@withLock reusable
                 if (config.semanticEnabled && !allowsLiveCleanup(config, choice.model)) retireLiveCleanup()
-                val decodeBounds = if (preview?.choice?.model?.streaming == true &&
+                val quiet = if (quietAudioStart != null && quietAudioStart < bounds.audio.first) {
+                    findConfirmedQuietSpeech(context, samples, quietAudioStart, bounds.audio.first)?.audio
+                } else null
+                val decodeBounds = if (quiet != null) {
+                    // The detector saw the original audio. Boost only the confirmed opening for decoding.
+                    for (from in quiet step 4_096) {
+                        coroutineContext.ensureActive()
+                        samples.amplifyQuietAudio(from, minOf(from + 4_096, quiet.last + 1))
+                    }
+                    bounds.copy(audio = quiet.first..bounds.audio.last)
+                } else if (preview?.choice?.model?.streaming == true &&
                     preview.choice.model.id != choice.model.id &&
                     choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
                 ) {

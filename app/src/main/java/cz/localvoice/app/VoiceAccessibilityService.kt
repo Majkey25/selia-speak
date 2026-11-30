@@ -859,6 +859,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             verifyModel = { verifyModel(running, it) },
             detectLanguage = { detectLanguage(running, it) },
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
+            quietAudioStart = running.quietAudioStart.takeIf { reusePreview },
         ) {
             withContext(Dispatchers.Main.immediate) { running.cleanup.retireWorker() }
         }
@@ -957,28 +958,58 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun recognizeWhileRecording(running: DictationSession, previewNeeded: Boolean): SessionRecognition? {
+        suspend fun stillListening() = withContext(Dispatchers.Main.immediate) {
+            session === running && state == State.LISTENING
+        }
+        fun selectPreviewModel(language: String?): RecognitionChoice? = try {
+            dictationRecognition.selectModel(running.config, language, allowAutomaticFallback = false)
+        } catch (_: MissingLanguageRouteException) {
+            null
+        }
         try {
             if (running.overflow) return null
+            var quietChoice: RecognitionChoice? = null
             val routedPrefix = if (running.config.routingEnabled) {
+                val checkQuiet: (suspend (FloatArray) -> SpeechGate.Bounds?)? =
+                    if (BuildConfig.DEBUG && quietRoutePreviewForTest.get() && previewNeeded &&
+                        running.config.hasStreamingRoute(ModelRepository(this)::isInstalled)) {
+                        { audio ->
+                            try {
+                                val recovered = findConfirmedQuietSpeech(this, audio)
+                                if (BuildConfig.DEBUG && recovered == null) {
+                                    Log.d("SeliaSpeakRouting", "quiet preview rejected by VAD")
+                                }
+                                if (recovered == null || !stillListening()) null else {
+                                    audio.amplifyQuietAudio()
+                                    val samples = audio.copyOfRange(recovered.routingStart, audio.size)
+                                    quietChoice = selectPreviewModel(detectLanguage(running, samples, provisional = true))
+                                        ?.takeIf { it.model.streaming }
+                                    recovered.takeIf { quietChoice != null }
+                                }
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    } else null
                 try {
-                    speechGate.readRoutedPrefix(AudioCapture.SAMPLE_RATE, running::nextPreviewSamples)
+                    speechGate.readRoutedPrefix(AudioCapture.SAMPLE_RATE, checkQuiet, running::nextPreviewSamples)
                 } catch (error: IllegalArgumentException) {
                     if (!running.overflow) throw error
                     return null
                 }
             } else null
             if (running.overflow) return null
-            val prefix = routedPrefix?.languageAudio()
+            val prefix = routedPrefix?.takeUnless { it.quiet }?.languageAudio()
             if (!previewNeeded) {
                 // A batch-only route has no preview to choose from the shorter prefix.
                 return prefix?.let { prepareRoutedOrukeet(running, it) }
             }
+            if (routedPrefix?.quiet == true && !stillListening()) return null
             val language = prefix?.let { audio ->
-                val stillListening = withContext(Dispatchers.Main.immediate) {
-                    session === running && state == State.LISTENING
-                }
                 // Early Stop uses the trimmed final recording for language detection.
-                if (!stillListening) return null
+                if (!stillListening()) return null
                 try {
                     detectLanguage(running, audio, provisional = true).also { label ->
                         if (BuildConfig.DEBUG) {
@@ -992,11 +1023,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     return null
                 }
             }
-            val choice = try {
-                dictationRecognition.selectModel(running.config, language, allowAutomaticFallback = false)
-            } catch (_: MissingLanguageRouteException) {
-                null
-            }
+            val choice = quietChoice ?: selectPreviewModel(language)
             running.previewRouteLanguage = choice?.language
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
@@ -1044,12 +1071,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                     withContext(Dispatchers.Main.immediate) {
                         if (session === running && state == State.LISTENING) {
                             val cleanupLanguage = if (liveCleanup) partial.language ?: choice.language.orEmpty() else null
+                            running.quietAudioStart = routedPrefix?.quietAudioStart
                             applyPreview(running, partial.text, cleanupLanguage)
                         }
                     }
                     lastText = partial.text
                 }
-            }
+            }.takeUnless { routedPrefix?.quiet == true }
         } finally {
             running.stopPreviewInput()
         }
@@ -1731,6 +1759,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val overflow: Boolean get() = previewInput.get() == PreviewInput.OVERFLOW
         var recognition: Deferred<SessionRecognition?>? = null
         var previewRouteLanguage: String? = null
+        var quietAudioStart: Int? = null
         val cleanup = LiveTextCleanup()
         var cleanupVerificationJob: Job? = null
         var keepOriginal: CompletableDeferred<Unit>? = null
@@ -1754,6 +1783,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     companion object {
         internal val nextReplayPcm16ForTest = AtomicReference<((ShortArray) -> Unit)?>(null)
+        internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val measureNextLiveCleanupForTest = AtomicBoolean(false)
         internal val deferCleanupVerificationForTest = AtomicBoolean(false)

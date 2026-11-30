@@ -34,14 +34,17 @@ class SpeechGate(
         sampleRate: Int,
         endExclusive: Int = samples.size,
         checkpoint: (() -> Unit)? = null,
+        startInclusive: Int = 0,
     ): Bounds? {
-        require(sampleRate > 0 && endExclusive in 1..samples.size) { "Invalid audio" }
-        val frames = SpeechFrames(samplesPerFrame(sampleRate))
-        frames.accept(samples, endExclusive, checkpoint)
+        require(sampleRate > 0 && startInclusive >= 0 && endExclusive in 1..samples.size && startInclusive < endExclusive) {
+            "Invalid audio"
+        }
+        val frames = SpeechFrames(samplesPerFrame(sampleRate), startSample = startInclusive)
+        frames.accept(samples, endExclusive, checkpoint, startInclusive)
         frames.finishFrame()
         if (frames.speechStart < 0) return null
         val padding = paddingSamples(sampleRate, frames.quietOnset)
-        val start = (frames.speechStart - padding).coerceAtLeast(0)
+        val start = (frames.speechStart - padding).coerceAtLeast(startInclusive)
         val remaining = endExclusive - frames.lastActiveEnd
         val end = frames.lastActiveEnd + minOf(padding, remaining)
         // Extra tail audio can preserve a word but should not trigger another language check.
@@ -49,19 +52,25 @@ class SpeechGate(
         return Bounds(start until end, routingEnd - start)
     }
 
-    internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int) {
+    internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int, val quietAudioStart: Int? = null) {
+        val quiet: Boolean get() = quietAudioStart != null
+
         fun languageAudio(): FloatArray =
             if (languageOffset == 0) previewAudio else previewAudio.copyOfRange(languageOffset, previewAudio.size)
     }
 
     internal suspend fun readLanguagePrefix(sampleRate: Int, nextChunk: suspend () -> FloatArray?): FloatArray =
-        readRoutedPrefix(sampleRate, nextChunk).languageAudio()
+        readRoutedPrefix(sampleRate, nextChunk = nextChunk).languageAudio()
 
-    internal suspend fun readRoutedPrefix(sampleRate: Int, nextChunk: suspend () -> FloatArray?): RoutedPrefix {
+    internal suspend fun readRoutedPrefix(
+        sampleRate: Int,
+        recoverQuietPrefix: (suspend (FloatArray) -> Bounds?)? = null,
+        nextChunk: suspend () -> FloatArray?,
+    ): RoutedPrefix {
         require(sampleRate > 0) { "Invalid sample rate" }
         val chunks = ArrayDeque<FloatArray>()
         val frameSize = samplesPerFrame(sampleRate)
-        val frames = SpeechFrames(frameSize)
+        val frames = SpeechFrames(frameSize, watchQuiet = recoverQuietPrefix != null)
         val padding = paddingSamples(sampleRate)
         val previewLead = sampleRate * 2L
         // A quiet opening can precede the onset used to choose a language.
@@ -70,6 +79,19 @@ class SpeechGate(
         var size = 0
         var bufferStart = 0
         var prefixStart = -1
+        var quietProbe = recoverQuietPrefix
+        fun copyFrom(first: Int): FloatArray {
+            val audio = FloatArray(size - first)
+            var skip = first - bufferStart
+            var offset = 0
+            for (chunk in chunks) {
+                val start = minOf(skip, chunk.size)
+                chunk.copyInto(audio, offset, start)
+                skip -= start
+                offset += chunk.size - start
+            }
+            return audio
+        }
         while (prefixStart < 0 || size - (frames.speechStart - padding).coerceAtLeast(0) < context) {
             val chunk = nextChunk() ?: break
             if (chunk.isEmpty()) continue
@@ -80,7 +102,20 @@ class SpeechGate(
                 if (frames.speechStart >= 0) {
                     prefixStart = (frames.speechStart - paddingSamples(sampleRate, frames.quietOnset)).coerceAtLeast(0)
                 } else {
-                    while (size - bufferStart - chunks.first().size >= leadIn) {
+                    val tentativeStart = frames.quietSpeechStart
+                    val recover = quietProbe
+                    if (recover != null && tentativeStart >= 0 && size - tentativeStart >= context) {
+                        // A single optional VAD check bounds work in rooms with continuous low noise.
+                        quietProbe = null
+                        val first = (tentativeStart - sampleRate / 2).coerceAtLeast(bufferStart)
+                        val audio = copyFrom(first)
+                        val recovered = recover(audio)
+                        if (recovered != null) {
+                            return RoutedPrefix(audio, recovered.routingStart, quietAudioStart = first)
+                        }
+                    }
+                    val retain = if (quietProbe == null) leadIn else maxOf(leadIn, context + sampleRate / 2)
+                    while (size - bufferStart - chunks.first().size >= retain) {
                         bufferStart += chunks.removeFirst().size
                     }
                 }
@@ -92,16 +127,7 @@ class SpeechGate(
             prefixStart = (frames.speechStart - paddingSamples(sampleRate, frames.quietOnset)).coerceAtLeast(0)
         }
         val previewStart = (prefixStart - previewLead).coerceAtLeast(0).toInt()
-        val audio = FloatArray(size - previewStart)
-        var skip = previewStart - bufferStart
-        var offset = 0
-        for (chunk in chunks) {
-            val start = minOf(skip, chunk.size)
-            chunk.copyInto(audio, offset, start)
-            skip -= start
-            offset += chunk.size - start
-        }
-        return RoutedPrefix(audio, prefixStart - previewStart)
+        return RoutedPrefix(copyFrom(previewStart), prefixStart - previewStart)
     }
 
     internal suspend fun readFinalLanguageWindow(
@@ -191,12 +217,17 @@ class SpeechGate(
         }
     }
 
-    private inner class SpeechFrames(private val frameSize: Int) {
-        private var position = 0
+    private inner class SpeechFrames(
+        private val frameSize: Int, private val watchQuiet: Boolean = false, startSample: Int = 0,
+    ) {
+        private var position = startSample
         private var frameSamples = 0
         private var sum = 0.0
         private var energy = 0.0
         private var runFrames = 0
+        private var quietRun = 0
+        var quietSpeechStart = -1
+            private set
         var speechStart = -1
             private set
         var lastActiveEnd = -1
@@ -204,8 +235,13 @@ class SpeechGate(
         var quietOnset = false
             private set
 
-        fun accept(samples: FloatArray, endExclusive: Int = samples.size, checkpoint: (() -> Unit)? = null) {
-            var start = 0
+        fun accept(
+            samples: FloatArray,
+            endExclusive: Int = samples.size,
+            checkpoint: (() -> Unit)? = null,
+            startInclusive: Int = 0,
+        ) {
+            var start = startInclusive
             while (start < endExclusive) {
                 checkpoint?.invoke()
                 val end = minOf(start + frameSize - frameSamples, endExclusive)
@@ -230,6 +266,10 @@ class SpeechGate(
             // A constant microphone offset does not contribute to speech energy.
             val mean = sum / frameSamples
             val rms = sqrt((energy / frameSamples - mean * mean).coerceAtLeast(0.0))
+            if (watchQuiet && speechStart < 0 && quietSpeechStart < 0) {
+                quietRun = if (rms >= QUIET_SPEECH_RMS) quietRun + 1 else 0
+                if (quietRun >= requiredFrames) quietSpeechStart = position - frameSamples - (quietRun - 1) * frameSize
+            }
             if (rms >= threshold) {
                 runFrames++
                 if (speechStart < 0) {

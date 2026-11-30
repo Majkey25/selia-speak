@@ -577,6 +577,133 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Test
+    fun previewsQuietEnglishBeforeStopInARoutedEditor() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("quietRoutedOverlay") == "true")
+        val expectPreview = args.getString("quietRoutedBaseline") != "true"
+        val mixed = args.getString("quietRoutedMixed") == "true"
+        val noise = args.getString("quietRoutedNoise") == "true"
+        require(!(mixed && noise))
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val rate = AudioCapture.SAMPLE_RATE
+        val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val quiet = FloatArray(fixture.size) { fixture[it] * 0.02f }
+        val quietAudio = if (noise) {
+            val seed = kotlin.random.Random(42)
+            FloatArray(6 * rate) { (seed.nextFloat() - 0.5f) * 0.002f }
+        } else FloatArray(rate / 2) + quiet + FloatArray(if (mixed) 4 * rate else rate)
+        check(runCatching { SpeechGate().trim(quietAudio, rate) }.exceptionOrNull() is IllegalArgumentException) {
+            "The quiet fixture reached the ordinary speech gate"
+        }
+        val audio = if (mixed || noise) quietAudio + fixture + FloatArray(rate) else quietAudio
+        val ordinaryStarted = java.util.concurrent.atomic.AtomicBoolean()
+        val pcm = publicFixturePcm16(audio)
+        val playbackDone = CompletableDeferred<Unit>()
+        var offset = 0
+        val replay: (ShortArray) -> Unit = { chunk ->
+            val count = minOf(chunk.size, pcm.size - offset)
+            pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+            chunk.fill(0, fromIndex = count)
+            offset += count
+            if ((mixed || noise) && offset > quietAudio.size) ordinaryStarted.set(true)
+            if (offset == pcm.size) playbackDone.complete(Unit)
+        }
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val editor = Intent(context, OverlayPowerEditorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                activeModelId = "moonshine-tiny-en-quantized", enabled = true, language = "en",
+                livePreview = true, routingEnabled = true, semanticEnabled = false,
+                detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+                routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to "zipformer-en-streaming"),
+                routingAutomaticFallback = false, routingFallbackOnLanguageChange = false,
+            ))
+            stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val undo = context.getString(R.string.undo_last_insertion)
+        var enabledQuietProbe = false
+        fun restored(node: AccessibilityNodeInfo) = node.text.toString() == "Before After" &&
+            node.textSelectionStart == 7 && node.textSelectionEnd == 7
+        fun inserted(node: AccessibilityNodeInfo): String {
+            val text = node.text.toString()
+            val caret = node.textSelectionEnd
+            if (caret !in 8..text.length || node.textSelectionStart != caret ||
+                !text.startsWith("Before ") || text.substring(caret) != " After") return ""
+            return text.substring(7, caret).wordsOnly()
+        }
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(editor)
+            Log.i("SeliaSpeakQA", "routed_overlay stage=waiting_for_service")
+            automation.awaitControl(start, 120_000L)
+            val field = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+            check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Before After")
+            }))
+            automation.awaitControl(start, editorMatches = { it.text.toString() == "Before After" })
+            val populated = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+            check(populated.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 7)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 7)
+            }))
+            val button = automation.awaitControl(start, editorMatches = ::restored)
+            if (expectPreview) {
+                check(VoiceAccessibilityService.quietRoutePreviewForTest.compareAndSet(false, true))
+                enabledQuietProbe = true
+            }
+            check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+            val logSince = System.currentTimeMillis()
+            val started = SystemClock.elapsedRealtime()
+            button.click()
+            automation.awaitControl(stop)
+            if (noise) {
+                automation.awaitRoutingLog(logSince, "quiet preview rejected by VAD")
+                automation.awaitControl(stop, editorMatches = ::restored)
+                check(!ordinaryStarted.get()) { "The test did not verify the editor during noise" }
+            }
+            if (expectPreview) {
+                automation.awaitControl(stop, editorMatches = { "country" in inserted(it) })
+                check(ordinaryStarted.get() == noise) { "The editor preview did not match the audio phase" }
+                Log.i("SeliaSpeakQA", "quiet_route stage=preview mixed=$mixed noise=$noise elapsed_ms=${SystemClock.elapsedRealtime() - started}")
+            }
+            withTimeout(audio.size * 1_000L / rate + 4_000L) { playbackDone.await() }
+            val stopButton = automation.awaitControl(stop, editorMatches = if (expectPreview) {
+                { "country" in inserted(it) }
+            } else ::restored)
+            val stopped = SystemClock.elapsedRealtime()
+            stopButton.click()
+            val undoButton = automation.awaitControl(undo, editorMatches = { inserted(it).isNotBlank() })
+            val words = inserted(checkNotNull(automation.windows.focusedTestEditor(context.packageName)))
+            val reference = if (mixed) "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE" else LOOPBACK_ENGLISH_REFERENCE
+            val edits = wordEdits(reference, words)
+            Log.i("SeliaSpeakQA", "quiet_route stage=commit mixed=$mixed noise=$noise edits=$edits stop_ms=${SystemClock.elapsedRealtime() - stopped}")
+            check(edits <= if (mixed) 4 else 2) { "Unexpected final quiet transcript error count $edits" }
+            undoButton.click()
+            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+        } finally {
+            VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
+            if (enabledQuietProbe) VoiceAccessibilityService.quietRoutePreviewForTest.set(false)
+            context.startActivity(Intent(editor).putExtra(OverlayPowerEditorActivity.CLOSE, true))
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (prefs.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
+                }
+            }
+        }
+    }
+
+    @Test
     fun cancelReleasesThePreparedBatchRouteAndRestartsDictation() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("batchRouteCancel") == "true")
         checkConfiguredOverlay(routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID), livePreview = false)

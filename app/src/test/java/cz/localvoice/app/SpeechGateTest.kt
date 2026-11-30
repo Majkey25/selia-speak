@@ -161,6 +161,19 @@ class SpeechGateTest {
         assertEquals(19_840, gate.trim(samples, 16_000).size)
     }
 
+    @Test fun subrangeBoundsStayInRecordingCoordinates() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val prefix = tone(3_201, 0.1f)
+        val region = FloatArray(8_000).apply { fillTone(2_000, 5_800, 0.02f) }
+        val samples = prefix + region + tone(4_000, 0.1f)
+        val expected = gate.speechRange(region, rate)
+        val actual = checkNotNull(gate.findSpeechRange(samples, rate, prefix.size + region.size, startInclusive = prefix.size))
+
+        assertEquals((prefix.size + expected.audio.first)..(prefix.size + expected.audio.last), actual.audio)
+        assertEquals(prefix.size + expected.routingStart, actual.routingStart)
+        assertEquals(expected.routingSamples, actual.routingSamples)
+    }
+
     @Test fun quieterFramesCanContinueAClearSpeechOnset() = runBlocking<Unit> {
         val samples = FloatArray(98_304)
         samples.fillTone(32_000, 33_920, 0.006f)
@@ -222,6 +235,40 @@ class SpeechGateTest {
             close()
         }
         assertContentEquals(phrase, gate.readLanguagePrefix(16_000) { short.receiveCatching().getOrNull() })
+    }
+
+    @Test fun confirmedQuietPreviewKeepsTheOriginalRecordingAndLaterChunks() = runBlocking<Unit> {
+        val rate = AudioCapture.SAMPLE_RATE
+        val quiet = tone(rate / 4, 0.001f)
+        val chunks = ArrayDeque(List(24) { FloatArray(rate / 4) } + List(13) { quiet })
+        var probes = 0
+        val result = gate.readRoutedPrefix(rate, recoverQuietPrefix = { preview ->
+            probes++
+            assertEquals(rate * 7 / 2, preview.size)
+            assertFailsWith<IllegalArgumentException> { gate.trim(preview, rate) }
+            for (index in preview.indices) preview[index] *= 16f
+            SpeechGate.Bounds(preview.indices, rate * 3, rate / 2)
+        }) { chunks.removeFirstOrNull() }
+
+        assertTrue(result.quiet)
+        assertEquals(1, probes)
+        assertEquals(rate * 3, result.languageAudio().size)
+        assertEquals(0.016f, result.languageAudio().max())
+        assertEquals(0.001f, quiet.max())
+        assertSame(quiet, chunks.removeFirst())
+    }
+
+    @Test fun rejectingQuietNoiseAllowsNormalSpeechAndDoesNotRetryDuringTheSameRecording() = runBlocking<Unit> {
+        val rate = AudioCapture.SAMPLE_RATE
+        val quiet = tone(rate / 4, 0.001f)
+        val ordinary = tone(rate / 4, 0.1f)
+        val chunks = ArrayDeque(List(32) { quiet } + List(12) { ordinary })
+        var probes = 0
+        val result = gate.readRoutedPrefix(rate, recoverQuietPrefix = { probes++; null }) { chunks.removeFirstOrNull() }
+
+        assertEquals(1, probes)
+        assertFalse(result.quiet)
+        assertEquals(0.1f, result.languageAudio().max())
     }
 
     @Test fun routingAndFinalDetectionAgreeWhenChunksStraddleAudioFrames() = runBlocking<Unit> {

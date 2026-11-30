@@ -5280,6 +5280,49 @@ adb -s DEVICE shell am instrument -w -e quietSpeech true -e quietSpeechHoldout t
 adb -s DEVICE logcat -d -v raw -s SeliaQuietSpeech:I '*:S'
 ```
 
+#### Experimental live preview for quiet routed speech
+
+On the offline USB-powered Huawei YAL-L21, the debug replay supplied the
+pinned English fixture at 2% of its original amplitude with 500 ms of leading
+silence. The ordinary speech gate rejected it. The configuration assigned
+English to Zipformer and Czech to Orukeet, with VoxLingua and Live Preview on.
+The Preview 2 source build kept the editor unchanged until Stop, then committed
+all 17 reference words in 3.013 s. The experimental build showed part of the
+quiet sentence in the same editor 6.643 s after Start, before Stop, and
+committed all 17 words 2.745 s after Stop. Undo restored the text and caret.
+
+The experiment allows one Silero check after a low-energy onset and about
+three seconds of retained audio. A rejected or unroutable window leaves the
+ordinary preview reader running. The accepted quiet preview uses peak-limited
+gain in a separate buffer. Stop still chooses a route from captured audio. If
+ordinary speech follows, the debug path rechecks the earlier span before
+adding it to final decoding. The first prototype showed the quiet preview but
+discarded its entire 17-word sentence when a normal-volume sentence followed.
+The revised build showed the quiet preview at 6.652 s and committed both
+sentences with all 34 words intact 3.603 s after Stop. The later sentence
+followed four seconds of silence. Undo restored the original editor.
+In the noise control, Silero rejected six seconds of seeded noise and the
+editor stayed unchanged until the normal-volume English sample. That sample
+showed a preview and committed all 17 words 0.747 s after Stop. The test
+restored the field with Undo and verified the original app settings afterward.
+
+This remains a debug instrumentation experiment. The mixed-input recheck can
+still cut across a VAD confirmation sequence or retain background inside an
+energy-derived speech span. The replay uses paced PCM and Android's real editor.
+It does not establish quiet microphone performance or battery discharge.
+The experimental debug APK SHA-256 was
+`d222f8e5e4ca11d4d7600fe23fb1e6423969806193fa0a339d16c4aecef80823`.
+
+Stage `files/parakeet-en.wav` and use the same keyboard, permissions and
+service setup as the floating-microphone routing tests. Install Moonshine Tiny,
+Zipformer, Orukeet and VoxLingua. Add `-e quietRoutedBaseline true` to run
+without the experimental preview. Add `-e quietRoutedMixed true` for a later
+normal-volume sentence, or `-e quietRoutedNoise true` for the seeded-noise control.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e quietRoutedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#previewsQuietEnglishBeforeStopInARoutedEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Quiet microphone loopback on Huawei
 
 On YAL-L21 with Android 10, the two pinned Czech and English clips played
