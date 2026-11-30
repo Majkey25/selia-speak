@@ -3361,6 +3361,46 @@ the phone had an active default network.
 adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Short batch dictation alongside a streaming route
+
+With Czech assigned to streaming Nemotron and English to batch Parakeet TDT
+v3, the Huawei debug relay supplied the same pinned English PCM to the
+floating microphone on both builds. Live Preview was enabled. VoxLingua
+identified the 50,304-sample prefix as English, and the editor stayed unchanged
+before Stop. The baseline reused that prefix choice and skipped final language
+detection. The updated build classified the final window and selected the
+same English route. Both builds wrote all 17 reference words with the correct
+caret, and Undo restored the field. Insertion took 5.363 s on the baseline and
+5.283 s on the updated build in these individual runs.
+
+The focused test failed on the baseline because the final detector event was
+missing. It passed on the updated build. The debug APK hashes were
+`73113ce399200f556ffb62309431d55b6983857ea56480b17c029dc2c09bbd7b` and
+`26be07c72366156f5544410973f48082cad3fc929b982b7c14e0352af926d3c1`.
+The phone was on USB without a default network. The paired regression uses
+paced PCM through Android's editor and the production routing service.
+
+The updated build also passed with the phone's speaker and microphone at
+media volume 10 of 15. VoxLingua classified the final window as English.
+Parakeet inserted all 17 words 5.074 s after Stop, and Undo restored the text
+and caret. The test finished in 12.272 s. Device settings and APKs were restored.
+
+A separate paced PCM control on the updated build showed Orukeet's Czech
+preview before Cancel and before Stop. Zipformer showed the English preview
+before Stop. The final Czech transcript had one edit in 11 words, with both
+boundary words correct. English matched all 17 words. Cancel and Undo restored
+the original text and caret. This control finished in 34.916 s on Huawei.
+
+Stage `files/parakeet-en.wav` and use the same keyboard, permissions and
+service setup as the floating-microphone routing test above. Install
+Moonshine Tiny, Nemotron, Parakeet TDT v3 and VoxLingua before running.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e shortMixedBatch true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#rechecksTheShortBatchRouteAtStopWhenAnotherRouteStreams' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `routedPcmReplay` for the speaker and microphone run.
+
 #### Orukeet with batch routes
 
 The original test build

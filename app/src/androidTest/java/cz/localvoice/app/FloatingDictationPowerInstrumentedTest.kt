@@ -571,6 +571,12 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Test
+    fun rechecksTheShortBatchRouteAtStopWhenAnotherRouteStreams() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("shortMixedBatch") == "true")
+        checkConfiguredOverlay(routes = mapOf("cs" to "nemotron-3-5-streaming-560ms-int8", "en" to "parakeet-tdt-v3-int8"))
+    }
+
+    @Test
     fun cancelReleasesThePreparedBatchRouteAndRestartsDictation() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("batchRouteCancel") == "true")
         checkConfiguredOverlay(routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID), livePreview = false)
@@ -760,8 +766,9 @@ class FloatingDictationPowerInstrumentedTest {
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
+        val shortMixedBatch = auditArguments.getString("shortMixedBatch") == "true"
         val earlyOriginal = auditArguments.getString("routedEarlyOriginal") == "true"
-        require(!replayRoutingAudio || continuousBilingual || routed && (finalRouteChange || reverseRouteChange ||
+        require(!replayRoutingAudio || continuousBilingual || routed && (shortMixedBatch || finalRouteChange || reverseRouteChange ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
         val contextualFixture = configure != null && !routed && maxFieldLength == null && !continuousBilingual
@@ -1262,6 +1269,11 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 automation.awaitControl(startLabel, 5_000, without = undoLabel, editorMatches = ::restored)
                 Log.i("SeliaSpeakQA", "routed_overlay stage=late_live_restored original_text_and_caret=true")
+            } else if (shortMixedBatch) {
+                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                record("en", english, stopLabel, matches = { it.trim() == LOOPBACK_ENGLISH_REFERENCE },
+                    previewExpected = false, routingLogBeforeEnd = "preview batch route language=en",
+                    routingLogAfterEnd = "final detector language=en")
             } else if (maxFieldLength != null) {
                 val editorLimit = if (maxFieldLength == MAX_FIELD_CHARS) -1 else maxFieldLength
                 check(populated.maxTextLength == editorLimit && original.length == maxFieldLength) {

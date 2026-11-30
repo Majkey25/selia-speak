@@ -312,10 +312,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         val original = FieldSnapshot.from(facts)
         val livePreviewRequested = config.livePreview && original.selectedText.isEmpty()
-        val streamingPreviewNeeded = livePreviewRequested &&
-            (if (config.routingEnabled) config.hasStreamingRoute(repository::isInstalled) else selected.streaming)
-        val previewNeeded = streamingPreviewNeeded ||
-            livePreviewRequested && config.routingEnabled && config.hasLivePreviewRoute(repository::isInstalled)
+        val previewNeeded = livePreviewRequested &&
+            (if (config.routingEnabled) config.hasLivePreviewRoute(repository::isInstalled) else selected.streaming)
         val directOrukeet = !config.routingEnabled && selected.id == ModelCatalog.ORUKEET_MODEL_ID
         val orukeetPreview = livePreviewRequested && directOrukeet
         val routedOrukeet = config.routingEnabled && original.selectedText.isEmpty() &&
@@ -336,8 +334,8 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (previewNeeded || routedOrukeet) {
                 running.recognition = scope.async(Dispatchers.Default) {
                     if (previewNeeded) dictationRecognition.nativeWork.withLock {
-                        recognizeWhileRecording(running, previewNeeded = true, streamingPreviewNeeded)
-                    } else recognizeWhileRecording(running, previewNeeded = false, streamingPreviewNeeded = false)
+                        recognizeWhileRecording(running, previewNeeded = true)
+                    } else recognizeWhileRecording(running, previewNeeded = false)
                 }
                 running.recognition?.invokeOnCompletion { error ->
                     if (error != null && error !is CancellationException) scope.launch {
@@ -830,6 +828,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             val language = if (openOrukeet != null) openOrukeet.checkLanguageWithVoxLingua(detector, samples)
             else SpeechLanguageDetector(this, detector).use { it.detect(samples) }
             coroutineContext.ensureActive()
+            if (BuildConfig.DEBUG && !provisional && openOrukeet == null) {
+                Log.d("SeliaSpeakRouting", "final detector language=$language")
+            }
             language
         } catch (error: CancellationException) {
             throw error
@@ -955,9 +956,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         null // A failed preview can still leave a usable full recording.
     }
 
-    private suspend fun recognizeWhileRecording(
-        running: DictationSession, previewNeeded: Boolean, streamingPreviewNeeded: Boolean,
-    ): SessionRecognition? {
+    private suspend fun recognizeWhileRecording(running: DictationSession, previewNeeded: Boolean): SessionRecognition? {
         try {
             if (running.overflow) return null
             val routedPrefix = if (running.config.routingEnabled) {
@@ -1027,11 +1026,13 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (choice == null || !running.config.livePreview || !choice.model.streaming ||
                 running.draft.original.selectedText.isNotEmpty()) {
                 if (prefix != null && choice == null) {
-                    prepareRoutedOrukeet(running, prefix, previewPrepared = true)?.let { return it }
+                    return prepareRoutedOrukeet(running, prefix, previewPrepared = true)
                 }
-                // A phrase-only setup has no preview to reuse when the early label picks a batch model.
-                if (!streamingPreviewNeeded) return null
-                return choice?.let { SessionRecognition(it, null, prefix?.size ?: 0) }
+                if (BuildConfig.DEBUG && choice != null && !choice.model.streaming) {
+                    Log.d("SeliaSpeakRouting", "preview batch route language=${choice.language}")
+                }
+                // A route that cannot preview leaves the decision to the final audio.
+                return null
             }
             val liveCleanup = running.cleanup.worker != null && dictationRecognition.allowsLiveCleanup(running.config, choice.model)
             var lastText = ""
