@@ -859,7 +859,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             verifyModel = { verifyModel(running, it) },
             detectLanguage = { detectLanguage(running, it) },
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
-            quietAudioStart = running.quietAudioStart.takeIf { reusePreview },
+            quietWindow = running.quietWindow.takeIf { reusePreview },
         ) {
             withContext(Dispatchers.Main.immediate) { running.cleanup.retireWorker() }
         }
@@ -1007,6 +1007,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                 return prefix?.let { prepareRoutedOrukeet(running, it) }
             }
             if (routedPrefix?.quiet == true && !stillListening()) return null
+            if (BuildConfig.DEBUG && routedPrefix?.quiet == true) {
+                Log.d("SeliaSpeakRouting", "quiet preview route language=${quietChoice?.language}")
+            }
             val language = prefix?.let { audio ->
                 // Early Stop uses the trimmed final recording for language detection.
                 if (!stillListening()) return null
@@ -1071,7 +1074,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     withContext(Dispatchers.Main.immediate) {
                         if (session === running && state == State.LISTENING) {
                             val cleanupLanguage = if (liveCleanup) partial.language ?: choice.language.orEmpty() else null
-                            running.quietAudioStart = routedPrefix?.quietAudioStart
+                            running.quietWindow = routedPrefix?.quietWindow
                             applyPreview(running, partial.text, cleanupLanguage)
                         }
                     }
@@ -1759,7 +1762,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val overflow: Boolean get() = previewInput.get() == PreviewInput.OVERFLOW
         var recognition: Deferred<SessionRecognition?>? = null
         var previewRouteLanguage: String? = null
-        var quietAudioStart: Int? = null
+        var quietWindow: IntRange? = null
         val cleanup = LiveTextCleanup()
         var cleanupVerificationJob: Job? = null
         var keepOriginal: CompletableDeferred<Unit>? = null

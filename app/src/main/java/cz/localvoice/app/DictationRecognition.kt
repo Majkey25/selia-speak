@@ -222,7 +222,7 @@ internal class DictationRecognition(
         verifyModel: suspend (ModelSpec) -> Unit,
         detectLanguage: suspend (FloatArray) -> String?,
         previewLanguage: String? = null,
-        quietAudioStart: Int? = null,
+        quietWindow: IntRange? = null,
         retireLiveCleanup: suspend () -> Unit,
     ): SessionRecognition {
         val reusable = preview?.takeIf { it.result != null && !overflow }
@@ -240,8 +240,17 @@ internal class DictationRecognition(
                 else preview?.choice ?: selectModel(config, null)
                 if (reusable != null && reusable.choice == choice) return@withLock reusable
                 if (config.semanticEnabled && !allowsLiveCleanup(config, choice.model)) retireLiveCleanup()
-                val quiet = if (quietAudioStart != null && quietAudioStart < bounds.audio.first) {
-                    findConfirmedQuietSpeech(context, samples, quietAudioStart, bounds.audio.first)?.audio
+                val quiet = if (quietWindow != null && quietWindow.first < bounds.audio.first) {
+                    try {
+                        findConfirmedQuietSpeech(
+                            context, samples, quietWindow.first, quietWindow.last + 1, openingEnd = bounds.audio.first,
+                        )?.audio
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // The optional quiet recheck must not invalidate the ordinary speech range.
+                        null
+                    }
                 } else null
                 val decodeBounds = if (quiet != null) {
                     // The detector saw the original audio. Boost only the confirmed opening for decoding.

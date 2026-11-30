@@ -251,6 +251,7 @@ class SpeechGateTest {
         }) { chunks.removeFirstOrNull() }
 
         assertTrue(result.quiet)
+        assertEquals((rate * 11 / 2) until rate * 9, result.quietWindow)
         assertEquals(1, probes)
         assertEquals(rate * 3, result.languageAudio().size)
         assertEquals(0.016f, result.languageAudio().max())

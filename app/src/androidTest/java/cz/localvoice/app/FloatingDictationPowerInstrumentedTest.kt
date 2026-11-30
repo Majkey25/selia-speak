@@ -581,17 +581,24 @@ class FloatingDictationPowerInstrumentedTest {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("quietRoutedOverlay") == "true")
         val expectPreview = args.getString("quietRoutedBaseline") != "true"
-        val mixed = args.getString("quietRoutedMixed") == "true"
+        val gapNoise = args.getString("quietRoutedGapNoise") == "true"
+        val mixed = gapNoise || args.getString("quietRoutedMixed") == "true"
         val noise = args.getString("quietRoutedNoise") == "true"
+        val microphoneDb = args.getString("quietRoutedMicDb")?.toInt()
         require(!(mixed && noise))
+        require(microphoneDb == null || microphoneDb in -60..-1 && !mixed && !noise && expectPreview)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val rate = AudioCapture.SAMPLE_RATE
         val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
         val quiet = FloatArray(fixture.size) { fixture[it] * 0.02f }
+        val seed = kotlin.random.Random(42)
+        val noiseGap = if (gapNoise) rate else 0
         val quietAudio = if (noise) {
-            val seed = kotlin.random.Random(42)
             FloatArray(6 * rate) { (seed.nextFloat() - 0.5f) * 0.002f }
+        } else if (gapNoise) {
+            FloatArray(rate / 2) + quiet + FloatArray(noiseGap) +
+                FloatArray(4 * rate) { (seed.nextFloat() - 0.5f) * 0.002f }
         } else FloatArray(rate / 2) + quiet + FloatArray(if (mixed) 4 * rate else rate)
         check(runCatching { SpeechGate().trim(quietAudio, rate) }.exceptionOrNull() is IllegalArgumentException) {
             "The quiet fixture reached the ordinary speech gate"
@@ -599,6 +606,14 @@ class FloatingDictationPowerInstrumentedTest {
         val audio = if (mixed || noise) quietAudio + fixture + FloatArray(rate) else quietAudio
         val ordinaryStarted = java.util.concurrent.atomic.AtomicBoolean()
         val pcm = publicFixturePcm16(audio)
+        val noiseStart = rate + quiet.size + noiseGap
+        val noisePreserved = CompletableDeferred<Boolean>()
+        val observeNoise: (RecognitionChoice, CapturedSpeech) -> Unit = { _, speech ->
+            val unchanged = (noiseStart until noiseStart + 4 * rate).all { index ->
+                speech.samples[index] == pcm[index].toFloat() / 32_768f
+            }
+            noisePreserved.complete(unchanged)
+        }
         val playbackDone = CompletableDeferred<Unit>()
         var offset = 0
         val replay: (ShortArray) -> Unit = { chunk ->
@@ -630,6 +645,7 @@ class FloatingDictationPowerInstrumentedTest {
         val stop = context.getString(R.string.dictation_finish)
         val undo = context.getString(R.string.undo_last_insertion)
         var enabledQuietProbe = false
+        var noiseObserverInstalled = false
         fun restored(node: AccessibilityNodeInfo) = node.text.toString() == "Before After" &&
             node.textSelectionStart == 7 && node.textSelectionEnd == 7
         fun inserted(node: AccessibilityNodeInfo): String {
@@ -660,11 +676,25 @@ class FloatingDictationPowerInstrumentedTest {
                 check(VoiceAccessibilityService.quietRoutePreviewForTest.compareAndSet(false, true))
                 enabledQuietProbe = true
             }
-            check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+            if (gapNoise) {
+                check(DictationRecognition.observeBatchAudioForTest == null)
+                DictationRecognition.observeBatchAudioForTest = observeNoise
+                noiseObserverInstalled = true
+            }
+            if (microphoneDb == null) {
+                check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+            }
             val logSince = System.currentTimeMillis()
             val started = SystemClock.elapsedRealtime()
             button.click()
             automation.awaitControl(stop)
+            if (microphoneDb != null) {
+                val gain = 10f.pow(microphoneDb / 20f)
+                withTimeout(fixture.size * 1_000L / rate + 4_000L) {
+                    playPublicFixture(FloatArray(fixture.size) { fixture[it] * gain })
+                }
+                automation.awaitRoutingLog(logSince, "quiet preview route language=en")
+            }
             if (noise) {
                 automation.awaitRoutingLog(logSince, "quiet preview rejected by VAD")
                 automation.awaitControl(stop, editorMatches = ::restored)
@@ -675,7 +705,9 @@ class FloatingDictationPowerInstrumentedTest {
                 check(ordinaryStarted.get() == noise) { "The editor preview did not match the audio phase" }
                 Log.i("SeliaSpeakQA", "quiet_route stage=preview mixed=$mixed noise=$noise elapsed_ms=${SystemClock.elapsedRealtime() - started}")
             }
-            withTimeout(audio.size * 1_000L / rate + 4_000L) { playbackDone.await() }
+            if (microphoneDb == null) {
+                withTimeout(audio.size * 1_000L / rate + 4_000L) { playbackDone.await() }
+            }
             val stopButton = automation.awaitControl(stop, editorMatches = if (expectPreview) {
                 { "country" in inserted(it) }
             } else ::restored)
@@ -689,9 +721,15 @@ class FloatingDictationPowerInstrumentedTest {
             check(edits <= if (mixed) 4 else 2) { "Unexpected final quiet transcript error count $edits" }
             undoButton.click()
             automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            if (gapNoise) {
+                val preserved = withTimeout(1_000L) { noisePreserved.await() }
+                Log.i("SeliaSpeakQA", "quiet_route stage=gap noise_preserved=$preserved")
+                check(preserved) { "The decoder amplified unrelated noise between the two sentences" }
+            }
         } finally {
             VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
             if (enabledQuietProbe) VoiceAccessibilityService.quietRoutePreviewForTest.set(false)
+            if (noiseObserverInstalled) DictationRecognition.observeBatchAudioForTest = null
             context.startActivity(Intent(editor).putExtra(OverlayPowerEditorActivity.CLOSE, true))
             info.flags = flags
             automation.serviceInfo = info

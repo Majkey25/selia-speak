@@ -5306,18 +5306,33 @@ editor stayed unchanged until the normal-volume English sample. That sample
 showed a preview and committed all 17 words 0.747 s after Stop. The test
 restored the field with Undo and verified the original app settings afterward.
 
-This remains a debug instrumentation experiment. The mixed-input recheck can
-still cut across a VAD confirmation sequence or retain background inside an
-energy-derived speech span. The replay uses paced PCM and Android's real editor.
-It does not establish quiet microphone performance or battery discharge.
-The experimental debug APK SHA-256 was
+These initial replays used the debug APK with SHA-256
 `d222f8e5e4ca11d4d7600fe23fb1e6423969806193fa0a339d16c4aecef80823`.
+The final recheck now uses the same original sample window that passed VAD
+for the preview. It extends gain only until a sustained low-confidence
+pause, with up to 500 ms of context. The gain stops before the ordinary
+speech range, and later samples stay unchanged.
+The check can still amplify background within the retained context.
+The experiment is available only through debug instrumentation.
+
+The paired noise-gap replay used the same PCM16 input in the Android editor.
+The initial build amplified the middle of the four-second noise interval.
+The corrected build preserved all 64,000 noise samples exactly, displayed
+quiet speech at 6.678 s from Start and committed both sentences with zero
+word edits 3.601 s after Stop. Both builds committed all 34 words and Undo
+restored the field and caret. This deterministically tests decoder input.
 
 Stage `files/parakeet-en.wav` and use the same keyboard, permissions and
 service setup as the floating-microphone routing tests. Install Moonshine Tiny,
 Zipformer, Orukeet and VoxLingua. Add `-e quietRoutedBaseline true` to run
 without the experimental preview. Add `-e quietRoutedMixed true` for a later
 normal-volume sentence, or `-e quietRoutedNoise true` for the seeded-noise control.
+Use `-e quietRoutedGapNoise true` for quiet speech, one second of silence,
+four seconds of seeded noise, then the same utterance at normal volume.
+Use `-e quietRoutedMicDb -21` on the Huawei at media volume 10 of 15 to play
+the pinned English WAV through its speaker and capture it with the service's
+microphone. The test requires the quiet English route, visible text before
+Stop, committed text, and Undo restoring the field and caret.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e quietRoutedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#previewsQuietEnglishBeforeStopInARoutedEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
@@ -5361,8 +5376,34 @@ recordings. The microphone signal path already contributed to the loss on
 these inputs. The experiment did not isolate the acoustic room, speaker, or
 recorder processing from one another.
 
+A later run used debug APK SHA-256
+`a0367e4f10e114f975203fa6078decb961698d7807c5353054a18c7c5442a00a`
+with the same hardware loopback, USB power and no default network. The test
+replayed each microphone recording through the live prefix reader in its
+original chunk sizes. At −21 dB, the English prefix passed quiet confirmation
+after 49,152 of 83,200 samples. VoxLingua chose English and Zipformer. The
+ordinary gate rejected the full recording, and quiet recovery followed by
+routing and decoding matched all 17 words. Czech at −21 dB had no live
+prefix and its recovered recording had no configured route. Both −24 dB
+captures and the silence and tone-burst controls yielded no prefix or final
+transcript. At 0 dB the ordinary path matched both reference transcripts.
+At −18 dB the ordinary path made two English and 11 Czech word edits.
+These observations vary from the earlier run and cover two fixed clips.
+
+In two separate tests, the floating microphone captured the −21 dB English
+clip from the Huawei speaker. Android audio policy confirmed the built-in
+microphone was active during the repeat. The quiet route selected Zipformer
+and the first field text appeared at 5.606 and 5.990 s from Start, with Stop
+still visible. The final field had all 17 words at 3.106 and 3.060 s after
+Stop. Undo restored the original text and caret in both runs. These tests
+and the final noise-gap replay used debug APK SHA-256
+`14e6362210972da77ed91e68797344691ca9bf1914f638b8b8dedc33b02ca7eb`.
+Spontaneous speech and discharge on battery remain unverified.
+
 Stage the pinned fixtures and models used above, grant microphone access
 in Android settings, use the built-in speaker, and disconnect networking.
+Add `-e quietAcousticLivePrefix true` to replay the actual microphone
+chunks through the experimental prefix reader.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0,-12,-24,-36 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#measuresQuietSpeechThroughTheHardwareMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner

@@ -2508,6 +2508,7 @@ class AcousticLoopbackInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("quietAcoustic") == "true")
         val probeSpeechAdmission = arguments.getString("quietAcousticAdmissionProbe") == "true"
+        val probeQuietPreview = arguments.getString("quietAcousticLivePrefix") == "true"
         val levels = arguments.getString("quietPlaybackDb", "0,-12,-24,-36").split(',').map(String::toInt)
         require(levels.size in 1..6 && 0 in levels && levels.all { it in -60..0 } && levels.distinct().size == levels.size)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -2544,6 +2545,36 @@ class AcousticLoopbackInstrumentedTest {
                 reportSpeechAdmission("${language}_digital", samples, gate.speechRange(samples, rate))
             }
         }
+        suspend fun reportQuietPrefix(input: String, pcm: FloatArray, chunks: List<Int>) {
+            if (!probeQuietPreview) return
+            check(chunks.sum() == pcm.size) { "Replay must contain every microphone sample" }
+            val remaining = chunks.iterator()
+            var received = 0
+            var checks = 0
+            val prefix = try {
+                gate.readRoutedPrefix(rate, recoverQuietPrefix = { samples ->
+                    checks++
+                    findConfirmedQuietSpeech(context, samples)?.also { samples.amplifyQuietAudio() }
+                }) {
+                    if (!remaining.hasNext()) null else {
+                        val first = received
+                        received += remaining.next()
+                        pcm.copyOfRange(first, received)
+                    }
+                }
+            } catch (error: IllegalArgumentException) {
+                if (error.message != "No speech detected") throw error
+                null
+            }
+            val language = prefix?.takeIf { it.quiet }?.let {
+                checkNotNull(repository.acquireVerified(detector)).use { _ ->
+                    SpeechLanguageDetector(context, detector).use { engine -> engine.detect(it.languageAudio()) }
+                }
+            }
+            Log.i("SeliaQuietAcoustic", "live_prefix input=$input checks=$checks kind=" +
+                "${if (prefix == null) "none" else if (prefix.quiet) "quiet" else "ordinary"} " +
+                "received=$received captured=${pcm.size} language=$language route=${routes[language]}")
+        }
         var audibleEnglish = false
         suspend fun recognize(pcm: FloatArray, bounds: SpeechGate.Bounds, config: SpeakConfig): SessionRecognition? =
             DictationModelFiles(repository::acquireVerified).use { models ->
@@ -2572,8 +2603,10 @@ class AcousticLoopbackInstrumentedTest {
             }
             var silencePeak = 0.0
             for ((name, control) in listOf("silence" to silence, "clicks" to clicks)) {
-                val pcm = recordPublicFixture(context, control)
+                val chunks = mutableListOf<Int>()
+                val pcm = recordPublicFixture(context, control, onChunk = if (probeQuietPreview) ({ chunks.add(it) }) else null)
                 val ordinary = gate.findSpeechRange(pcm, rate)
+                reportQuietPrefix(name, pcm, chunks)
                 reportSpeechAdmission(name, pcm, ordinary)
                 var peak = 0.0
                 var peakDc = 0.0
@@ -2603,9 +2636,11 @@ class AcousticLoopbackInstrumentedTest {
                     val (source, reference) = fixture
                     val gain = 10.0.pow(level / 20.0).toFloat() * if (language == "cs") CZECH_LOOPBACK_GAIN else 1f
                     val playback = FloatArray(source.size) { (source[it] * gain).coerceIn(-1f, 1f) }
-                    val pcm = recordPublicFixture(context, playback)
+                    val chunks = mutableListOf<Int>()
+                    val pcm = recordPublicFixture(context, playback, onChunk = if (probeQuietPreview) ({ chunks.add(it) }) else null)
                     val rms = kotlin.math.sqrt(pcm.sumOf { (it * it).toDouble() } / pcm.size)
                     val ordinary = gate.findSpeechRange(pcm, rate)
+                    reportQuietPrefix("${language}_$level", pcm, chunks)
                     reportSpeechAdmission("${language}_mic_$level", pcm, ordinary)
                     val started = SystemClock.elapsedRealtime()
                     val bounds = ordinary ?: recoverQuietSpeech(context, pcm)

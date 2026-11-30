@@ -52,8 +52,8 @@ class SpeechGate(
         return Bounds(start until end, routingEnd - start)
     }
 
-    internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int, val quietAudioStart: Int? = null) {
-        val quiet: Boolean get() = quietAudioStart != null
+    internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int, val quietWindow: IntRange? = null) {
+        val quiet: Boolean get() = quietWindow != null
 
         fun languageAudio(): FloatArray =
             if (languageOffset == 0) previewAudio else previewAudio.copyOfRange(languageOffset, previewAudio.size)
@@ -111,7 +111,7 @@ class SpeechGate(
                         val audio = copyFrom(first)
                         val recovered = recover(audio)
                         if (recovered != null) {
-                            return RoutedPrefix(audio, recovered.routingStart, quietAudioStart = first)
+                            return RoutedPrefix(audio, recovered.routingStart, quietWindow = first until size)
                         }
                     }
                     val retain = if (quietProbe == null) leadIn else maxOf(leadIn, context + sampleRate / 2)

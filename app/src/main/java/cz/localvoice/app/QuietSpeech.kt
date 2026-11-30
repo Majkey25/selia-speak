@@ -85,6 +85,7 @@ internal suspend fun recoverQuietSpeech(context: Context, samples: FloatArray): 
 
 internal suspend fun findConfirmedQuietSpeech(
     context: Context, samples: FloatArray, from: Int = 0, end: Int = samples.size,
+    openingEnd: Int? = null,
 ): SpeechGate.Bounds? {
     requireWorkerThread()
     val rate = AudioCapture.SAMPLE_RATE
@@ -122,6 +123,23 @@ internal suspend fun findConfirmedQuietSpeech(
         val speech = confirmed ?: return null
         val keepShortOnset = end - from <= SHORT_QUIET_CAPTURE_SAMPLES
         val original = boundsIncludingQuietSpeech(bounds, speech, end, keepShortOnset, from)
+        if (openingEnd != null) {
+            // Confirm against the same window as the preview, then follow that opening until a pause.
+            val scanEnd = minOf(openingEnd, end + TAIL_SEARCH_SAMPLES)
+            var lastSpeechEnd = speech.last + 1
+            for (offset in lastSpeechEnd until scanEnd step VAD_WINDOW) {
+                if (score(offset, scanEnd) >= TAIL_RECHECK_CONFIDENCE) {
+                    lastSpeechEnd = minOf(offset + VAD_WINDOW, scanEnd)
+                } else if (offset + VAD_WINDOW - lastSpeechEnd >= TAIL_PAUSE_WINDOWS * VAD_WINDOW) {
+                    break
+                }
+            }
+            val start = original.audio.first
+            val boostEnd = minOf(scanEnd, lastSpeechEnd + VAD_CONTEXT_SAMPLES)
+            if (start >= boostEnd) return null
+            val routingStart = minOf(original.routingStart, boostEnd - 1)
+            return SpeechGate.Bounds(start until boostEnd, boostEnd - routingStart, routingStart)
+        }
         val originalEnd = original.audio.last + 1
         val tailStart = separatedQuietTail(samples, speech.last + 1, originalEnd)
         return if (tailStart != null && rejects(tailStart, originalEnd)) {
