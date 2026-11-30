@@ -17,6 +17,7 @@ private const val VAD_CONTEXT_SAMPLES = AudioCapture.SAMPLE_RATE / 2
 private const val SHORT_QUIET_CAPTURE_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 internal const val QUIET_SPEECH_RMS = SpeechGate.DEFAULT_MINIMUM_RMS / QUIET_GAIN
 private const val TAIL_RECHECK_CONFIDENCE = 0.25f
+private const val OPENING_PAUSE_WINDOWS = 28
 private const val ORUKEET_RETRY_CONFIDENCE = 0.50f
 private const val ORUKEET_RETRY_SPEECH_WINDOWS = 2
 private const val TAIL_PAUSE_WINDOWS = 16
@@ -128,9 +129,11 @@ internal suspend fun findConfirmedQuietSpeech(
             val scanEnd = minOf(openingEnd, end + TAIL_SEARCH_SAMPLES)
             var lastSpeechEnd = speech.last + 1
             for (offset in lastSpeechEnd until scanEnd step VAD_WINDOW) {
-                if (score(offset, scanEnd) >= TAIL_RECHECK_CONFIDENCE) {
-                    lastSpeechEnd = minOf(offset + VAD_WINDOW, scanEnd)
-                } else if (offset + VAD_WINDOW - lastSpeechEnd >= TAIL_PAUSE_WINDOWS * VAD_WINDOW) {
+                val windowEnd = minOf(offset + VAD_WINDOW, scanEnd)
+                // Recurrent confidence can linger into a pause after the voice has stopped.
+                if (score(offset, scanEnd) >= TAIL_RECHECK_CONFIDENCE && hasQuietEnergy(samples, offset, windowEnd)) {
+                    lastSpeechEnd = windowEnd
+                } else if (offset + VAD_WINDOW - lastSpeechEnd >= OPENING_PAUSE_WINDOWS * VAD_WINDOW) {
                     break
                 }
             }
@@ -157,6 +160,12 @@ internal suspend fun findConfirmedQuietSpeech(
     }
 }
 
+private fun hasQuietEnergy(samples: FloatArray, start: Int, end: Int): Boolean {
+    var energy = 0.0
+    for (index in start until end) energy += samples[index] * samples[index]
+    return energy >= (end - start) * QUIET_SPEECH_RMS * QUIET_SPEECH_RMS
+}
+
 private fun separatedQuietTail(samples: FloatArray, speechEnd: Int, end: Int): Int? {
     var tailEnd = 0
     var tailStart = 0
@@ -165,9 +174,7 @@ private fun separatedQuietTail(samples: FloatArray, speechEnd: Int, end: Int): I
     val lastWindow = (end - 1) / VAD_WINDOW * VAD_WINDOW
     for (offset in lastWindow downTo firstWindow step VAD_WINDOW) {
         val windowEnd = minOf(offset + VAD_WINDOW, end)
-        var energy = 0.0
-        for (index in offset until windowEnd) energy += samples[index] * samples[index]
-        if (energy >= (windowEnd - offset) * QUIET_SPEECH_RMS * QUIET_SPEECH_RMS) {
+        if (hasQuietEnergy(samples, offset, windowEnd)) {
             if (quietWindows >= TAIL_PAUSE_WINDOWS) {
                 return tailStart.takeIf { tailEnd - it >= MIN_TAIL_SAMPLES && end - it <= MAX_TAIL_SAMPLES }
             }

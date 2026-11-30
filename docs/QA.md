@@ -5311,8 +5311,9 @@ These initial replays used the debug APK with SHA-256
 `d222f8e5e4ca11d4d7600fe23fb1e6423969806193fa0a339d16c4aecef80823`.
 The final recheck now uses the same original sample window that passed VAD
 for the preview. It extends gain only until a sustained low-confidence
-pause, with up to 500 ms of context. The gain stops before the ordinary
-speech range, and later samples stay unchanged.
+pause of about 900 ms, with up to 500 ms of context. Continuing the gain
+range requires both raw signal energy and VAD confidence. The gain stops
+before the ordinary speech range, and later samples stay unchanged.
 The check can still amplify background within the retained context.
 The experiment is available only through debug instrumentation.
 
@@ -5342,12 +5343,24 @@ both checks before a later quiet utterance starts. When ordinary speech
 follows several quiet phrases, final gain is limited to the confirmed opening.
 Later quiet phrases can receive less gain at Stop than in their previews.
 The paired Czech replay using the same sample first at 2% amplitude and then
-at full amplitude made 12 word edits against a 22-word reference and failed
-the final transcript check. A trial that checked and amplified additional
-quiet spans also made 12 edits. In that trial, the decoder start was sample
-55,680, and 37,025 samples of the quiet fixture differed from the original
-input after gain. The extra-span trial was reverted. The Czech live preview
-remains an instrumentation experiment.
+at full amplitude made 12 word edits against a 22-word reference with the
+512 ms pause boundary. A trial that checked and amplified additional quiet
+spans also made 12 edits and was reverted. The public WAV has a pause of
+about 660 ms inside the first sentence. Extending the gain boundary to
+896 ms reduced the Czech edits to two but amplified part of the seeded
+English noise gap. Requiring raw energy in addition to the VAD score kept
+the longer Czech opening and preserved the noise gap.
+
+On debug APK SHA-256
+`cb1fe151d0472029af249433a3d2de1f62b93b0f65fe3bf5b9a4a0a6440d93bd`,
+the Czech decoder received 84,238 changed quiet samples, up from 37,025 in
+the extra-span trial, with the same start at sample 55,680. The editor
+showed the expected words at 11.271 s from Start and committed with two
+edits at 5.980 s after Stop. The separate English replay again matched all
+34 words and preserved all 64,000 noise samples exactly. Undo restored the
+original editor and caret in both cases. Both were controlled PCM replays
+on the offline Huawei with USB power. The preview remains an instrumentation
+experiment.
 
 Stage `files/parakeet-en.wav` and use the same keyboard, permissions and
 service setup as the floating-microphone routing tests. Install Moonshine Tiny,
@@ -5362,7 +5375,7 @@ microphone. The test requires the quiet English route, visible text before
 Stop, committed text, and Undo restoring the field and caret.
 Use `-e quietRoutedLanguage cs` with `files/parakeet-cs.wav` to test the
 quiet Czech route with Orukeet as the only assigned model. Combine it with
-`-e quietRoutedMixed true` to reproduce the failing transition at Stop.
+`-e quietRoutedMixed true` to test the transition to normal-volume speech.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e quietRoutedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#previewsQuietSpeechBeforeStopInARoutedEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
