@@ -1021,6 +1021,7 @@ class RecognitionModelInstrumentedTest {
     fun compareAutomaticOrukeetAndRoutingOnFleursValidationClips() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("fleursValidationRouting") == "true")
+        val comparePrefixLead = arguments.getString("fleursPrefixLead") == "true"
         val manifestHash = requireNotNull(arguments.getString("fleursValidationSha256"))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
@@ -1047,6 +1048,46 @@ class RecognitionModelInstrumentedTest {
         assertEquals(30, cases.size)
         val recognition = DictationRecognition(context)
         val gate = SpeechGate()
+        if (comparePrefixLead) {
+            checkNotNull(repository.acquireVerified(detector)).use {
+                SpeechLanguageDetector(context, detector).use { engine ->
+                    for ((index, row) in cases.withIndex()) {
+                        val (language, fixture, gender, hash) = row
+                        require(fixture.matches(Regex("$language-[0-9]+\\.wav")))
+                        val audio = pinnedFixture(context, "$fixtureDir/$fixture", hash)
+                        val rate = AudioCapture.SAMPLE_RATE
+                        var offset = 0
+                        val prefix = try {
+                            gate.readRoutedPrefix(rate) {
+                                if (offset >= audio.size) null else {
+                                    val end = minOf(offset + 4_096, audio.size)
+                                    audio.copyOfRange(offset, end).also { offset = end }
+                                }
+                            }
+                        } catch (error: IllegalArgumentException) {
+                            if (error.message != "No speech detected") throw error
+                            Log.i("SeliaFleursRoute", "prefix_lead fixture=$fixture expected=$language gender=$gender gate=rejected")
+                            continue
+                        }
+                        val normal = prefix.languageAudio()
+                        val lead = minOf(prefix.languageOffset, 800 * rate / 1_000).takeIf { normal.size >= rate } ?: 0
+                        val withLead = prefix.previewAudio.copyOfRange(prefix.languageOffset - lead, prefix.previewAudio.size)
+                        val inputs = listOf("current" to normal, "with_lead" to withLead)
+                        for ((variant, samples) in if (index % 2 == 0) inputs else inputs.asReversed()) {
+                            val started = SystemClock.elapsedRealtime()
+                            val cpuStart = Process.getElapsedCpuTime()
+                            val label = engine.detect(samples)
+                            val cpu = Process.getElapsedCpuTime() - cpuStart
+                            val elapsed = SystemClock.elapsedRealtime() - started
+                            Log.i("SeliaFleursRoute", "prefix_lead fixture=$fixture expected=$language gender=$gender " +
+                                "variant=$variant samples=${samples.size} label=$label " +
+                                "route=${label?.let(routed.routes::get)} cpu_ms=$cpu elapsed_ms=$elapsed")
+                        }
+                    }
+                }
+            }
+            return@runBlocking
+        }
         fun speechBounds(audio: FloatArray): SpeechGate.Bounds? = try {
             gate.speechRange(audio, AudioCapture.SAMPLE_RATE)
         } catch (error: IllegalArgumentException) {

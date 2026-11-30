@@ -5131,6 +5131,33 @@ adb -s DEVICE shell am instrument -w -e fleursValidationRouting true -e fleursVa
 adb -s DEVICE logcat -d -v raw -s SeliaFleursRoute:I '*:S'
 ```
 
+#### Leading audio in the live VoxLingua window
+
+On the offline USB-powered Huawei YAL-L21, `fleursPrefixLead` replays the
+same 30 validation WAVs at their original level. It uses the production
+prefix reader with 4,096-sample chunks. The candidate runs detection at
+the same point with up to 800 ms of real audio already buffered before
+the normal window. Both variants run on one loaded VoxLingua session and
+alternate order between recordings.
+
+| Input | Reached detection | Current / with lead |
+| --- | ---: | --- |
+| Czech | 12/12 | 9/12 / 9/12 selected Czech |
+| English | 5/12 | 5/5 / 5/5 selected English |
+| Slovak | 5/6 | 5/5 / 5/5 refused by both configured routes |
+
+All 22 label pairs matched exactly. The three Czech misses returned
+Slovak, Bosnian and Croatian. The ordinary speech gate rejected seven
+English clips and one Slovak clip before detection. Across the 22 pairs,
+process CPU was 4.054 s for the current windows and 4.447 s with lead-in.
+Wall time was 2.342 s and 2.460 s respectively. These are single-run sums
+for loaded detector inference. They exclude verification, gate processing,
+the editor and battery discharge. The longer window remains test-only.
+
+The focused test passed in 5.217 s. Add `-e fleursPrefixLead true` to the
+validation command above and read `prefix_lead` rows under `SeliaFleursRoute`.
+This mode measures the detector prefix in place of transcribing each clip.
+
 For the direct decoder run, use only the 12 English WAVs above. Place them
 in `files/asr-benchmark` and write `cases.tsv` in the same clip order with
 language, basename, WAV SHA-256, normalized word count and reference.
