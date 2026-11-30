@@ -151,6 +151,23 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue("Floating microphone power benchmark is opt-in", arguments.getString("powerOverlay") == "true")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val requestedDetectorId = arguments.getString("powerOverlayCompareDetector")
+        val requestedCzechId = arguments.getString("powerOverlayCompareCzechModel")
+        val batteryOnly = arguments.getString("powerBatteryOnly") == "true"
+        val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
+        val reportName = when {
+            requestedCzechId != null -> if (batteryOnly) "floating-dictation-bilingual-discharge.txt"
+                else "floating-dictation-bilingual-power.txt"
+            compareIdle && requestedDetectorId != null -> if (batteryOnly) "floating-dictation-idle-routing-discharge.txt"
+                else "floating-dictation-idle-routing-power.txt"
+            compareIdle -> if (batteryOnly) "floating-dictation-idle-control-discharge.txt"
+                else "floating-dictation-idle-control-power.txt"
+            requestedDetectorId == null -> "floating-dictation-power.txt"
+            batteryOnly -> "floating-dictation-routing-discharge.txt"
+            else -> "floating-dictation-routing-power.txt"
+        }
+        // A preflight failure must not leave the previous run's completed report at this path.
+        val report = AtomicFile(File(context.cacheDir, reportName)).apply { delete() }
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val key = SpeakSettings.CONFIGURATION_KEY
         val original = preferences.getString(key, null)
@@ -169,7 +186,7 @@ class FloatingDictationPowerInstrumentedTest {
         check(!requestedConfig.routingEnabled && !requestedConfig.semanticEnabled) {
             "Turn off routing and text cleanup for a single-model power run"
         }
-        val detector = arguments.getString("powerOverlayCompareDetector")?.let { id ->
+        val detector = requestedDetectorId?.let { id ->
             val spec = requireNotNull(ModelCatalog.byId(id)) { "Select an installed English language detector" }
             require(spec.role == ModelRole.LANGUAGE_DETECTOR && "en" in spec.languages) {
                 "Select a language detector that supports English"
@@ -177,24 +194,24 @@ class FloatingDictationPowerInstrumentedTest {
             check(ModelRepository(context).isInstalled(spec)) { "Install the selected language detector" }
             spec
         }
+        val czechModel = requestedCzechId?.let { id ->
+            require(detector != null && "cs" in detector.languages) {
+                "The bilingual power run needs a detector for Czech and English"
+            }
+            val spec = requireNotNull(ModelCatalog.byId(id)) { "Select an installed Czech speech model" }
+            require(spec.role == ModelRole.ASR && "cs" in spec.languages && spec.id != model.id) {
+                "Select a distinct speech model that supports Czech"
+            }
+            check(ModelRepository(context).isInstalled(spec)) { "Install the selected Czech speech model" }
+            spec
+        }
         val config = if (detector == null) requestedConfig
         else requestedConfig.copy(language = "en".takeIf { model.manualLanguage })
         val routedConfig = detector?.let {
-            config.copy(routingEnabled = true, detectorModelId = it.id, routes = mapOf("en" to model.id),
-                routingAutomaticFallback = false, routingFallbackModelId = null)
+            val routes = if (czechModel == null) mapOf("en" to model.id) else mapOf("en" to model.id, "cs" to czechModel.id)
+            config.copy(routingEnabled = true, detectorModelId = it.id, routes = routes,
+                routingAutomaticFallback = false, routingFallbackModelId = null, routingFallbackOnLanguageChange = false)
         }
-        val batteryOnly = arguments.getString("powerBatteryOnly") == "true"
-        val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
-        val reportName = when {
-            compareIdle && routedConfig != null -> if (batteryOnly) "floating-dictation-idle-routing-discharge.txt"
-                else "floating-dictation-idle-routing-power.txt"
-            compareIdle -> if (batteryOnly) "floating-dictation-idle-control-discharge.txt"
-                else "floating-dictation-idle-control-power.txt"
-            routedConfig == null -> "floating-dictation-power.txt"
-            batteryOnly -> "floating-dictation-routing-discharge.txt"
-            else -> "floating-dictation-routing-power.txt"
-        }
-        val report = AtomicFile(File(context.cacheDir, reportName)).apply { delete() }
         check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             "Allow microphone access before starting the test"
@@ -204,6 +221,11 @@ class FloatingDictationPowerInstrumentedTest {
             "Set an audible media volume for the public loopback clip"
         }
         val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czechFixture = czechModel?.let {
+            pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+                for (index in indices) this[index] = (this[index] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f)
+            }
+        }
         val automation = checkNotNull(instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)) {
             "Run overlay instrumentation with -w so Android provides UI automation"
         }
@@ -244,12 +266,12 @@ class FloatingDictationPowerInstrumentedTest {
             automation.awaitControl(startLabel, 120_000)
             Log.i("SeliaSpeakPower", "overlay_ready model=${model.id} live_preview=${config.livePreview}")
             meter.runPhases {
-                val speaker: suspend () -> Unit = {
-                    withTimeout(fixture.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
-                        playPublicFixture(fixture)
+                suspend fun play(samples: FloatArray) {
+                    withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
+                        playPublicFixture(samples)
                     }
                 }
-                val dictate: suspend () -> Unit = {
+                suspend fun dictate(samples: FloatArray, language: String) {
                     val start = automation.awaitControl(startLabel)
                     val before = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     check(before.isShowingHintText || before.text.isNullOrEmpty()) {
@@ -261,7 +283,7 @@ class FloatingDictationPowerInstrumentedTest {
                     val startCpuMs = Process.getElapsedCpuTime()
                     start.click()
                     automation.awaitControl(stopLabel)
-                    speaker()
+                    play(samples)
                     val stop = automation.awaitControl(stopLabel)
                     val stopMs = SystemClock.elapsedRealtime()
                     val stopCpuMs = Process.getElapsedCpuTime()
@@ -272,8 +294,18 @@ class FloatingDictationPowerInstrumentedTest {
                     val commitMs = SystemClock.elapsedRealtime()
                     val commitCpuMs = Process.getElapsedCpuTime()
                     val text = editor.text.toString().wordsOnly()
-                    val expected = if (routedConfig != null) text == LOOPBACK_ENGLISH_REFERENCE
-                    else "country can do for you" in text && "do for your country" in text
+                    val expected = when {
+                        language == "cs" -> {
+                            val reference = CZECH_REFERENCE.wordsOnly()
+                            val edits = wordEdits(reference, text)
+                            Log.i("SeliaSpeakPower", "overlay_transcript language=cs word_edits=$edits " +
+                                "first_word_matches=${text.substringBefore(' ') == reference.substringBefore(' ')} " +
+                                "last_word_matches=${text.substringAfterLast(' ') == reference.substringAfterLast(' ')}")
+                            edits <= 1
+                        }
+                        routedConfig != null -> text == LOOPBACK_ENGLISH_REFERENCE
+                        else -> "country can do for you" in text && "do for your country" in text
+                    }
                     check(expected) {
                         "The real editor did not receive the expected final dictation"
                     }
@@ -288,22 +320,39 @@ class FloatingDictationPowerInstrumentedTest {
                         commitMs - stopMs, commitCpuMs - stopCpuMs)
                 }
                 val idle: suspend () -> Unit = { }
+                val speaker: suspend () -> Unit = { play(fixture) }
+                val speakerCzech: suspend () -> Unit = { play(checkNotNull(czechFixture)) }
+                val dictateEnglish: suspend () -> Unit = { dictate(fixture, "en") }
+                val dictateCzech: suspend () -> Unit = { dictate(checkNotNull(czechFixture), "cs") }
                 val phases = buildList {
                     if (compareIdle) add(Triple("overlay_idle_paused", config.copy(enabled = false), idle))
                     add(Triple("overlay_idle_keyboard", config, idle))
                     add(Triple("overlay_speaker_only", config, speaker))
-                    add(Triple("overlay_dictation_${model.id}", config, dictate))
-                    routedConfig?.let { add(Triple("overlay_routed_${it.detectorModelId}_${model.id}", it, dictate)) }
+                    add(Triple("overlay_dictation_${model.id}", config, dictateEnglish))
+                    routedConfig?.let {
+                        add(Triple("overlay_routed_${it.detectorModelId}_${model.id}", it, dictateEnglish))
+                        if (czechModel != null) {
+                            add(Triple("overlay_speaker_only_cs", config, speakerCzech))
+                            add(Triple("overlay_routed_${it.detectorModelId}_${czechModel.id}", it, dictateCzech))
+                        }
+                    }
                 }
                 repeat(2) { round ->
                     for ((phase, phaseConfig, work) in if (round == 0) phases else phases.asReversed()) {
                         applyConfiguration(phaseConfig)
                         awaitPhaseEditor(phaseConfig, without = undoLabel)
                         check(SpeakSettings.load(context) == phaseConfig) { "Dictation settings changed before $phase" }
+                        val stageStarted = System.currentTimeMillis()
                         meter.measure(round, phase, work)
+                        if (czechModel != null && phaseConfig.routingEnabled) {
+                            val language = if (work === dictateCzech) "cs" else "en"
+                            val selected = phaseConfig.routes.getValue(language)
+                            automation.awaitRoutingLog(stageStarted, "final model=$selected language=$language")
+                            Log.i("SeliaSpeakPower", "overlay_verified_route round=$round model=$selected language=$language")
+                        }
                         awaitPhaseEditor(phaseConfig)
                         check(SpeakSettings.load(context) == phaseConfig) { "Dictation settings changed during $phase" }
-                        if (work === dictate && routedConfig == null) {
+                        if (work === dictateEnglish && routedConfig == null) {
                             val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                             check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
@@ -323,6 +372,23 @@ class FloatingDictationPowerInstrumentedTest {
                 }
             }
         }
+    }
+
+    private suspend fun UiAutomation.awaitRoutingLog(since: Long, message: String) {
+        val millis = (since % 1_000).toString().padStart(3, '0')
+        val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s SeliaSpeakRouting:D"
+        val observed = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(5_000) {
+                while (true) {
+                    val found = ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand(command))
+                        .bufferedReader().use { reader -> reader.lineSequence().any { it == message } }
+                    if (found) break
+                    delay(100)
+                }
+                true
+            }
+        }
+        check(observed == true) { "Routing did not report '$message' for the current recording" }
     }
 
     @Test
@@ -787,23 +853,6 @@ class FloatingDictationPowerInstrumentedTest {
             return " ${text.substring(prefix.length, caret).wordsOnly()} "
         }
 
-        suspend fun awaitRoutingLog(since: Long, message: String) {
-            val millis = (since % 1_000).toString().padStart(3, '0')
-            val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s SeliaSpeakRouting:D"
-            val observed = withContext(Dispatchers.IO) {
-                withTimeoutOrNull(5_000) {
-                    while (true) {
-                        val found = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
-                            .bufferedReader().use { reader -> reader.lineSequence().any { it == message } }
-                        if (found) break
-                        delay(100)
-                    }
-                    true
-                }
-            }
-            check(observed == true) { "Routing did not report '$message' for the current recording" }
-        }
-
         @Suppress("DEPRECATION") // The debug editor announces when a deliberately delayed write lands.
         suspend fun record(
             language: String,
@@ -860,7 +909,7 @@ class FloatingDictationPowerInstrumentedTest {
                 if (contextualFixture) Log.i("SeliaSpeakQA", "contextual_overlay stage=raw_preview cleanup=$cleanup")
             }
             playback.await()
-            if (routingLogBeforeEnd != null) awaitRoutingLog(logStart, routingLogBeforeEnd)
+            if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
             // Observe matching editor text again while the service still exposes Stop.
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = if (previewAfterStop || delayFinalWrite || batchRouteOnly ||
@@ -914,7 +963,7 @@ class FloatingDictationPowerInstrumentedTest {
             end.click()
             if (keepOriginalDuringCleanup) {
                 if (routed && !earlyOriginal) {
-                    awaitRoutingLog(logStart, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs")
+                    automation.awaitRoutingLog(logStart, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs")
                 }
                 val originalAction = automation.awaitControl(rawLabel, without = undoLabel,
                     editorMatches = { earlyOriginal || matches(insertedWords(it)) })
@@ -935,11 +984,11 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 undo.click()
                 automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-                if (routingLogAfterEnd != null) awaitRoutingLog(logStart, routingLogAfterEnd)
+                if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
                 Log.i("SeliaSpeakQA", "contextual_overlay stage=kept_original undo_restored=true " +
                     "stop_to_original_action_ms=${chosen - ending} tap_to_commit_ms=${committed - chosen} " +
                     "stop_to_commit_ms=${committed - ending}")
-                if (earlyOriginal) awaitRoutingLog(logStart, "cleanup skipped before final edit")
+                if (earlyOriginal) automation.awaitRoutingLog(logStart, "cleanup skipped before final edit")
                 return@coroutineScope
             }
             if (previewAfterStop && cleanup) {
@@ -1069,7 +1118,7 @@ class FloatingDictationPowerInstrumentedTest {
                 } else undo.click()
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-            if (routingLogAfterEnd != null) awaitRoutingLog(logStart, routingLogAfterEnd)
+            if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
             if (finalRouteChange) Log.i("SeliaSpeakQA", "routed_overlay stage=handoff_undo original_text_and_caret=true")
             check(!checkHandoffEnglish || previewHasEnglishOpening) {
                 "The live preview did not preserve the English opening"
@@ -1301,7 +1350,7 @@ class FloatingDictationPowerInstrumentedTest {
                     start.click()
                     automation.awaitControl(stopLabel)
                     withTimeout(english.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) { playPublicFixture(english) }
-                    awaitRoutingLog(since, "preview detector deferred until Stop")
+                    automation.awaitRoutingLog(since, "preview detector deferred until Stop")
                     return automation.awaitControl(stopLabel, editorMatches = ::restored)
                 }
                 val stop = SpeechLanguageDetector(context, detector).use { recordWithoutPreview() }

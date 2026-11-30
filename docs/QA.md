@@ -4897,6 +4897,77 @@ editor read, direct Zipformer took 512 and 535 ms. Zipformer with VoxLingua
 routing took 1,750 and 2,028 ms. Every stage reported USB power and
 `battery_only=false`.
 
+#### Measuring two different language routes in the same keyboard run
+
+Add `powerOverlayCompareCzechModel` to the comparison. The detector must
+support both Czech and English, and the two installed speech models must
+be distinct. The Czech speaker control and routed recording use the
+same pinned `parakeet-cs.wav` samples at +10 dB. The routed tests confirm
+the final model and language for the current recording, check the text,
+and verify Undo. English must match all 17 normalized words, and Czech
+allows one word edit out of 11. Both rounds use 20-second stages and the
+second reverses their order. With the paused idle control this yields
+14 stages. Settings are restored after the run.
+
+On Huawei YAL-L21 with no default network, VoxLingua routed English to
+Zipformer and Czech to Orukeet at Stop on the debug app APK with SHA-256
+`c0fc5381127d3cf3664cb23bb1b4268612aa67eb43a1ebc0e522b9fa968d075a`.
+The first Czech prefix was labeled Japanese. The final check chose Czech,
+and the editor text had one edit and a different final word.
+Stop to confirmed insertion took 5.529 s, and Undo passed. On the second
+Czech recording, both language checks selected Czech and Orukeet wrote
+the result to the editor. It had two edits and a different final word.
+The strict text check stopped the run at seven completed stages and
+reported `event=invalid`. These rows are provisional.
+
+Repeating the full test with Czech assigned to Parakeet TDT v3 completed
+all 14 stages under run ID `01c757ce-c097-44b5-9452-a97d7d153fc7`.
+The app and playback levels were the same. Both routed English recordings
+used Zipformer and matched all 17 words. Both routed Czech recordings used
+Parakeet. They had one and zero edits, respectively, and retained both
+boundary words. Undo restored the text and caret after each dictation.
+These are separate acoustic captures on one phone.
+
+| Workload | Process CPU per 20 s, rounds 1 / 2 | Stop to confirmed editor insertion, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Paused with keyboard visible | 185 / 110 ms | |
+| Ready with keyboard visible | 123 / 85 ms | |
+| English speaker control | 166 / 131 ms | |
+| Direct English, Zipformer | 3,861 / 3,647 ms | 557 / 599 ms |
+| Routed English, Zipformer | 3,291 / 3,283 ms | 1,777 / 1,695 ms |
+| Czech speaker control | 149 / 130 ms | |
+| Routed Czech, Parakeet TDT v3 | 7,651 / 6,682 ms | 6,345 / 5,477 ms |
+
+Process CPU includes the instrumentation. The paired speaker controls are
+the clips used for each language. The Czech clip is longer than the
+English clip. Each stage recorded 40 valid current readings, covering
+19,599 to 19,630 ms.
+
+The phone reported USB power and charging. Over the seven provisional
+Orukeet stages, the reported current integral summed to +3.734 µAh and
+the charge counter changes summed to −4,000 µAh. The completed Parakeet
+run reported +8.133 µAh and −9,000 µAh for those same columns across all
+14 stages. The magnitude and sign disagree in both runs. The energy
+counter reported unsupported. Treat these columns as raw device
+diagnostics. Unplugged consumption and gauge calibration remain open.
+[Android battery current and charge properties](https://developer.android.com/reference/android/os/BatteryManager#BATTERY_PROPERTY_CURRENT_NOW)
+
+```powershell
+adb -s DEVICE shell am instrument -w -e powerOverlay true -e powerOverlayCompareIdle true -e powerOverlayModel zipformer-en-streaming -e powerOverlayCompareDetector voxlingua107-ecapa-int8-lid -e powerOverlayCompareCzechModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#measureBatteryThroughTheKeyboardAndFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/floating-dictation-bilingual-power.txt
+```
+
+Stage both pinned WAVs and use the service setup above. Pass
+`parakeet-tdt-v3-int8` as the Czech model to reproduce the completed run.
+For an unplugged run, use the detached command with these options and `powerBatteryOnly true`.
+Keep the phone unplugged and the editor open for both rounds. Read
+`cache/floating-dictation-bilingual-discharge.txt` after reconnecting and
+verify all 14 stages against the completion record for that specific run.
+The test clears the previous report for the chosen mode before checking
+the installed models. In a separate Huawei regression check, both builds
+rejected an invalid Czech model ID at validation. The old build left
+the seeded report in place, and the updated build removed it.
+
 ### Automatic fallback for an unmatched language
 
 On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech
