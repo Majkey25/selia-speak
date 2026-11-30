@@ -5291,10 +5291,11 @@ all 17 reference words in 3.013 s. The experimental build showed part of the
 quiet sentence in the same editor 6.643 s after Start, before Stop, and
 committed all 17 words 2.745 s after Stop. Undo restored the text and caret.
 
-The experiment allows one Silero check after a low-energy onset and about
-three seconds of retained audio. A rejected or unroutable window leaves the
-ordinary preview reader running. The accepted quiet preview uses peak-limited
-gain in a separate buffer. Stop still chooses a route from captured audio. If
+The experiment checks about three seconds of retained audio after a low-energy
+onset. If that window fails, a second check can use about six seconds. The
+ordinary preview reader continues when neither window yields a usable route.
+The accepted quiet preview uses peak-limited gain in a separate buffer. Stop
+still chooses a route from captured audio. If
 ordinary speech follows, the debug path rechecks the earlier span before
 adding it to final decoding. The first prototype showed the quiet preview but
 discarded its entire 17-word sentence when a normal-volume sentence followed.
@@ -5322,6 +5323,32 @@ quiet speech at 6.678 s from Start and committed both sentences with zero
 word edits 3.601 s after Stop. Both builds committed all 34 words and Undo
 restored the field and caret. This deterministically tests decoder input.
 
+A separate editor replay configured Czech to use Orukeet with no streaming
+route configured. It supplied the pinned Czech WAV at 2% amplitude at the
+recorder's own PCM16 read cadence. The previous build gated this preview on
+having an installed streaming route, so it did not open a quiet Czech route.
+The candidate selected Czech and Orukeet and used the VAD-confirmed opening to
+produce a provisional preview. The editor showed the expected Czech words
+before Stop at 11.091 s from Start. Stop selected Orukeet from the full
+recording, with two word edits on the 11-word reference and a final write
+after 4.837 s. Undo restored the text and caret. This and the English acoustic
+editor control used APK SHA-256
+`24cf433521fdc735288991e5e083cc55bbfba7acaf155503dd416796dda0929a`.
+The English control at −21 dB showed text after 5.632 s and matched all 17
+words. Both tests ran on Huawei with USB power and no default network.
+
+Both quiet checks use the first detected low-energy onset. Room noise can use
+both checks before a later quiet utterance starts. When ordinary speech
+follows several quiet phrases, final gain is limited to the confirmed opening.
+Later quiet phrases can receive less gain at Stop than in their previews.
+The paired Czech replay using the same sample first at 2% amplitude and then
+at full amplitude made 12 word edits against a 22-word reference and failed
+the final transcript check. A trial that checked and amplified additional
+quiet spans also made 12 edits. In that trial, the decoder start was sample
+55,680, and 37,025 samples of the quiet fixture differed from the original
+input after gain. The extra-span trial was reverted. The Czech live preview
+remains an instrumentation experiment.
+
 Stage `files/parakeet-en.wav` and use the same keyboard, permissions and
 service setup as the floating-microphone routing tests. Install Moonshine Tiny,
 Zipformer, Orukeet and VoxLingua. Add `-e quietRoutedBaseline true` to run
@@ -5333,9 +5360,12 @@ Use `-e quietRoutedMicDb -21` on the Huawei at media volume 10 of 15 to play
 the pinned English WAV through its speaker and capture it with the service's
 microphone. The test requires the quiet English route, visible text before
 Stop, committed text, and Undo restoring the field and caret.
+Use `-e quietRoutedLanguage cs` with `files/parakeet-cs.wav` to test the
+quiet Czech route with Orukeet as the only assigned model. Combine it with
+`-e quietRoutedMixed true` to reproduce the failing transition at Stop.
 
 ```powershell
-adb -s DEVICE shell am instrument -w -e quietRoutedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#previewsQuietEnglishBeforeStopInARoutedEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e quietRoutedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#previewsQuietSpeechBeforeStopInARoutedEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 #### Quiet microphone loopback on Huawei
@@ -5399,6 +5429,21 @@ Stop. Undo restored the original text and caret in both runs. These tests
 and the final noise-gap replay used debug APK SHA-256
 `14e6362210972da77ed91e68797344691ca9bf1914f638b8b8dedc33b02ca7eb`.
 Spontaneous speech and discharge on battery remain unverified.
+
+The two-window check was also tested on fresh recordings from the same clips
+and phone. At −21 dB, the original Czech run rejected the opening. The second
+window in the candidate admitted speech after 98,304 samples, but VoxLingua
+reported Māori (`mi`), which had no configured route. Both full captures
+selected Czech and Orukeet after quiet recovery and made 11 word edits on the
+11-word reference. English at −21 dB matched all 17 words in both runs. At
+0 dB both languages matched their references in both runs. Silence and tone
+bursts yielded no live prefix or final transcript in either run. These
+were separate acoustic captures of the same stimulus.
+In a separate −21 dB Czech run through the floating microphone itself, the
+retry selected Czech and Orukeet. The provisional opening contained text
+but the expected Czech phrase was absent before Stop. This run failed the
+editor assertion. It used the same APK as the Czech PCM and English acoustic
+editor tests above.
 
 Stage the pinned fixtures and models used above, grant microphone access
 in Android settings, use the built-in speaker, and disconnect networking.

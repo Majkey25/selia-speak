@@ -577,7 +577,7 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Test
-    fun previewsQuietEnglishBeforeStopInARoutedEditor() = runBlocking<Unit>(Dispatchers.Default) {
+    fun previewsQuietSpeechBeforeStopInARoutedEditor() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("quietRoutedOverlay") == "true")
         val expectPreview = args.getString("quietRoutedBaseline") != "true"
@@ -585,12 +585,15 @@ class FloatingDictationPowerInstrumentedTest {
         val mixed = gapNoise || args.getString("quietRoutedMixed") == "true"
         val noise = args.getString("quietRoutedNoise") == "true"
         val microphoneDb = args.getString("quietRoutedMicDb")?.toInt()
+        val language = args.getString("quietRoutedLanguage", "en")
+        require(language == "en" || language == "cs" && !gapNoise && !noise && expectPreview)
         require(!(mixed && noise))
         require(microphoneDb == null || microphoneDb in -60..-1 && !mixed && !noise && expectPreview)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val rate = AudioCapture.SAMPLE_RATE
-        val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = language == "cs"
+        val fixture = pinnedFixture(context, "parakeet-$language.wav", if (czech) PARAKEET_CZECH_SHA256 else PARAKEET_ENGLISH_SHA256)
         val quiet = FloatArray(fixture.size) { fixture[it] * 0.02f }
         val seed = kotlin.random.Random(42)
         val noiseGap = if (gapNoise) rate else 0
@@ -609,10 +612,17 @@ class FloatingDictationPowerInstrumentedTest {
         val noiseStart = rate + quiet.size + noiseGap
         val noisePreserved = CompletableDeferred<Boolean>()
         val observeNoise: (RecognitionChoice, CapturedSpeech) -> Unit = { _, speech ->
-            val unchanged = (noiseStart until noiseStart + 4 * rate).all { index ->
-                speech.samples[index] == pcm[index].toFloat() / 32_768f
+            if (gapNoise) {
+                val unchanged = (noiseStart until noiseStart + 4 * rate).all { index ->
+                    speech.samples[index] == pcm[index].toFloat() / 32_768f
+                }
+                noisePreserved.complete(unchanged)
+            } else {
+                val amplified = (rate until rate + quiet.size).count { index ->
+                    speech.samples[index] != pcm[index].toFloat() / 32_768f
+                }
+                Log.i("SeliaSpeakQA", "quiet_route stage=gain samples=$amplified first=${speech.bounds.audio.first}")
             }
-            noisePreserved.complete(unchanged)
         }
         val playbackDone = CompletableDeferred<Unit>()
         var offset = 0
@@ -636,7 +646,8 @@ class FloatingDictationPowerInstrumentedTest {
                 activeModelId = "moonshine-tiny-en-quantized", enabled = true, language = "en",
                 livePreview = true, routingEnabled = true, semanticEnabled = false,
                 detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
-                routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to "zipformer-en-streaming"),
+                routes = if (czech) mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID)
+                    else mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to "zipformer-en-streaming"),
                 routingAutomaticFallback = false, routingFallbackOnLanguageChange = false,
             ))
             stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
@@ -654,6 +665,11 @@ class FloatingDictationPowerInstrumentedTest {
             if (caret !in 8..text.length || node.textSelectionStart != caret ||
                 !text.startsWith("Before ") || text.substring(caret) != " After") return ""
             return text.substring(7, caret).wordsOnly()
+        }
+        fun hasPreview(node: AccessibilityNodeInfo): Boolean {
+            val words = inserted(node)
+            return if (czech) "kácení" in words || "na úterý" in words || "rozhodnutí soudu" in words
+            else "country" in words
         }
         try {
             info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -676,7 +692,7 @@ class FloatingDictationPowerInstrumentedTest {
                 check(VoiceAccessibilityService.quietRoutePreviewForTest.compareAndSet(false, true))
                 enabledQuietProbe = true
             }
-            if (gapNoise) {
+            if (gapNoise || czech && mixed) {
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = observeNoise
                 noiseObserverInstalled = true
@@ -689,11 +705,10 @@ class FloatingDictationPowerInstrumentedTest {
             button.click()
             automation.awaitControl(stop)
             if (microphoneDb != null) {
-                val gain = 10f.pow(microphoneDb / 20f)
+                val gain = 10f.pow(microphoneDb / 20f) * if (czech) CZECH_LOOPBACK_GAIN else 1f
                 withTimeout(fixture.size * 1_000L / rate + 4_000L) {
                     playPublicFixture(FloatArray(fixture.size) { fixture[it] * gain })
                 }
-                automation.awaitRoutingLog(logSince, "quiet preview route language=en")
             }
             if (noise) {
                 automation.awaitRoutingLog(logSince, "quiet preview rejected by VAD")
@@ -701,26 +716,29 @@ class FloatingDictationPowerInstrumentedTest {
                 check(!ordinaryStarted.get()) { "The test did not verify the editor during noise" }
             }
             if (expectPreview) {
-                automation.awaitControl(stop, editorMatches = { "country" in inserted(it) })
+                automation.awaitControl(stop, editorMatches = ::hasPreview)
+                if (microphoneDb != null || czech) {
+                    automation.awaitRoutingLog(logSince, "quiet preview route language=$language")
+                }
                 check(ordinaryStarted.get() == noise) { "The editor preview did not match the audio phase" }
                 Log.i("SeliaSpeakQA", "quiet_route stage=preview mixed=$mixed noise=$noise elapsed_ms=${SystemClock.elapsedRealtime() - started}")
             }
             if (microphoneDb == null) {
                 withTimeout(audio.size * 1_000L / rate + 4_000L) { playbackDone.await() }
             }
-            val stopButton = automation.awaitControl(stop, editorMatches = if (expectPreview) {
-                { "country" in inserted(it) }
-            } else ::restored)
+            val stopButton = automation.awaitControl(stop, editorMatches = if (expectPreview) ::hasPreview else ::restored)
             val stopped = SystemClock.elapsedRealtime()
             stopButton.click()
             val undoButton = automation.awaitControl(undo, editorMatches = { inserted(it).isNotBlank() })
+            if (czech) automation.awaitRoutingLog(logSince, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs")
             val words = inserted(checkNotNull(automation.windows.focusedTestEditor(context.packageName)))
-            val reference = if (mixed) "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE" else LOOPBACK_ENGLISH_REFERENCE
+            val sentence = if (czech) CZECH_REFERENCE.wordsOnly() else LOOPBACK_ENGLISH_REFERENCE
+            val reference = if (mixed) "$sentence $sentence" else sentence
             val edits = wordEdits(reference, words)
             Log.i("SeliaSpeakQA", "quiet_route stage=commit mixed=$mixed noise=$noise edits=$edits stop_ms=${SystemClock.elapsedRealtime() - stopped}")
-            check(edits <= if (mixed) 4 else 2) { "Unexpected final quiet transcript error count $edits" }
             undoButton.click()
             automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            check(edits <= if (mixed) 4 else 2) { "Unexpected final quiet transcript error count $edits" }
             if (gapNoise) {
                 val preserved = withTimeout(1_000L) { noisePreserved.await() }
                 Log.i("SeliaSpeakQA", "quiet_route stage=gap noise_preserved=$preserved")

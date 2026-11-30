@@ -259,7 +259,7 @@ class SpeechGateTest {
         assertSame(quiet, chunks.removeFirst())
     }
 
-    @Test fun rejectingQuietNoiseAllowsNormalSpeechAndDoesNotRetryDuringTheSameRecording() = runBlocking<Unit> {
+    @Test fun rejectingQuietNoiseTwiceStillAllowsNormalSpeech() = runBlocking<Unit> {
         val rate = AudioCapture.SAMPLE_RATE
         val quiet = tone(rate / 4, 0.001f)
         val ordinary = tone(rate / 4, 0.1f)
@@ -267,9 +267,24 @@ class SpeechGateTest {
         var probes = 0
         val result = gate.readRoutedPrefix(rate, recoverQuietPrefix = { probes++; null }) { chunks.removeFirstOrNull() }
 
-        assertEquals(1, probes)
+        assertEquals(2, probes)
         assertFalse(result.quiet)
         assertEquals(0.1f, result.languageAudio().max())
+    }
+
+    @Test fun delayedQuietConfirmationRetainsTheOriginalOpening() = runBlocking<Unit> {
+        val rate = AudioCapture.SAMPLE_RATE
+        val quiet = tone(rate / 4, 0.001f)
+        val chunks = ArrayDeque(List(24) { FloatArray(rate / 4) } + List(25) { quiet })
+        val sizes = mutableListOf<Int>()
+        val result = gate.readRoutedPrefix(rate, recoverQuietPrefix = { preview ->
+            sizes += preview.size
+            if (sizes.size == 1) null else SpeechGate.Bounds(preview.indices, preview.size)
+        }) { chunks.removeFirstOrNull() }
+
+        assertEquals(listOf(rate * 7 / 2, rate * 13 / 2), sizes)
+        assertEquals((rate * 11 / 2) until rate * 12, result.quietWindow)
+        assertSame(quiet, chunks.removeFirst())
     }
 
     @Test fun routingAndFinalDetectionAgreeWhenChunksStraddleAudioFrames() = runBlocking<Unit> {

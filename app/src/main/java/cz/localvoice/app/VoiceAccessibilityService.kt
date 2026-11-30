@@ -922,6 +922,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         phrases: SpeechGate.PreviewPhrases,
         firstPhrase: FloatArray?,
         routeLanguage: String? = null,
+        quietWindow: IntRange? = null,
     ): Boolean {
         var phrase = firstPhrase
         val text = StringBuilder()
@@ -933,9 +934,20 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val chunk = running.nextPreviewSamples() ?: break
                 phrase = phrases.accept(chunk)
             }
-            val audio = phrase ?: continue
+            var audio = phrase ?: continue
             phrase = null
             if (!running.needsPreviewSamples()) break
+            if (quietWindow != null) {
+                val speech = try {
+                    findConfirmedQuietSpeech(this, audio)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: RuntimeException) {
+                    return false
+                } ?: continue
+                audio = speech.trim(audio)
+                audio.amplifyQuietAudio()
+            }
             val result = previewOrukeet(recognizer, audio) ?: return false
             val part = result.text
             detectedLanguage = detectedLanguage ?: result.language
@@ -944,7 +956,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (part.length + separator.length > LocalRecognizer.MAX_TRANSCRIPT_CHARS - text.length) break
             text.append(separator).append(part)
             val cleanupLanguage = if (liveCleanup) (detectedLanguage ?: routeLanguage).orEmpty() else null
-            withContext(Dispatchers.Main.immediate) { applyPreview(running, text.toString(), cleanupLanguage) }
+            withContext(Dispatchers.Main.immediate) {
+                if (state == State.LISTENING && session === running) running.quietWindow = quietWindow
+                applyPreview(running, text.toString(), cleanupLanguage)
+            }
         }
         return true
     }
@@ -969,10 +984,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         try {
             if (running.overflow) return null
             var quietChoice: RecognitionChoice? = null
+            var quietOpening: FloatArray? = null
             val routedPrefix = if (running.config.routingEnabled) {
                 val checkQuiet: (suspend (FloatArray) -> SpeechGate.Bounds?)? =
-                    if (BuildConfig.DEBUG && quietRoutePreviewForTest.get() && previewNeeded &&
-                        running.config.hasStreamingRoute(ModelRepository(this)::isInstalled)) {
+                    if (BuildConfig.DEBUG && quietRoutePreviewForTest.get() && previewNeeded) {
                         { audio ->
                             try {
                                 val recovered = findConfirmedQuietSpeech(this, audio)
@@ -980,10 +995,14 @@ class VoiceAccessibilityService : AccessibilityService() {
                                     Log.d("SeliaSpeakRouting", "quiet preview rejected by VAD")
                                 }
                                 if (recovered == null || !stillListening()) null else {
-                                    audio.amplifyQuietAudio()
-                                    val samples = audio.copyOfRange(recovered.routingStart, audio.size)
+                                    val boosted = audio.copyOf().apply { amplifyQuietAudio() }
+                                    val samples = boosted.copyOfRange(recovered.routingStart, boosted.size)
                                     quietChoice = selectPreviewModel(detectLanguage(running, samples, provisional = true))
-                                        ?.takeIf { it.model.streaming }
+                                        ?.takeIf { it.model.directLivePreview }
+                                    when {
+                                        quietChoice?.model?.streaming == true -> boosted.copyInto(audio)
+                                        quietChoice != null -> quietOpening = recovered.trim(boosted)
+                                    }
                                     recovered.takeIf { quietChoice != null }
                                 }
                             } catch (error: CancellationException) {
@@ -1048,8 +1067,25 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (BuildConfig.DEBUG) {
                         Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
                     }
-                    val phrases = speechGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
-                    if (!publishOrukeetPhrases(running, it, phrases, phrases.accept(routedPrefix.previewAudio), choice.language)) return null
+                    // The routing check already confirmed this opening. Do not wait for a phrase boundary to show it.
+                    quietOpening?.let { opening ->
+                        val text = previewOrukeet(it, opening)?.text.orEmpty()
+                        if (BuildConfig.DEBUG) {
+                            Log.d("SeliaSpeakRouting", "quiet Orukeet opening samples=${opening.size} chars=${text.length}")
+                        }
+                        if (text.isNotBlank()) withContext(Dispatchers.Main.immediate) {
+                            if (session === running && state == State.LISTENING) running.quietWindow = routedPrefix.quietWindow
+                            val cleanupLanguage = choice.language.orEmpty().takeIf {
+                                running.cleanup.worker != null && dictationRecognition.allowsLiveCleanup(running.config, choice.model)
+                            }
+                            applyPreview(running, text, cleanupLanguage)
+                        }
+                    }
+                    val phraseGate = if (routedPrefix.quiet) SpeechGate(minimumRms = QUIET_SPEECH_RMS) else speechGate
+                    val phrases = phraseGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
+                    if (!publishOrukeetPhrases(
+                            running, it, phrases, phrases.accept(routedPrefix.previewAudio), choice.language, routedPrefix.quietWindow,
+                        ) || routedPrefix.quiet) return null
                     return finishRoutedOrukeetPreview(running, it)
                 }
             }

@@ -80,6 +80,7 @@ class SpeechGate(
         var bufferStart = 0
         var prefixStart = -1
         var quietProbe = recoverQuietPrefix
+        var quietContext = context
         fun copyFrom(first: Int): FloatArray {
             val audio = FloatArray(size - first)
             var skip = first - bufferStart
@@ -104,17 +105,17 @@ class SpeechGate(
                 } else {
                     val tentativeStart = frames.quietSpeechStart
                     val recover = quietProbe
-                    if (recover != null && tentativeStart >= 0 && size - tentativeStart >= context) {
-                        // A single optional VAD check bounds work in rooms with continuous low noise.
-                        quietProbe = null
+                    if (recover != null && tentativeStart >= 0 && size - tentativeStart >= quietContext) {
                         val first = (tentativeStart - sampleRate / 2).coerceAtLeast(bufferStart)
                         val audio = copyFrom(first)
                         val recovered = recover(audio)
                         if (recovered != null) {
                             return RoutedPrefix(audio, recovered.routingStart, quietWindow = first until size)
                         }
+                        // A slow opening gets one longer window. Persistent noise cannot keep retrying.
+                        if (quietContext == context) quietContext += context else quietProbe = null
                     }
-                    val retain = if (quietProbe == null) leadIn else maxOf(leadIn, context + sampleRate / 2)
+                    val retain = if (quietProbe == null) leadIn else maxOf(leadIn, quietContext + sampleRate / 2)
                     while (size - bufferStart - chunks.first().size >= retain) {
                         bufferStart += chunks.removeFirst().size
                     }
