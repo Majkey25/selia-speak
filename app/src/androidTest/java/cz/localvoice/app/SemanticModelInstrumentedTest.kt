@@ -1111,6 +1111,10 @@ class SemanticModelInstrumentedTest {
             else -> cases
         }
         check(selected.isNotEmpty()) { "Unknown contextual cleanup case" }
+        if (modelId == "qwen35-08b-gpu" || modelId == "qwen35-08b-cpu") {
+            // LiteRT-LM 0.19.0 can retain recurrent state between conversations.
+            require(selected.size == 1 && !spanEdits && !verifyProposal) { "Select one full-passage contextualCase" }
+        }
         fun requireUnseenInputs(config: ConversationConfig) {
             if (!independent) return
             val samples = config.initialMessages.filter { it.role == Role.USER }.flatMap { message ->
@@ -1147,7 +1151,7 @@ class SemanticModelInstrumentedTest {
         if (candidate != null) {
             val file = File(context.filesDir, "cleanup-candidates/$modelId.litertlm")
             candidate.verify(file)
-            val backendName = arguments.getString("contextualBackend", "gpu")
+            val backendName = arguments.getString("contextualBackend", if (modelId == "qwen35-08b-cpu") "cpu" else "gpu")
             val backend = when (backendName) {
                 "gpu" -> Backend.GPU()
                 "cpu" -> Backend.CPU()
@@ -1460,6 +1464,10 @@ class SemanticModelInstrumentedTest {
                 "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c"),
             "qwen25-15b" to CleanupCandidate(1_597_922_856L,
                 "c4a9b7289365ab80fe599b844b77ad253eb3c53fb0e5d963d699146a6f01255e"),
+            "qwen35-08b-gpu" to CleanupCandidate(888_373_248L,
+                "177b57e1da0847ab7ec2d203842a74649b5745cb1903dd398b982ac6b117309d"),
+            "qwen35-08b-cpu" to CleanupCandidate(964_657_152L,
+                "d6702088983b3a997db5299558a37d2fd924a94daf2b09bd42c4e618c6f694a4"),
         )
         val WORD = Regex("[\\p{L}\\p{M}]+")
         val RECHECK_CONFIG = ConversationConfig(

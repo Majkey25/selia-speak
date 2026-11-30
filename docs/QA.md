@@ -4311,6 +4311,52 @@ adb -s DEVICE shell am instrument -w -e contextualCleanup true -e semanticModel 
 [Qwen2.5 download](https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/tree/60257f9f1d00ca1f24cc5ce3b829b4139be1ca2b) |
 [Gemma download](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/2e12bfd869b2962984f97a1f2a26807316d534cc)
 
+#### Qwen3.5 0.8B on Huawei
+
+The probe uses the pinned [Qwen3.5 0.8B text exports](https://huggingface.co/litert-community/Qwen3.5-0.8B/tree/7c656dc9e84b135df6b702e54fbe14a05c67abb8)
+and the app's bundled LiteRT-LM 0.19.0. It starts a fresh engine and process
+for each case because the pinned runtime can retain recurrent state across
+conversations on the same engine. The comparison uses the production
+editing schema, examples and greedy sampler with thinking off.
+
+On Huawei YAL-L21 with USB power and no default network, the GPU export
+initialized in 29.652 s with 809,466 KiB of process PSS after initialization.
+Android reported that the test process ended during the first Czech edit.
+It returned no text, so this run provides no accuracy result. The cause
+of the process exit was unverified. In the baseline run, Qwen3 1.7B
+corrected the weekday but kept the unintended verb in 28.116 s, including
+engine initialization and excluding file verification.
+
+The paired CPU run completed all four cases. Each model passed two of four.
+Both preserved `/stop` exactly and kept the correct CD sentence. Neither
+repaired the scheduling verb or changed `plamene` to `pramene`. The tested
+sentences were checked against the loaded instructions and examples.
+
+| Case | Expected result met by both | Qwen3 1.7B GPU | Qwen3.5 0.8B CPU |
+| --- | --- | ---: | ---: |
+| Scheduling verb and weekday | No | 27.991 s | 27.031 s |
+| Exact `/stop` | Yes | 26.321 s | 21.993 s |
+| Unchanged CD sentence | Yes | 28.604 s | 21.362 s |
+| Spring homophone | No | 28.882 s | 23.940 s |
+
+The table adds initialization and editing wall time and excludes file
+verification. Model order alternated. The CPU export used 35.376–42.309 s
+of process CPU time during editing alone. The 1.7B rows used 14.191–15.486 s
+including initialization and editing. These are isolated text tests on USB
+power. Live editor updates, microphone capture and unplugged discharge need
+separate measurements. The app keeps its current model.
+
+Stage `Qwen3.5-0.8B_int8_gpu_composite_v0190.litertlm` as
+`files/cleanup-candidates/qwen35-08b-gpu.litertlm`. For CPU, stage
+`Qwen3.5-0.8B_int8.litertlm` as `files/cleanup-candidates/qwen35-08b-cpu.litertlm`
+and select `qwen35-08b-cpu`. Run each case in a separate invocation. The
+test checks the file size and SHA-256 before initialization. The four case
+IDs are `cs_weekday`, `cs_literal_command`, `cs_keeps_context` and `cs_spring`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualIndependent true -e contextualCase cs_weekday -e semanticModel qwen35-08b-gpu -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Updating long dictation on the same cleanup engine
 
 When a transcript grows, the engine can reuse the edited draft through
