@@ -1,0 +1,38 @@
+package cz.localvoice.app
+
+import androidx.annotation.Keep
+import java.io.File
+
+// The caller owns the file lease and serializes access on a worker thread.
+@Keep
+internal class VoxLinguaDetector(
+    private val model: File,
+    labels: File,
+    languages: Set<String>,
+    private val threads: Int,
+) : AutoCloseable {
+    private val labels = labels.readLines(Charsets.US_ASCII).map { if (it == "iw") "he" else it }.also {
+        check(it.size == 107 && it.toSet() == languages) { "Invalid VoxLingua labels" }
+    }
+    private var handle = 0L
+
+    fun detect(samples: FloatArray): String? {
+        if (samples.size < AudioCapture.SAMPLE_RATE) return null
+        if (handle == 0L) {
+            System.loadLibrary("selia_vox_lid")
+            handle = openNative(model.path, threads)
+        }
+        return labels[detectNative(handle, samples)]
+    }
+
+    override fun close() {
+        if (handle != 0L) {
+            closeNative(handle)
+            handle = 0
+        }
+    }
+
+    private external fun openNative(path: String, threads: Int): Long
+    private external fun detectNative(handle: Long, samples: FloatArray): Int
+    private external fun closeNative(handle: Long)
+}

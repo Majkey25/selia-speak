@@ -9,12 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -22,26 +27,39 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.widget.TextView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.Toast
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
-import androidx.core.content.edit
+import androidx.core.view.ViewCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.job
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 class VoiceAccessibilityService : AccessibilityService() {
@@ -49,38 +67,95 @@ class VoiceAccessibilityService : AccessibilityService() {
     private val capture = AudioCapture()
     private val speechGate = SpeechGate()
     private lateinit var windowManager: WindowManager
-    private lateinit var bubble: TextView
-    private lateinit var cancelBubble: TextView
-    private lateinit var undoBubble: TextView
+    private lateinit var bubble: BubbleView
+    private lateinit var cancelBubble: BubbleView
+    private lateinit var undoBubble: BubbleView
+    private lateinit var rawBubble: BubbleView
+    private lateinit var resizeBubble: BubbleView
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var cancelParams: WindowManager.LayoutParams
     private lateinit var undoParams: WindowManager.LayoutParams
+    private lateinit var rawParams: WindowManager.LayoutParams
+    private lateinit var resizeParams: WindowManager.LayoutParams
     private var overlayAttached = false
     private var cancelAttached = false
     private var undoAttached = false
+    private var rawAttached = false
+        set(value) {
+            field = value
+            subscribeToEditorEvents()
+        }
+    private var resizeAttached = false
     private var undoHideJob: Job? = null
     private var copyDialog: AlertDialog? = null
     private var copyHideJob: Job? = null
     private var processingJob: Job? = null
-    private val nativeWork = Mutex()
+    private var rollbackJob: Job? = null
+    private var cleanupDrain: Job? = null
+    private var placementObserver: Job? = null
+    private var subscribedEditorEvents: Int? = null
+    private val dictationRecognition = DictationRecognition(this)
+    private val semanticWork = Mutex()
     private var state = State.HIDDEN
+    private var configuration: SpeakConfig? = null
     private var session: DictationSession? = null
+        set(value) {
+            field = value
+            subscribeToEditorEvents()
+        }
     private var undo: UndoSnapshot? = null
-    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        scope.launch { refreshTarget() }
+    private var appearance = AppearancePreferences()
+    private var orientation = BubbleOrientation.PORTRAIT
+    private var microphonePosition: BubblePosition? = null
+    private var resizeDraft: Int? = null
+    private val bubbleDrag by lazy { DragListener() }
+    private val resizeDrag by lazy { ResizeListener() }
+    private val placementActions = mutableListOf<Int>()
+    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { store, _ ->
+        scope.launch {
+            if (store === getSharedPreferences(PREFERENCES, MODE_PRIVATE)) {
+                val updated = UserSettings.appearance(this@VoiceAccessibilityService)
+                val iconChanged = appearance.microphoneIcon != updated.microphoneIcon
+                appearance = updated
+                if (::bubble.isInitialized && iconChanged && (state == State.READY || state == State.PLACING)) showMicrophone()
+                microphonePosition = UserSettings.bubblePosition(this@VoiceAccessibilityService, orientation)
+            }
+            configuration = runCatching { SpeakSettings.load(this@VoiceAccessibilityService) }.getOrNull()
+            refreshTarget()
+        }
     }
+
+    // Dictation settings and the disclosure, bubble and exclusion settings live in separate stores.
+    private fun settingsStores() = listOf(SpeakSettings.PREFERENCES, PREFERENCES).map { getSharedPreferences(it, MODE_PRIVATE) }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        getSharedPreferences(SpeakSettings.PREFERENCES, MODE_PRIVATE)
-            .registerOnSharedPreferenceChangeListener(settingsListener)
+        subscribedEditorEvents = null
+        settingsStores().forEach { it.registerOnSharedPreferenceChangeListener(settingsListener) }
+        configuration = runCatching { SpeakSettings.load(this) }.getOrNull()
         createOverlay()
         ServiceConnection.update(true)
-        refreshTarget()
+        placementObserver?.cancel()
+        placementObserver = scope.launch { ServiceConnection.placementOpen.collect { refreshTarget() } }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null) refreshTarget()
+        if (event == null) return
+        if (session == null && !rawAttached && event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
+        refreshTarget()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::bubble.isInitialized) return
+        val next = BubbleOrientation.from(newConfig)
+        if (next != orientation) {
+            bubbleDrag.cancelGesture()
+            resizeDrag.cancel()
+            orientation = next
+            microphonePosition = UserSettings.bubblePosition(this, orientation)
+        }
+        applyBubblePreferences()
     }
 
     override fun onInterrupt() {
@@ -93,6 +168,8 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        placementObserver?.cancel()
+        placementObserver = null
         ServiceConnection.update(false)
         onInterrupt()
         return super.onUnbind(intent)
@@ -101,19 +178,22 @@ class VoiceAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         ServiceConnection.update(false)
         dismissCopy()
-        getSharedPreferences(SpeakSettings.PREFERENCES, MODE_PRIVATE)
-            .unregisterOnSharedPreferenceChangeListener(settingsListener)
+        settingsStores().forEach { it.unregisterOnSharedPreferenceChangeListener(settingsListener) }
         cancelSession()
         detachOverlay()
         hideUndo(clearSnapshot = true)
+        // A replacement service in this process must wait for the old native workers to release.
+        if (retiredServiceScope?.isCompleted != false) retiredServiceScope = scope.coroutineContext.job
         scope.cancel()
         super.onDestroy()
     }
 
     private fun createOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-        val bubbleSize = bubbleSize(UserSettings.bubble(this))
+        appearance = UserSettings.appearance(this)
+        orientation = BubbleOrientation.from(resources.configuration)
+        microphonePosition = UserSettings.bubblePosition(this, orientation)
+        val bubbleSize = appearance.bubble.diameterPx(resources.displayMetrics.density)
         params = WindowManager.LayoutParams(
             bubbleSize,
             bubbleSize,
@@ -121,25 +201,13 @@ class VoiceAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = preferences.getInt("overlay_x", resources.displayMetrics.widthPixels - dp(80))
-                .coerceIn(0, (resources.displayMetrics.widthPixels - bubbleSize).coerceAtLeast(0))
-            y = preferences.getInt("overlay_y", resources.displayMetrics.heightPixels / 2)
-                .coerceIn(0, (resources.displayMetrics.heightPixels - bubbleSize).coerceAtLeast(0))
-        }
+        ).apply { gravity = BUBBLE_GRAVITY }
         bubble = BubbleView(this).apply {
-            gravity = Gravity.CENTER
-            text = getString(R.string.microphone_label)
-            textSize = 12f
-            setTextColor(Color.WHITE)
+            showReady(appearance.microphoneIcon)
             elevation = dp(8).toFloat()
-            contentDescription = getString(R.string.dictation_start)
-            background = circle(Color.rgb(17, 17, 17))
             setOnClickListener { handleBubbleClick() }
-            setOnTouchListener(DragListener())
+            setOnTouchListener(bubbleDrag)
         }
-        bubble.alpha = UserSettings.bubble(this).opacityPercent / 100f
         cancelParams = WindowManager.LayoutParams(
             dp(48),
             dp(48),
@@ -147,14 +215,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.START }
+        ).apply { gravity = BUBBLE_GRAVITY }
         cancelBubble = BubbleView(this).apply {
-            gravity = Gravity.CENTER
-            text = "×"
-            textSize = 24f
-            setTextColor(Color.WHITE)
-            contentDescription = getString(R.string.cancel_recording)
-            background = circle(Color.rgb(65, 65, 65))
+            show(R.drawable.ic_close, Color.rgb(65, 65, 65), R.string.cancel_recording)
             setOnClickListener { cancelRecording() }
         }
         undoParams = WindowManager.LayoutParams(
@@ -164,22 +227,42 @@ class VoiceAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.START }
+        ).apply { gravity = BUBBLE_GRAVITY }
         undoBubble = BubbleView(this).apply {
-            gravity = Gravity.CENTER
-            text = "↶"
-            textSize = 20f
-            setTextColor(Color.WHITE)
+            show(R.drawable.ic_undo, Color.rgb(17, 17, 17), R.string.undo_last_insertion)
             elevation = dp(8).toFloat()
-            contentDescription = getString(R.string.undo_last_insertion)
-            background = circle(Color.rgb(17, 17, 17))
-            setOnClickListener { undoLastEdit() }
+            setOnClickListener { restoreLastEdit(useRaw = false) }
         }
+        rawParams = WindowManager.LayoutParams().apply { copyFrom(undoParams) }
+        rawBubble = BubbleView(this).apply {
+            show(R.drawable.ic_document, Color.rgb(17, 17, 17), R.string.use_raw_transcript)
+            tooltipText = contentDescription
+            elevation = dp(8).toFloat()
+            setOnClickListener {
+                if (state == State.PROCESSING) {
+                    val running = session ?: return@setOnClickListener
+                    if (running.keepOriginal?.complete(Unit) == true) {
+                        if (BuildConfig.DEBUG && running.config.routingEnabled) {
+                            Log.d("SeliaSpeakRouting", "original transcript chosen")
+                        }
+                        running.cleanupVerificationJob?.cancel()
+                        running.cleanup.worker?.cancel()
+                        hideRawBubble()
+                    }
+                } else restoreLastEdit(useRaw = true)
+            }
+        }
+        resizeParams = WindowManager.LayoutParams().apply { copyFrom(cancelParams) }
+        resizeBubble = BubbleView(this).apply {
+            show(R.drawable.ic_resize, Color.rgb(65, 65, 65), R.string.appearance_resize_microphone)
+            setOnTouchListener(resizeDrag)
+        }
+        applyBubblePreferences()
     }
 
     private fun handleBubbleClick() {
         when (state) {
-            State.HIDDEN -> Unit
+            State.HIDDEN, State.PLACING -> Unit
             State.READY -> startRecording()
             State.LISTENING -> stopAndProcess()
             State.PROCESSING -> toast(getString(R.string.dictation_processing))
@@ -187,20 +270,33 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun startRecording() {
+        if (ServiceConnection.placementOpen.value) return
+        if (rollbackJob?.isActive == true || cleanupDrain?.isCompleted == false ||
+            retiredServiceScope?.isCompleted == false) {
+            toast(getString(R.string.dictation_processing))
+            return
+        }
+        cleanupDrain = null
+        retiredServiceScope = null
         dismissCopy()
         val config = runCatching { SpeakSettings.load(this) }.getOrElse {
             toast(getString(R.string.dictation_settings_invalid))
             return
         }
-        if (!config.enabled || !keyboardVisible() || !UserSettings.accessibilityDisclosureAccepted(this)) return
-        val facts = focusedEditable()?.toFacts()
-        if (facts == null || !FieldTargetPolicy.isSupported(facts, excludedPackages())) {
+        if (!config.enabled || !UserSettings.accessibilityDisclosureAccepted(this)) return
+        val activeWindows = windows
+        if (!keyboardVisible(activeWindows)) return
+        val node = focusedEditable(activeWindows)
+        if (isMicrophonePlacementField(node)) return
+        val facts = node?.toFacts(excludedPackages())
+        if (facts == null) {
             toast(getString(R.string.unsupported_field))
             resetTargetState()
             return
         }
         val selected = ModelCatalog.byId(config.activeModelId)
-        if (selected == null || !ModelRepository(this).isInstalled(selected)) {
+        val repository = ModelRepository(this)
+        if (selected == null || !repository.isInstalled(selected)) {
             toast(getString(R.string.dictation_model_required))
             startActivity(
                 Intent(this, MainActivity::class.java)
@@ -214,29 +310,59 @@ class VoiceAccessibilityService : AccessibilityService() {
             toast(getString(R.string.dictation_microphone_required))
             return
         }
-        val running = DictationSession(config, FieldDraft(FieldSnapshot.from(facts)))
+        val original = FieldSnapshot.from(facts)
+        val livePreviewRequested = config.livePreview && original.selectedText.isEmpty()
+        val streamingPreviewNeeded = livePreviewRequested &&
+            (if (config.routingEnabled) config.hasStreamingRoute(repository::isInstalled) else selected.streaming)
+        val previewNeeded = streamingPreviewNeeded ||
+            livePreviewRequested && config.routingEnabled && config.hasLivePreviewRoute(repository::isInstalled)
+        val directOrukeet = !config.routingEnabled && selected.id == ModelCatalog.ORUKEET_MODEL_ID
+        val orukeetPreview = livePreviewRequested && directOrukeet
+        val routedOrukeet = config.routingEnabled && original.selectedText.isEmpty() &&
+            (ModelCatalog.ORUKEET_MODEL_ID in config.routes.values ||
+                livePreviewRequested && config.routingAutomaticFallback &&
+                    SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
+        val batchAudio = if (directOrukeet || routedOrukeet) {
+            CompletableDeferred<CapturedSpeech>()
+        } else null
+        val running = DictationSession(
+            config, FieldDraft(original), DictationModelFiles(repository::acquireVerified),
+            batchAudio, orukeetPreview,
+        )
         session = running
         hideUndo(clearSnapshot = true)
         try {
-            val previewNeeded = config.routingEnabled ||
-                config.livePreview && selected.streaming && running.draft.original.selectedText.isEmpty()
-            if (previewNeeded) {
+            if ((previewNeeded || orukeetPreview) && config.semanticEnabled) startLiveCleanup(running)
+            if (previewNeeded || routedOrukeet) {
                 running.recognition = scope.async(Dispatchers.Default) {
-                    nativeWork.withLock { recognizeWhileRecording(running) }
+                    if (previewNeeded) dictationRecognition.nativeWork.withLock {
+                        recognizeWhileRecording(running, previewNeeded = true, streamingPreviewNeeded)
+                    } else recognizeWhileRecording(running, previewNeeded = false, streamingPreviewNeeded = false)
                 }
                 running.recognition?.invokeOnCompletion { error ->
                     if (error != null && error !is CancellationException) scope.launch {
                         if (session === running && state == State.LISTENING) stopAndProcess()
                     }
                 }
-            } else running.previewDone.set(true)
-            capture.start(this, scope, onSamples = { samples ->
-                if (!running.previewDone.get() && running.input.trySend(samples).isFailure) {
-                    running.overflow.set(true)
-                    running.input.close()
+            } else if (batchAudio != null) {
+                running.recognition = scope.async(Dispatchers.Default) {
+                    recognizeDirectOrukeet(running, selected, batchAudio, orukeetPreview)
                 }
-            }, onLimit = { if (session === running) stopAndProcess() })
+            }
+            capture.start(this, scope, onPcm16 = if (previewNeeded || batchAudio != null) running::offerSamples else null,
+                shouldDeliverSamples = running::needsPreviewSamples,
+                replayPcm16ForTest = if (BuildConfig.DEBUG) nextReplayPcm16ForTest.getAndSet(null) else null,
+                onLimit = { if (session === running) stopAndProcess() })
             setState(State.LISTENING)
+            if (directOrukeet) running.recognition?.invokeOnCompletion { error ->
+                if (error is Exception && error !is CancellationException) scope.launch {
+                    if (session === running && state == State.LISTENING) {
+                        cancelSession()
+                        reportDictationFailure(error)
+                        resetTargetState()
+                    }
+                }
+            }
         } catch (_: RuntimeException) {
             cancelSession()
             toast(getString(R.string.dictation_microphone_failed))
@@ -244,77 +370,207 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun startLiveCleanup(running: DictationSession) {
+        val measure = BuildConfig.DEBUG && measureNextLiveCleanupForTest.getAndSet(false)
+        val started = if (measure) SystemClock.elapsedRealtime() else 0L
+        val worker = scope.async {
+            semanticWork.withLock {
+                val model = SpeakSettings.semanticModel(running.config)
+                val engine = SemanticEngine(this@VoiceAccessibilityService, model)
+                var verification: Result<Unit>? = null
+                try {
+                    running.cleanup.run(
+                        edit = { text, language, checkpoint ->
+                            val editStarted = if (measure) SystemClock.elapsedRealtime() else 0L
+                            engine.editSession(text, language, checkpoint).also {
+                                if (measure) Log.i("SeliaSpeakQA", "live_cleanup_edit " +
+                                    "start_ms=${editStarted - started} edit_ms=${SystemClock.elapsedRealtime() - editStarted}")
+                            }
+                        },
+                        publish = { applyPreview(running) },
+                        prepare = {
+                            val verificationStarted = if (measure) SystemClock.elapsedRealtime() else 0L
+                            val verified = verification ?: runCatching { verifyModel(running, model) }.also {
+                                coroutineContext.ensureActive()
+                                verification = it
+                            }
+                            verified.getOrThrow()
+                            val prepareStarted = if (measure) SystemClock.elapsedRealtime() else 0L
+                            engine.prepare()
+                            if (measure) Log.i("SeliaSpeakQA", "live_cleanup_prepare " +
+                                "start_ms=${verificationStarted - started} verify_ms=${prepareStarted - verificationStarted} " +
+                                "initialize_ms=${SystemClock.elapsedRealtime() - prepareStarted}")
+                        },
+                    )
+                } finally {
+                    engine.close()
+                }
+            }
+        }
+        running.cleanup.worker = worker
+        worker.invokeOnCompletion { error ->
+            if (error != null && error !is CancellationException) scope.launch {
+                if (session === running && state == State.LISTENING) stopAndProcess()
+            }
+        }
+    }
+
     private fun stopAndProcess() {
         if (state != State.LISTENING) return
         val running = session ?: return
+        running.cleanup.stopPreviews()
         setState(State.PROCESSING)
+        if (running.orukeetPreview) running.stopPreviewInput()
         processingJob = scope.launch {
             var rawText: String? = null
             try {
-                val samples = capture.stop()
-                running.input.close()
-                val speech = try {
-                    withContext(Dispatchers.Default) { speechGate.trim(samples, AudioCapture.SAMPLE_RATE) }
+                if (running.config.semanticEnabled) {
+                    running.keepOriginal = CompletableDeferred()
+                    showRawBubble()
+                }
+                val samples: FloatArray
+                val reusePreview: Boolean
+                val range = try {
+                    samples = capture.stop()
+                    running.input.close()
+                    val ordinary = withContext(Dispatchers.Default) {
+                        speechGate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE)
+                    }
+                    reusePreview = ordinary != null
+                    ordinary ?: run {
+                        val preview = running.recognition
+                        if (preview != null) {
+                            // Let the editor acknowledge any write already in flight before cancelling.
+                            running.fieldWork.withLock { preview.cancel() }
+                            preview.join()
+                        }
+                        withContext(Dispatchers.Default) { recoverQuietSpeech(this@VoiceAccessibilityService, samples) }
+                            ?: throw IllegalArgumentException("No speech detected")
+                    }
                 } catch (_: IllegalArgumentException) {
                     toast(getString(R.string.no_speech_detected))
-                    restoreDraft(running.draft)
-                    running.recognition?.cancel()
-                    resetTargetState()
+                    restoreSessionDraft(running)
                     return@launch
                 }
-                val preview = running.recognition?.await()
-                val result = preview?.result?.takeIf { !running.overflow.get() } ?: withContext(Dispatchers.Default) {
-                    nativeWork.withLock {
-                        val choice = preview?.choice ?: selectModel(running.config, null)
-                        verifyModel(choice.model)
-                        LocalRecognizer(this@VoiceAccessibilityService, choice.model,
-                            choice.language.takeIf { choice.model.manualLanguage }).use {
-                            it.transcribe(speech)
-                        }
-                    }
+                val recognition = finishRecognition(running, samples, range, reusePreview)
+                val result = checkNotNull(recognition.result)
+                if (BuildConfig.DEBUG && running.config.routingEnabled) {
+                    Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
                 }
                 val transcript = result.text.trim().takeIf(String::isNotEmpty)
                     ?: throw IllegalArgumentException("No speech text")
                 rawText = transcript
-                val finalText = if (running.config.semanticEnabled) {
-                    withContext(Dispatchers.Default) {
-                        nativeWork.withLock {
-                            val model = ModelCatalog.semanticModels.single()
-                            verifyModel(model)
-                            val repository = ModelRepository(this@VoiceAccessibilityService)
-                            SemanticEngine(this@VoiceAccessibilityService, repository.file(model, "model.litertlm").path).use {
-                                it.editSession(transcript,
-                                    result.language ?: preview?.choice?.language ?: running.config.language.orEmpty())
-                            }
-                        }
-                    }
-                } else transcript
+                val language = result.language ?: recognition.choice.language.orEmpty()
+                if (running.config.semanticEnabled && running.keepOriginal?.isCompleted != true &&
+                    running.config.livePreview && running.draft.original.selectedText.isEmpty()) {
+                    val preview = running.cleanup.previewText(transcript, language)
+                    if (preview.isNotBlank()) running.fieldWork.withLock { applyDraft(running, preview) }
+                    coroutineContext.ensureActive()
+                }
+                val finalText = if (running.config.semanticEnabled) finishCleanup(running, transcript, language)
+                else transcript
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
-                if (applyDraft(running.draft, finalText)) {
+                val raw = transcript.takeUnless { it == finalText }
+                val applied = running.fieldWork.withLock { applyDraft(running, finalText, final = true, rawTranscript = raw) }
+                if (applied == DraftWrite.APPLIED) {
                     setState(State.READY)
-                    showUndo()
                 } else {
-                    restoreDraft(running.draft)
-                    resetTargetState()
-                    offerCopy(finalText)
+                    restoreSessionDraft(running)
+                    if (session === running) offerCopy(finalText)
                 }
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 if (session !== running) return@launch
-                restoreDraft(running.draft)
-                toast(getString(if (rawText != null && running.config.semanticEnabled) {
-                    R.string.dictation_semantic_failed
-                } else if (running.config.routingEnabled) R.string.dictation_route_failed else R.string.dictation_failed))
-                resetTargetState()
+                restoreSessionDraft(running)
+                reportDictationFailure(error, rawText != null && running.config.semanticEnabled)
                 rawText?.let(::offerCopy)
             } finally {
+                if (running.keepOriginal != null && session === running) hideRawBubble()
+                running.keepOriginal = null
                 running.input.close()
                 running.recognition?.cancel()
-                if (session === running) session = null
+                running.cleanup.cancel()
+                running.cleanup.worker?.cancel()
+                running.cleanupVerificationJob?.cancel()
+                running.models.close()
+                if (session === running && running.batchAudio != null) running.recognition?.join()
+                if (session === running) running.cleanupVerificationJob?.join()
+                val editing = running.cleanup.worker
+                if (session === running && editing !== cleanupDrain) editing?.join()
+                if (session === running) {
+                    try {
+                        if (state == State.READY) showUndo()
+                    } finally {
+                        session = null
+                    }
+                    if (state == State.PROCESSING) resetTargetState()
+                }
             }
         }
+    }
+
+    private suspend fun finishCleanup(running: DictationSession, transcript: String, language: String): String {
+        val keepOriginal = checkNotNull(running.keepOriginal)
+        fun originalTranscript(): String {
+            // Commit now. New recordings wait until the cleanup engine closes.
+            val editing = running.cleanup.worker
+            editing?.cancel()
+            cleanupDrain = editing?.takeUnless { it.isCompleted }
+            return transcript
+        }
+        try {
+            if (keepOriginal.isCompleted) {
+                if (BuildConfig.DEBUG && running.config.routingEnabled) {
+                    Log.d("SeliaSpeakRouting", "cleanup skipped before final edit")
+                }
+                return originalTranscript()
+            }
+            val editing = running.cleanup.finishOrStart(transcript, language) {
+                scope.async(Dispatchers.Default) {
+                    semanticWork.withLock {
+                        val model = SpeakSettings.semanticModel(running.config)
+                        val measure = BuildConfig.DEBUG && measureNextFinalCleanupForTest.getAndSet(false)
+                        val started = if (measure) SystemClock.elapsedRealtime() else 0L
+                        verifyModel(running, model)
+                        val verifiedAt = if (measure) SystemClock.elapsedRealtime() else 0L
+                        SemanticEngine(this@VoiceAccessibilityService, model).use { engine ->
+                            if (measure) engine.prepare()
+                            val initializedAt = if (measure) SystemClock.elapsedRealtime() else 0L
+                            engine.editSession(transcript, language).also {
+                                if (measure) Log.i("SeliaSpeakQA", "contextual_cleanup_phases " +
+                                    "verify_ms=${verifiedAt - started} initialize_ms=${initializedAt - verifiedAt} " +
+                                    "edit_ms=${SystemClock.elapsedRealtime() - initializedAt}")
+                            }
+                        }
+                    }
+                }
+            }
+            return select {
+                keepOriginal.onAwait { originalTranscript() }
+                editing.onAwait { it }
+            }
+        } finally {
+            running.keepOriginal = null
+            if (session === running) hideRawBubble()
+        }
+    }
+
+    private fun reportDictationFailure(error: Exception, cleanupFailed: Boolean = false) = toast(when (error) {
+        is ModelIntegrityException -> getString(R.string.dictation_model_invalid)
+        is LanguageDetectorException -> getString(R.string.dictation_detector_failed)
+        is MissingLanguageRouteException -> routeFailureMessage(error)
+        else -> getString(if (cleanupFailed) R.string.dictation_semantic_failed else R.string.dictation_failed)
+    })
+
+    private fun routeFailureMessage(error: MissingLanguageRouteException): String {
+        val tag = error.detectedLanguage ?: return getString(R.string.dictation_route_failed)
+        val language = Locale.forLanguageTag(tag).getDisplayLanguage(resources.configuration.locales[0])
+            .takeIf { it.isNotBlank() && it != tag } ?: return getString(R.string.dictation_route_failed)
+        val model = ModelCatalog.byId(error.configuredModelId)
+        return if (model == null) getString(R.string.dictation_route_unconfigured, language)
+        else getString(R.string.dictation_route_model_missing, model.name, language)
     }
 
     private fun cancelRecording() {
@@ -324,173 +580,635 @@ class VoiceAccessibilityService : AccessibilityService() {
         resetTargetState()
     }
 
-    private fun applyDraft(draft: FieldDraft, text: String): Boolean {
-        val node = focusedEditable() ?: return false
-        val current = node.toFacts() ?: return false
-        if (!FieldTargetPolicy.isSupported(current, excludedPackages())) return false
-        val result = draft.replacement(text, current) ?: return false
-        if (!setField(node, result.text, result.cursor, result.cursor)) return false
-        draft.acknowledge(result)
-        undo = UndoSnapshot(after = draft.expected, before = draft.original)
-        return true
+    private suspend fun applyPreview(running: DictationSession, transcript: String? = null, cleanupLanguage: String? = null) {
+        running.fieldWork.withLock {
+            if (session !== running || state != State.LISTENING) return
+            // A cleanup result can wait behind a raw write, which may have changed the hypothesis.
+            val preview = if (transcript == null) running.cleanup.currentPreview() ?: return
+            else cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: transcript
+            val applied = applyDraft(running, preview)
+            if (session !== running || state != State.LISTENING) return
+            when (applied) {
+                DraftWrite.PREVIEW_TOO_LONG -> if (running.orukeetPreview) running.stopPreviewInput()
+                DraftWrite.REJECTED -> {
+                    cancelSession()
+                    resetTargetState()
+                    toast(getString(R.string.target_lost))
+                    return
+                }
+                DraftWrite.APPLIED -> Unit
+            }
+            // Cleanup can still shorten recognition that did not fit the editor.
+            if (transcript != null && cleanupLanguage != null) running.cleanup.offer(transcript, cleanupLanguage)
+        }
     }
 
-    private fun setField(node: AccessibilityNodeInfo, text: String, start: Int, end: Int): Boolean {
+    private enum class DraftWrite { APPLIED, REJECTED, PREVIEW_TOO_LONG }
+    private enum class AckTimeout { REJECT, CANCEL_PREVIEW, SETTLE_FOR_ROLLBACK }
+
+    private suspend fun applyDraft(
+        running: DictationSession, text: String, final: Boolean = false, rawTranscript: String? = null,
+    ): DraftWrite {
+        val draft = running.draft
+        val node = dictationField() ?: return DraftWrite.REJECTED
+        val excluded = excludedPackages()
+        if (!node.refresh()) return DraftWrite.REJECTED
+        val current = node.toFacts(excluded) ?: return DraftWrite.REJECTED
+        if (!final && draft.previewExceedsLengthLimit(text, node.maxTextLength)) {
+            return if (draft.canRestore(current)) DraftWrite.PREVIEW_TOO_LONG else DraftWrite.REJECTED
+        }
+        val result = draft.replacement(text, current, final) ?: return DraftWrite.REJECTED
+        val write = PendingFieldWrite(draft, result.text, result.cursor, result.cursor)
+        val timeout = if (final) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.CANCEL_PREVIEW
+        if (!applyFieldWrite(write, node, current, excluded, running, ::dictationField, timeout)) return DraftWrite.REJECTED
+        draft.acknowledge(result)
+        val raw = rawTranscript?.let { draft.replacement(it, draft.expected.facts, final = true) }
+            ?.takeIf { node.maxTextLength < 0 || it.text.length <= node.maxTextLength }
+        undo = UndoSnapshot(after = draft.expected, before = draft.original, raw = raw)
+        return DraftWrite.APPLIED
+    }
+
+    internal fun setField(
+        node: AccessibilityNodeInfo, text: String, start: Int, end: Int,
+        excluded: Set<String>, draft: FieldDraft? = null,
+    ): Boolean {
+        if (!node.refresh()) return false
+        val current = node.toFacts(excluded) ?: return false
+        val write = PendingFieldWrite(draft ?: FieldDraft(FieldSnapshot.from(current)), text, start, end)
+        return requestWrite(write, node, current) &&
+            observeWrite(write, node, excluded, immediate = true) == WriteStatus.APPLIED
+    }
+
+    private suspend fun applyFieldWrite(
+        write: PendingFieldWrite,
+        node: AccessibilityNodeInfo,
+        current: FieldFacts,
+        excluded: Set<String>,
+        running: DictationSession?,
+        focusedField: () -> AccessibilityNodeInfo?,
+        timeout: AckTimeout = AckTimeout.REJECT,
+    ): Boolean {
+        if (!requestWrite(write, node, current)) return false
+        running?.pendingWrite = write
+        return try {
+            val applied = withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
+                var status = observeWrite(write, node, excluded, immediate = true)
+                while (status == WriteStatus.WAITING) {
+                    awaitFrame()
+                    if (session !== running) return@withTimeoutOrNull false
+                    val focused = focusedField() ?: return@withTimeoutOrNull false
+                    status = observeWrite(write, focused, excludedPackages(), immediate = false)
+                }
+                status == WriteStatus.APPLIED
+            }
+            if (applied == null) when (timeout) {
+                AckTimeout.REJECT -> Unit
+                AckTimeout.CANCEL_PREVIEW -> {
+                    // Cancellation must capture the pending write before rolling back a late acknowledgement.
+                    cancelSession()
+                    resetTargetState()
+                    toast(getString(R.string.target_lost))
+                }
+                // Remember a matching late write so the caller can roll it back.
+                AckTimeout.SETTLE_FOR_ROLLBACK -> settlePendingWrite(write, owner = running)
+            }
+            applied == true
+        } finally {
+            running?.pendingWrite = null
+        }
+    }
+
+    private fun requestWrite(write: PendingFieldWrite, node: AccessibilityNodeInfo, current: FieldFacts): Boolean {
+        if (current.text != write.destination.facts.text) return node.writeText(write.destination.facts.text)
+        if (FieldTargetPolicy.isFresh(write.destination, current)) return true
+        write.selectionRequested = true
+        return node.writeSelection(write.start, write.end)
+    }
+
+    private fun AccessibilityNodeInfo.writeText(value: String): Boolean {
+        if (maxTextLength >= 0 && value.length > maxTextLength) return false
         val arguments = Bundle().apply {
             putCharSequence(
                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                text,
+                value,
             )
         }
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) return false
-        node.performAction(
-            AccessibilityNodeInfo.ACTION_SET_SELECTION,
-            Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
-            },
-        )
-        return true
+        return performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
     }
 
-    private fun restoreDraft(draft: FieldDraft) {
+    private fun AccessibilityNodeInfo.writeSelection(start: Int, end: Int): Boolean = performAction(
+        AccessibilityNodeInfo.ACTION_SET_SELECTION,
+        Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        },
+    )
+
+    internal enum class WriteStatus { APPLIED, WAITING, REJECTED }
+
+    internal class PendingFieldWrite(val draft: FieldDraft, text: String, val start: Int, val end: Int) {
+        val destination = FieldSnapshot.from(draft.original.facts.copy(text = text, selectionStart = start, selectionEnd = end))
+        val textAtEnd = FieldSnapshot.from(destination.facts.copy(selectionStart = text.length, selectionEnd = text.length))
+        var selectionRequested = false
+
+        fun accepts(facts: FieldFacts): Boolean = FieldTargetPolicy.isFresh(draft.expected, facts) ||
+            FieldTargetPolicy.isFresh(destination, facts) || !selectionRequested && FieldTargetPolicy.isFresh(textAtEnd, facts)
+    }
+
+    internal fun observeWrite(
+        write: PendingFieldWrite, node: AccessibilityNodeInfo, excluded: Set<String>, immediate: Boolean,
+    ): WriteStatus {
+        if (!node.refresh()) return WriteStatus.REJECTED
+        val current = node.toFacts(excluded) ?: return WriteStatus.REJECTED
+        if (FieldTargetPolicy.isFresh(write.destination, current)) return WriteStatus.APPLIED
+        if (FieldTargetPolicy.isFresh(write.draft.expected, current)) return WriteStatus.WAITING
+        if (write.selectionRequested || (!immediate && !FieldTargetPolicy.isFresh(write.textAtEnd, current)) ||
+            !write.draft.acknowledgeTextWrite(write.destination.facts.text, current)) return WriteStatus.REJECTED
+        write.selectionRequested = true
+        if (!node.writeSelection(write.start, write.end)) return WriteStatus.REJECTED
+        return observeWrite(write, node, excluded, immediate = false)
+    }
+
+    private fun dictationField(): AccessibilityNodeInfo? {
+        val activeWindows = windows
+        return if (keyboardVisible(activeWindows)) focusedEditable(activeWindows) else null
+    }
+
+    private suspend fun restoreSessionDraft(running: DictationSession) = running.fieldWork.withLock {
+        if (session === running) restoreDraft(running.draft)
+    }
+
+    private suspend fun restoreDraft(draft: FieldDraft) {
+        val running = session
         if (draft.expected == draft.original) return
         val node = focusedEditable() ?: return
-        val facts = node.toFacts() ?: return
-        if (FieldTargetPolicy.isSupported(facts, excludedPackages()) && draft.canRestore(facts)) {
+        if (!node.refresh()) return
+        val excluded = excludedPackages()
+        val facts = node.toFacts(excluded) ?: return
+        if (draft.canRestore(facts)) {
             val original = draft.original.facts
-            setField(node, original.text, original.selectionStart, original.selectionEnd)
+            val write = PendingFieldWrite(draft, original.text, original.selectionStart, original.selectionEnd)
+            if (applyFieldWrite(write, node, facts, excluded, running, { focusedEditable() })) {
+                draft.acknowledgeTextWrite(original.text, original)
+            } else {
+                toast(getString(R.string.dictation_undo_failed))
+            }
         }
         hideUndo(clearSnapshot = true)
     }
 
     private fun cancelSession() {
         val running = session
+        val pending = running?.pendingWrite
+        val liveCleanup = running?.cleanup?.worker
+        val processing = processingJob
         session = null
-        capture.cancel()
+        if (running?.keepOriginal != null) hideRawBubble()
+        val captureRelease = capture.cancel()
         running?.input?.close()
         running?.recognition?.cancel()
-        processingJob?.cancel()
+        running?.cleanup?.cancel()
+        liveCleanup?.cancel()
+        running?.cleanupVerificationJob?.cancel()
+        processing?.cancel()
         processingJob = null
-        running?.let { restoreDraft(it.draft) }
-    }
-
-    private suspend fun verifyModel(model: ModelSpec) {
-        check(ModelRepository(this).verify(model)) { "Model integrity check failed" }
-        coroutineContext.ensureActive()
-    }
-
-    private fun selectModel(config: SpeakConfig, detected: String?): RecognitionChoice {
-        val installed = ModelCatalog.asrModels.filter(ModelRepository(this)::isInstalled).map { it.id }.toSet()
-        val model = SpeakSettings.selectModel(config, detected, installed)
-        return RecognitionChoice(model, if (config.routingEnabled) detected else config.language)
-    }
-
-    private suspend fun recognizeWhileRecording(running: DictationSession): SessionRecognition {
-        try {
-            val prefix = mutableListOf<FloatArray>()
-            var prefixSize = 0
-            var language: String? = null
-            if (running.config.routingEnabled) {
-                while (prefixSize < LANGUAGE_PREFIX_SAMPLES) {
-                    val chunk = running.input.receiveCatching().getOrNull() ?: break
-                    prefix += chunk
-                    prefixSize += chunk.size
-                }
-                check(prefixSize > AudioCapture.SAMPLE_RATE / 4) { "Not enough speech for language detection" }
-                val samples = FloatArray(prefixSize)
-                var offset = 0
-                prefix.forEach { chunk -> chunk.copyInto(samples, offset); offset += chunk.size }
-                val detector = requireNotNull(ModelCatalog.byId(running.config.detectorModelId))
-                verifyModel(detector)
-                language = SpeechLanguageDetector(this, detector).use { it.detect(samples) }
+        running?.models?.close()
+        if (running != null) rollbackJob = scope.launch {
+            try {
+                if (pending != null) settlePendingWrite(pending)
+                if (session == null) restoreDraft(running.draft)
+            } finally {
+                captureRelease?.join()
+                liveCleanup?.join()
+                running.cleanupVerificationJob?.join()
+                if (running.batchAudio != null) running.recognition?.join()
+                if (running.config.semanticEnabled) processing?.join()
             }
-            val choice = selectModel(running.config, language)
-            if (!running.config.livePreview || !choice.model.streaming || running.draft.original.selectedText.isNotEmpty()) {
-                return SessionRecognition(choice, null)
-            }
-            verifyModel(choice.model)
-            val result = LocalRecognizer(this, choice.model,
-                choice.language.takeIf { choice.model.manualLanguage }).use { recognizer ->
-                recognizer.openStream().use streamUse@{ stream ->
-                    prefix.forEach { stream.accept(it) }
-                    var lastText = ""
-                    for (chunk in running.input) {
-                        coroutineContext.ensureActive()
-                        if (running.overflow.get()) return@streamUse null
-                        val partial = stream.accept(chunk)
-                        if (partial.text.isNotBlank() && partial.text != lastText) {
-                            withContext(Dispatchers.Main.immediate) {
-                                if (session === running && state == State.LISTENING && !applyDraft(running.draft, partial.text)) {
-                                    cancelSession()
-                                    resetTargetState()
-                                    toast(getString(R.string.target_lost))
-                                }
-                            }
-                            lastText = partial.text
-                        }
-                    }
-                    coroutineContext.ensureActive()
-                    if (running.overflow.get()) null else stream.finish()
-                }
-            }
-            return SessionRecognition(choice, result)
-        } finally {
-            running.previewDone.set(true)
-            running.input.close()
         }
     }
 
-    private fun undoLastEdit() {
+    // Editors can publish an accepted SET_TEXT after its acknowledgement deadline or after Cancel.
+    private suspend fun settlePendingWrite(write: PendingFieldWrite, owner: DictationSession? = null) {
+        withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
+            while (session === owner) {
+                val node = focusedEditable() ?: return@withTimeoutOrNull
+                if (!node.refresh()) return@withTimeoutOrNull
+                val current = node.toFacts(excludedPackages()) ?: return@withTimeoutOrNull
+                if (!write.accepts(current)) return@withTimeoutOrNull
+                val settled = FieldTargetPolicy.isFresh(write.destination, current) ||
+                    !write.selectionRequested && FieldTargetPolicy.isFresh(write.textAtEnd, current)
+                if (settled) {
+                    write.draft.acknowledgeTextWrite(current.text, current)
+                    return@withTimeoutOrNull
+                }
+                awaitFrame()
+            }
+        }
+    }
+
+    private suspend fun verifyModel(
+        running: DictationSession, model: ModelSpec, invalidateOnMismatch: Boolean = true,
+    ) =
+        withContext(Dispatchers.Main.immediate) {
+            if (session !== running) throw CancellationException()
+            if (invalidateOnMismatch) {
+                running.models.verify(model)
+            } else {
+                running.models.verify(model) {
+                    ModelRepository(this@VoiceAccessibilityService).acquireVerified(it, invalidateOnMismatch = false)
+                }
+            }
+        }
+
+    private suspend fun detectLanguage(
+        running: DictationSession, samples: FloatArray, provisional: Boolean = false,
+        openOrukeet: LocalRecognizer? = null,
+    ): String? {
+        val detector = requireNotNull(ModelCatalog.byId(running.config.detectorModelId))
+        return try {
+            verifyModel(running, detector, invalidateOnMismatch = !provisional)
+            val language = if (openOrukeet != null) openOrukeet.checkLanguageWithVoxLingua(detector, samples)
+            else SpeechLanguageDetector(this, detector).use { it.detect(samples) }
+            coroutineContext.ensureActive()
+            language
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ModelIntegrityException) {
+            throw error
+        } catch (error: Exception) {
+            throw LanguageDetectorException(error)
+        } catch (error: LinkageError) {
+            throw LanguageDetectorException(error)
+        }
+    }
+
+    private suspend fun finishRecognition(
+        running: DictationSession,
+        samples: FloatArray,
+        bounds: SpeechGate.Bounds,
+        reusePreview: Boolean,
+    ): SessionRecognition {
+        running.batchAudio?.complete(CapturedSpeech(samples, bounds))
+        val preview = if (reusePreview) running.recognition?.await() else null
+        // A prepared Orukeet result used the full recording and the exact final route.
+        if (running.batchAudio != null && preview?.result != null &&
+            preview.choice.model.id == ModelCatalog.ORUKEET_MODEL_ID) return preview
+        return dictationRecognition.finish(
+            running.config, preview, running.overflow, samples, bounds,
+            verifyModel = { verifyModel(running, it) },
+            detectLanguage = { detectLanguage(running, it) },
+            previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
+        ) {
+            withContext(Dispatchers.Main.immediate) { running.cleanup.retireWorker() }
+        }
+    }
+
+    private suspend fun recognizeDirectOrukeet(
+        running: DictationSession,
+        model: ModelSpec,
+        finalAudio: CompletableDeferred<CapturedSpeech>,
+        preview: Boolean,
+    ): SessionRecognition? = coroutineScope {
+        val rate = AudioCapture.SAMPLE_RATE
+        val phrases = if (preview) speechGate.PreviewPhrases(rate) else null
+        var phrase: FloatArray? = null
+        try {
+            if (phrases == null) {
+                if (!speechGate.awaitSpeech(rate, running::nextPreviewSamples)) return@coroutineScope null
+                running.stopPreviewInput()
+            } else {
+                while (!phrases.hasSpeech && phrase == null) {
+                    phrase = phrases.accept(running.nextPreviewSamples() ?: return@coroutineScope null)
+                }
+            }
+            if (running.overflow) return@coroutineScope null
+            dictationRecognition.recognizeBatch(RecognitionChoice(model, null), { verifyModel(running, it) }) { recognizer ->
+                if (running.config.semanticEnabled && !(BuildConfig.DEBUG && deferCleanupVerificationForTest.get())) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (session === running && state == State.LISTENING) {
+                            // The session owns this job so the recognizer can return the raw draft independently.
+                            running.cleanupVerificationJob = scope.launch {
+                                val measure = BuildConfig.DEBUG && measureNextFinalCleanupForTest.get()
+                                val started = if (measure) SystemClock.elapsedRealtime() else 0L
+                                try {
+                                    verifyModel(running, SpeakSettings.semanticModel(running.config), invalidateOnMismatch = false)
+                                    if (measure) Log.i("SeliaSpeakQA", "contextual_cleanup_preverified " +
+                                        "verify_ms=${SystemClock.elapsedRealtime() - started}")
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (_: Exception) {
+                                    // Check again for final cleanup, which reports errors after publishing the raw draft.
+                                }
+                            }
+                        }
+                    }
+                }
+                if (phrases != null) {
+                    publishOrukeetPhrases(running, recognizer, phrases, phrase)
+                    running.stopPreviewInput()
+                }
+                if (running.overflow) null else finalAudio.await()
+            }
+        } finally {
+            running.stopPreviewInput()
+        }
+    }
+
+    private suspend fun publishOrukeetPhrases(
+        running: DictationSession,
+        recognizer: LocalRecognizer,
+        phrases: SpeechGate.PreviewPhrases,
+        firstPhrase: FloatArray?,
+        routeLanguage: String? = null,
+    ): Boolean {
+        var phrase = firstPhrase
+        val text = StringBuilder()
+        val liveCleanup = running.cleanup.worker != null &&
+            dictationRecognition.allowsLiveCleanup(running.config, recognizer.spec)
+        var detectedLanguage: String? = null
+        while (running.needsPreviewSamples()) {
+            if (phrase == null) {
+                val chunk = running.nextPreviewSamples() ?: break
+                phrase = phrases.accept(chunk)
+            }
+            val audio = phrase ?: continue
+            phrase = null
+            if (!running.needsPreviewSamples()) break
+            val result = previewOrukeet(recognizer, audio) ?: return false
+            val part = result.text
+            detectedLanguage = detectedLanguage ?: result.language
+            if (part.isEmpty()) continue
+            val separator = if (text.isEmpty()) "" else " "
+            if (part.length + separator.length > LocalRecognizer.MAX_TRANSCRIPT_CHARS - text.length) break
+            text.append(separator).append(part)
+            val cleanupLanguage = if (liveCleanup) (detectedLanguage ?: routeLanguage).orEmpty() else null
+            withContext(Dispatchers.Main.immediate) { applyPreview(running, text.toString(), cleanupLanguage) }
+        }
+        return true
+    }
+
+    private suspend fun previewOrukeet(recognizer: LocalRecognizer, audio: FloatArray): RecognitionResult? = try {
+        recognizer.transcribe(audio, splitOrukeetAtPauses = true, recoverOrukeetOmissions = false)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: RuntimeException) {
+        null // A failed preview can still leave a usable full recording.
+    }
+
+    private suspend fun recognizeWhileRecording(
+        running: DictationSession, previewNeeded: Boolean, streamingPreviewNeeded: Boolean,
+    ): SessionRecognition? {
+        try {
+            if (running.overflow) return null
+            val routedPrefix = if (running.config.routingEnabled) {
+                try {
+                    speechGate.readRoutedPrefix(AudioCapture.SAMPLE_RATE, running::nextPreviewSamples)
+                } catch (error: IllegalArgumentException) {
+                    if (!running.overflow) throw error
+                    return null
+                }
+            } else null
+            if (running.overflow) return null
+            val prefix = routedPrefix?.languageAudio()
+            if (!previewNeeded) {
+                // A batch-only route has no preview to choose from the shorter prefix.
+                return prefix?.let { prepareRoutedOrukeet(running, it) }
+            }
+            val language = prefix?.let { audio ->
+                val stillListening = withContext(Dispatchers.Main.immediate) {
+                    session === running && state == State.LISTENING
+                }
+                // Early Stop uses the trimmed final recording for language detection.
+                if (!stillListening) return null
+                try {
+                    detectLanguage(running, audio, provisional = true).also { label ->
+                        if (BuildConfig.DEBUG) {
+                            Log.d("SeliaSpeakRouting", "preview prefix samples=${audio.size} language=$label")
+                        }
+                    }
+                } catch (error: Exception) {
+                    if (error !is LanguageDetectorException && error !is ModelIntegrityException) throw error
+                    // Preview is optional. Stop can retry detection with the saved audio.
+                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview detector deferred until Stop")
+                    return null
+                }
+            }
+            val choice = try {
+                dictationRecognition.selectModel(running.config, language, allowAutomaticFallback = false)
+            } catch (_: MissingLanguageRouteException) {
+                null
+            }
+            running.previewRouteLanguage = choice?.language
+            if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
+                val listening = withContext(Dispatchers.Main.immediate) {
+                    val active = session === running && state == State.LISTENING && running.needsPreviewSamples()
+                    if (active) running.orukeetPreview = true
+                    active
+                }
+                if (!listening) return null
+                val recognizer = try {
+                    verifyModel(running, choice.model, invalidateOnMismatch = false)
+                    if (!running.needsPreviewSamples()) return null
+                    dictationRecognition.openSpeechModel(choice)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    return null // Stop still verifies and transcribes the full recording.
+                }
+                recognizer.use {
+                    if (BuildConfig.DEBUG) {
+                        Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
+                    }
+                    val phrases = speechGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
+                    if (!publishOrukeetPhrases(running, it, phrases, phrases.accept(routedPrefix.previewAudio), choice.language)) return null
+                    return finishRoutedOrukeetPreview(running, it)
+                }
+            }
+            if (choice == null || !running.config.livePreview || !choice.model.streaming ||
+                running.draft.original.selectedText.isNotEmpty()) {
+                if (prefix != null && choice == null) {
+                    prepareRoutedOrukeet(running, prefix, previewPrepared = true)?.let { return it }
+                }
+                // A phrase-only setup has no preview to reuse when the early label picks a batch model.
+                if (!streamingPreviewNeeded) return null
+                return choice?.let { SessionRecognition(it, null, prefix?.size ?: 0) }
+            }
+            val liveCleanup = running.cleanup.worker != null && dictationRecognition.allowsLiveCleanup(running.config, choice.model)
+            var lastText = ""
+            return dictationRecognition.recognizeStreamingPreview(
+                choice, routedPrefix, running.input, { running.overflow },
+                { verifyModel(running, it, invalidateOnMismatch = routedPrefix == null) },
+            ) { partial ->
+                if (partial.text.isNotBlank() && partial.text != lastText) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (session === running && state == State.LISTENING) {
+                            val cleanupLanguage = if (liveCleanup) partial.language ?: choice.language.orEmpty() else null
+                            applyPreview(running, partial.text, cleanupLanguage)
+                        }
+                    }
+                    lastText = partial.text
+                }
+            }
+        } finally {
+            running.stopPreviewInput()
+        }
+    }
+
+    private suspend fun finishRoutedOrukeetPreview(
+        running: DictationSession,
+        recognizer: LocalRecognizer,
+    ): SessionRecognition? {
+        if (running.overflow || running.config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID) return null
+        val stopping = withContext(Dispatchers.Main.immediate) { session === running && state == State.PROCESSING }
+        if (!stopping || !dictationRecognition.canCheckVoxLinguaWhileOrukeetIsOpen()) return null
+        val speech = running.batchAudio?.await() ?: return null
+        if (!dictationRecognition.canCheckVoxLinguaWhileOrukeetIsOpen()) return null
+        return try {
+            dictationRecognition.finishWithOpenOrukeet(running.config, recognizer, speech, running.previewRouteLanguage) { audio ->
+                detectLanguage(running, audio, openOrukeet = recognizer).also { label ->
+                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final VoxLingua with Orukeet open language=$label")
+                }
+            }
+        } catch (_: LanguageDetectorException) {
+            null // Retry with the primary slot after Orukeet has closed.
+        }
+    }
+
+    private suspend fun prepareRoutedOrukeet(
+        running: DictationSession, prefix: FloatArray,
+        previewPrepared: Boolean = false,
+    ): SessionRecognition? {
+        val finalAudio = running.batchAudio ?: return null
+        suspend fun stillListening() = withContext(Dispatchers.Main.immediate) {
+            session === running && state == State.LISTENING && !running.overflow
+        }
+        suspend fun readWindow() = speechGate.readFinalLanguageWindow(
+            prefix, AudioCapture.SAMPLE_RATE, ROUTING_FINAL_SAMPLES, running::nextPreviewSamples,
+        )?.takeIf { stillListening() }?.also { running.stopPreviewInput() }
+
+        suspend fun prepare(awaitWindow: suspend () -> FloatArray?) = dictationRecognition.prepareRoutedOrukeet(
+            running.config, candidate = null,
+            awaitWindow = awaitWindow,
+            verifyModel = { verifyModel(running, it) },
+            detectLanguage = { detectLanguage(running, it, provisional = true) },
+            verifyCandidate = { verifyModel(running, it, invalidateOnMismatch = false) },
+            previewPrepared = if (previewPrepared) { recognizer, window ->
+                val listening = withContext(Dispatchers.Main.immediate) {
+                    session === running && state == State.LISTENING
+                }
+                if (listening) {
+                    val result = previewOrukeet(recognizer, window)
+                    if (result != null && result.text.isNotBlank()) withContext(Dispatchers.Main.immediate) {
+                        val cleanupLanguage = if (running.cleanup.worker != null &&
+                            dictationRecognition.allowsLiveCleanup(running.config, recognizer.spec)
+                        ) result.language.orEmpty() else null
+                        applyPreview(running, result.text, cleanupLanguage)
+                        if (BuildConfig.DEBUG && session === running && state == State.LISTENING) {
+                            Log.d("SeliaSpeakRouting", "prepared phrase preview published")
+                        }
+                    }
+                }
+            } else null,
+            finalAudio = finalAudio::await,
+        )
+        // The live preview worker already owns nativeWork.
+        if (previewPrepared) return prepare(::readWindow)
+
+        return coroutineScope {
+            val config = running.config
+            val onlyOrukeet = config.routes.values.all { it == ModelCatalog.ORUKEET_MODEL_ID } &&
+                (!config.routingAutomaticFallback || SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
+            val verification = if (onlyOrukeet) launch {
+                if (!stillListening()) return@launch
+                val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+                try {
+                    verifyModel(running, model, invalidateOnMismatch = false)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Preparation and Stop still verify the eventual route.
+                    return@launch
+                }
+                if (BuildConfig.DEBUG && stillListening()) {
+                    Log.d("SeliaSpeakRouting", "batch route files verified model=${model.id}")
+                }
+            } else null
+            // Collect audio and verify any sole candidate without taking the native recognition slot.
+            val window = readWindow()
+            if (window == null) {
+                verification?.cancel()
+                return@coroutineScope null
+            }
+            dictationRecognition.nativeWork.withLock {
+                if (stillListening()) prepare { window } else {
+                    verification?.cancel()
+                    null
+                }
+            }
+        }
+    }
+
+    private fun restoreLastEdit(useRaw: Boolean) {
         val saved = undo ?: return hideUndo(clearSnapshot = true)
+        val raw = if (useRaw) saved.raw ?: return else null
         val node = focusedEditable()
-        val current = node?.toFacts()
+        val excluded = excludedPackages()
+        val current = node?.toFacts(excluded)
         if (current == null || !FieldTargetPolicy.isFresh(saved.after, current)) {
-            toast(getString(R.string.dictation_undo_blocked))
+            toast(getString(if (useRaw) R.string.target_lost else R.string.dictation_undo_blocked))
             hideUndo(clearSnapshot = true)
             hideCancel()
             return resetTargetState()
         }
-        val arguments = Bundle().apply {
-            putCharSequence(
-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                saved.before.facts.text,
-            )
-        }
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
-            toast(getString(R.string.dictation_undo_failed))
-        } else {
-            node.performAction(
-                AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                Bundle().apply {
-                    putInt(
-                        AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,
-                        saved.before.facts.selectionStart,
-                    )
-                    putInt(
-                        AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,
-                        saved.before.facts.selectionEnd,
-                    )
-                },
-            )
-        }
+        val before = saved.before.facts
+        val write = PendingFieldWrite(FieldDraft(saved.after), raw?.text ?: before.text,
+            raw?.cursor ?: before.selectionStart, raw?.cursor ?: before.selectionEnd)
         hideUndo(clearSnapshot = true)
-        resetTargetState()
+        rollbackJob = scope.launch {
+            if (!node.refresh()) return@launch
+            val fresh = node.toFacts(excluded) ?: return@launch
+            if (!FieldTargetPolicy.isFresh(saved.after, fresh)) return@launch
+            val timeout = if (useRaw) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.REJECT
+            val applied = applyFieldWrite(write, node, fresh, excluded, null, { focusedEditable() }, timeout)
+            if (!applied) {
+                if (useRaw) restoreDraft(write.draft)
+                toast(getString(if (useRaw) R.string.dictation_raw_failed else R.string.dictation_undo_failed))
+            }
+            resetTargetState()
+            if (useRaw && state == State.READY) {
+                val after = if (applied) write.destination else saved.after
+                val finalField = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
+                if (finalField != null && FieldTargetPolicy.isFresh(after, finalField)) {
+                    undo = saved.copy(after = after, raw = null)
+                    showUndo()
+                }
+            }
+        }
     }
 
-    private fun focusedEditable(): AccessibilityNodeInfo? = windows
-        .asSequence()
-        .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-        .mapNotNull { it.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
-        .firstOrNull { it.isEditable }
+    private fun focusedEditable(activeWindows: List<AccessibilityWindowInfo> = windows): AccessibilityNodeInfo? {
+        // Only the input-focused window can receive dictation. Querying keyboard nodes can block the UI thread.
+        val window = activeWindows.firstOrNull {
+            it.isFocused && it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        } ?: return null
+        return window.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+    }
 
-    private fun AccessibilityNodeInfo.toFacts(): FieldFacts? {
-        val value = text?.toString().orEmpty()
+    internal fun AccessibilityNodeInfo.toFacts(excluded: Set<String>): FieldFacts? {
+        val metadata = fieldMetadata(excluded) ?: return null
+        val value = if (isShowingHintText) "" else text ?: ""
         if (value.length > MAX_FIELD_CHARS) return null
-        val start = textSelectionStart.takeIf { it >= 0 }?.coerceAtMost(value.length) ?: value.length
-        val end = textSelectionEnd.takeIf { it >= start }?.coerceAtMost(value.length) ?: start
+        // Empty editors can omit selection metadata; zero is their only valid position.
+        val anchor = if (value.isEmpty()) 0 else textSelectionStart
+        val focus = if (value.isEmpty()) 0 else textSelectionEnd
+        if (anchor !in 0..value.length || focus !in 0..value.length) return null
+        return metadata.copy(text = value.toString(), selectionStart = minOf(anchor, focus), selectionEnd = maxOf(anchor, focus))
+    }
+
+    private fun AccessibilityNodeInfo.fieldMetadata(excluded: Set<String>): FieldFacts? {
         val bounds = Rect().also(::getBoundsInScreen)
-        return FieldFacts(
+        val metadata = FieldFacts(
             packageName = packageName?.toString().orEmpty(),
             windowId = windowId,
             viewId = viewIdResourceName,
@@ -498,9 +1216,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             top = bounds.top,
             right = bounds.right,
             bottom = bounds.bottom,
-            text = value,
-            selectionStart = start,
-            selectionEnd = end,
+            text = "",
+            selectionStart = 0,
+            selectionEnd = 0,
             editable = isEditable,
             enabled = isEnabled,
             visible = isVisibleToUser,
@@ -508,35 +1226,68 @@ class VoiceAccessibilityService : AccessibilityService() {
             inputType = inputType,
             className = className?.toString(),
             supportsSetText = actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT },
+            node = this,
         )
+        return metadata.takeIf { FieldTargetPolicy.isSupported(it, excluded) }
     }
 
     private fun refreshTarget() {
-        val config = runCatching { SpeakSettings.load(this) }.getOrNull()
-        if (!UserSettings.accessibilityDisclosureAccepted(this) || config?.enabled != true) {
-            cancelSession()
+        val config = configuration
+        val placementOpen = ServiceConnection.placementOpen.value
+        if (!UserSettings.accessibilityDisclosureAccepted(this) || config?.enabled != true && !placementOpen) {
+            deactivateTarget()
+            subscribeToEditorEvents(false)
+            return
+        }
+        subscribeToEditorEvents(config?.enabled == true)
+        val activeWindows = windows
+        val hasKeyboard = keyboardVisible(activeWindows)
+        if (placementOpen) {
+            val placementFieldFocused = hasKeyboard && isMicrophonePlacementField(focusedEditable(activeWindows))
+            if (!placementFieldFocused) {
+                deactivateTarget()
+            } else if (state != State.PLACING) {
+                cancelSession()
+                hideUndo(clearSnapshot = true)
+                attachOverlay()
+                setState(State.PLACING)
+            }
+            if (placementFieldFocused) applyBubblePreferences()
+            return
+        }
+        if (state == State.PLACING) setState(State.HIDDEN)
+        if (!hasKeyboard && session == null) {
             hideUndo(clearSnapshot = true)
-            hideCancel()
-            state = State.HIDDEN
-            detachOverlay()
+            setState(State.HIDDEN)
             return
         }
         applyBubblePreferences()
-        val facts = focusedEditable()?.toFacts()
+        val node = if (hasKeyboard) focusedEditable(activeWindows) else null
+        if (isMicrophonePlacementField(node)) {
+            deactivateTarget()
+            return
+        }
         val running = session
-        val supported = keyboardVisible() && facts != null && FieldTargetPolicy.isSupported(facts, excludedPackages())
+        val excluded = excludedPackages()
+        val recoveryTarget = undo?.after?.takeIf { rawAttached && state == State.READY }
+        if (recoveryTarget != null) {
+            val current = node?.takeIf { it.refresh() }?.toFacts(excluded)
+            if (current == null || !FieldTargetPolicy.isFresh(recoveryTarget, current)) hideUndo(clearSnapshot = true)
+        }
+        val facts = if (running != null && node != null) {
+            val cached = node.toFacts(excluded)
+            if (cached != null && running.accepts(cached)) cached
+            else if (node.refresh()) node.toFacts(excluded) else null
+        } else null
+        val supported = if (running != null) facts != null else node?.fieldMetadata(excluded) != null
         val sessionChanged = running != null &&
-            (running.config != config || facts == null || !FieldTargetPolicy.isFresh(running.draft.expected, facts))
+            (running.config != config || facts == null || !running.accepts(facts))
         if (sessionChanged) {
             cancelSession()
             toast(getString(R.string.target_lost))
             state = State.HIDDEN
         }
         if (!supported) {
-            if (session != null) {
-                cancelSession()
-                toast(getString(R.string.target_lost))
-            }
             hideUndo(clearSnapshot = true)
             state = State.HIDDEN
             detachOverlay()
@@ -546,12 +1297,38 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (state == State.HIDDEN) setState(State.READY)
     }
 
+    private fun subscribeToEditorEvents(
+        enabled: Boolean = configuration?.enabled == true && UserSettings.accessibilityDisclosureAccepted(this),
+    ) {
+        val textChanged = AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+        val selectionChanged = AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+        val requested = when {
+            !enabled -> 0
+            session != null || rawAttached -> textChanged or selectionChanged
+            else -> textChanged
+        }
+        if (subscribedEditorEvents == requested) return
+        val info = serviceInfo ?: return
+        val eventTypes = (info.eventTypes and (textChanged or selectionChanged).inv()) or requested
+        if (eventTypes != info.eventTypes) {
+            info.eventTypes = eventTypes
+            serviceInfo = info
+        }
+        subscribedEditorEvents = requested
+    }
+
     private fun resetTargetState() {
         state = State.HIDDEN
         refreshTarget()
     }
 
-    private fun keyboardVisible(): Boolean = windows.any { window ->
+    private fun deactivateTarget() {
+        cancelSession()
+        hideUndo(clearSnapshot = true)
+        setState(State.HIDDEN)
+    }
+
+    private fun keyboardVisible(activeWindows: List<AccessibilityWindowInfo>): Boolean = activeWindows.any { window ->
         window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
             !Rect().also(window::getBoundsInScreen).isEmpty
     }
@@ -564,6 +1341,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun detachOverlay() {
         hideCancel()
+        hideResize()
         if (!overlayAttached || !::bubble.isInitialized) return
         runCatching { windowManager.removeView(bubble) }
         overlayAttached = false
@@ -571,7 +1349,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun showCancel() {
         if (cancelAttached || !overlayAttached || !::cancelBubble.isInitialized) return
-        positionCancel()
+        positionActionBubble(cancelParams)
         windowManager.addView(cancelBubble, cancelParams)
         cancelAttached = true
     }
@@ -582,22 +1360,79 @@ class VoiceAccessibilityService : AccessibilityService() {
         cancelAttached = false
     }
 
-    private fun positionCancel() {
-        val left = params.x - cancelParams.width - dp(8)
-        cancelParams.x = if (left >= 0) left else {
+    private fun showResize() {
+        if (resizeAttached || !overlayAttached) return
+        positionActionBubble(resizeParams)
+        windowManager.addView(resizeBubble, resizeParams)
+        resizeAttached = true
+        addPlacementAction(R.string.appearance_move_left, -0.1f, 0f)
+        addPlacementAction(R.string.appearance_move_right, 0.1f, 0f)
+        addPlacementAction(R.string.appearance_move_up, 0f, -0.1f)
+        addPlacementAction(R.string.appearance_move_down, 0f, 0.1f)
+    }
+
+    private fun addPlacementAction(@StringRes label: Int, dx: Float, dy: Float) {
+        placementActions += ViewCompat.addAccessibilityAction(bubble, getString(label)) { _, _ ->
+            if (state != State.PLACING) return@addAccessibilityAction false
+            val metrics = resources.displayMetrics
+            val position = BubblePosition.fromPixels(
+                params.x, params.y, metrics.widthPixels - params.width, metrics.heightPixels - params.height,
+            )
+            UserSettings.saveBubblePosition(this, orientation, BubblePosition(
+                (position.horizontal + dx).coerceIn(0f, 1f),
+                (position.vertical + dy).coerceIn(0f, 1f),
+            ))
+            true
+        }
+    }
+
+    private fun hideResize() {
+        if (!resizeAttached) return
+        resizeDrag.cancel()
+        placementActions.forEach { ViewCompat.removeAccessibilityAction(bubble, it) }
+        placementActions.clear()
+        runCatching { windowManager.removeView(resizeBubble) }
+        resizeAttached = false
+    }
+
+    private fun positionActionBubble(action: WindowManager.LayoutParams) {
+        val left = params.x - action.width - dp(8)
+        action.x = if (left >= 0) left else {
             (params.x + params.width + dp(8)).coerceAtMost(
-                resources.displayMetrics.widthPixels - cancelParams.width,
+                (resources.displayMetrics.widthPixels - action.width).coerceAtLeast(0),
             )
         }
-        cancelParams.y = params.y + (params.height - cancelParams.height) / 2
+        action.y = (params.y + (params.height - action.height) / 2)
+            .coerceIn(0, (resources.displayMetrics.heightPixels - action.height).coerceAtLeast(0))
+    }
+
+    private fun updateAttachedBubbleLayouts() {
+        if (overlayAttached) windowManager.updateViewLayout(bubble, params)
+        if (cancelAttached) {
+            positionActionBubble(cancelParams)
+            windowManager.updateViewLayout(cancelBubble, cancelParams)
+        }
+        if (undoAttached) {
+            positionActionBubble(undoParams)
+            windowManager.updateViewLayout(undoBubble, undoParams)
+        }
+        if (rawAttached) {
+            positionRawBubble()
+            windowManager.updateViewLayout(rawBubble, rawParams)
+        }
+        if (resizeAttached) {
+            positionActionBubble(resizeParams)
+            windowManager.updateViewLayout(resizeBubble, resizeParams)
+        }
     }
 
     private fun showUndo() {
         if (undo == null || !overlayAttached || !::undoBubble.isInitialized) return
         hideUndo(clearSnapshot = false)
-        positionUndo()
+        positionActionBubble(undoParams)
         windowManager.addView(undoBubble, undoParams)
         undoAttached = true
+        if (undo?.raw != null) showRawBubble()
         undoHideJob = scope.launch {
             delay(UNDO_TIMEOUT_MS)
             undoHideJob = null
@@ -614,31 +1449,58 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun removeUndoView() {
+        hideRawBubble()
         if (!undoAttached || !::undoBubble.isInitialized) return
         runCatching { windowManager.removeView(undoBubble) }
         undoAttached = false
     }
 
-    private fun positionUndo() {
-        undoParams.x = (params.x - undoParams.width - dp(8)).coerceAtLeast(0)
-        undoParams.y = params.y
+    private fun showRawBubble() {
+        if (rawAttached || !overlayAttached || !::rawBubble.isInitialized) return
+        positionRawBubble()
+        try {
+            windowManager.addView(rawBubble, rawParams)
+        } catch (_: WindowManager.BadTokenException) {
+            return
+        } catch (_: WindowManager.InvalidDisplayException) {
+            return
+        }
+        rawAttached = true
+    }
+
+    private fun hideRawBubble() {
+        if (!rawAttached) return
+        runCatching { windowManager.removeView(rawBubble) }
+        rawAttached = false
+    }
+
+    private fun positionRawBubble() {
+        val anchor = if (state == State.PROCESSING) cancelParams else undoParams
+        val step = rawParams.height + dp(8)
+        rawParams.x = anchor.x
+        rawParams.y = (if (anchor.y >= step) anchor.y - step else anchor.y + step)
+            .coerceIn(0, (resources.displayMetrics.heightPixels - rawParams.height).coerceAtLeast(0))
     }
 
     private fun applyBubblePreferences() {
         if (!::bubble.isInitialized) return
-        val preferences = UserSettings.bubble(this)
-        val size = bubbleSize(preferences)
-        val changed = params.width != size || params.height != size
+        val preferences = resizeDraft?.let { appearance.bubble.copy(sizePercent = it) } ?: appearance.bubble
+        val metrics = resources.displayMetrics
+        val size = preferences.diameterPx(metrics.density)
+        val maxX = (metrics.widthPixels - size).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - size).coerceAtLeast(0)
+        val x = if (bubbleDrag.isDragging) params.x else microphonePosition?.x(maxX) ?: (metrics.widthPixels - dp(80))
+        val y = if (bubbleDrag.isDragging) params.y else microphonePosition?.y(maxY) ?: (metrics.heightPixels / 2)
+        val left = x.coerceIn(0, maxX)
+        val top = y.coerceIn(0, maxY)
+        val changed = params.width != size || params.height != size || params.x != left || params.y != top
         params.width = size
         params.height = size
-        bubble.alpha = preferences.opacityPercent / 100f
-        if (overlayAttached && changed) windowManager.updateViewLayout(bubble, params)
+        params.x = left
+        params.y = top
+        bubble.applyAppearance(preferences)
+        if (changed) updateAttachedBubbleLayouts()
     }
-
-    private fun bubbleSize(preferences: BubblePreferences): Int = maxOf(
-        dp(48),
-        dp(58) * preferences.sizePercent / 100,
-    )
 
     private fun excludedPackages(): Set<String> = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         .getStringSet(EXCLUDED_PACKAGES, emptySet())
@@ -654,29 +1516,29 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             State.READY -> {
                 hideCancel()
-                configureBubble("MIC", Color.rgb(36, 91, 219), getString(R.string.dictation_start))
+                hideResize()
+                showMicrophone()
+            }
+            State.PLACING -> {
+                hideCancel()
+                showMicrophone()
+                showResize()
             }
             State.LISTENING -> {
-                configureBubble("✓", Color.rgb(179, 38, 30), getString(R.string.dictation_finish))
+                bubble.showListening()
                 showCancel()
             }
             State.PROCESSING -> {
-                configureBubble("…", Color.rgb(80, 80, 80), getString(R.string.dictation_local_processing))
+                bubble.show(R.drawable.ic_processing, Color.rgb(80, 80, 80), R.string.dictation_local_processing)
                 showCancel()
             }
         }
     }
 
-    private fun configureBubble(label: String, color: Int, description: String) {
-        bubble.text = label
-        bubble.background = circle(color)
-        bubble.contentDescription = description
-    }
-
-    private fun circle(color: Int) = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(color)
-        setStroke(dp(1), Color.WHITE)
+    private fun showMicrophone() {
+        bubble.showReady(appearance.microphoneIcon)
+        bubble.isClickable = state != State.PLACING
+        if (state == State.PLACING) bubble.contentDescription = getString(R.string.appearance_move_microphone)
     }
 
     internal fun offerCopy(text: String) {
@@ -684,6 +1546,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.copy_result_title)
             .setMessage(getString(R.string.copy_result_message) + "\n\n" + text)
+            .setIcon(R.drawable.ic_copy)
             .setPositiveButton(R.string.copy_result) { _, _ -> copy(text) }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
@@ -734,6 +1597,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         private var startX = 0
         private var startY = 0
         private var activeView: View? = null
+        var isDragging = false
+            private set
         private val holdAction = Runnable {
             if (gesture.hold() == BubbleGesture.Action.HOLD_START && state == State.READY) startRecording()
         }
@@ -746,13 +1611,17 @@ class VoiceAccessibilityService : AccessibilityService() {
                     startX = params.x
                     startY = params.y
                     gesture.down()
+                    isDragging = false
                     activeView = view
-                    view.postDelayed(holdAction, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    if (state != State.PLACING) {
+                        view.postDelayed(holdAction, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val deltaX = (event.rawX - downX).toInt()
                     val deltaY = (event.rawY - downY).toInt()
                     if (gesture.move(deltaX, deltaY) == BubbleGesture.Action.DRAG) {
+                        isDragging = true
                         view.removeCallbacks(holdAction)
                         params.x = (startX + deltaX).coerceIn(
                             0,
@@ -762,68 +1631,180 @@ class VoiceAccessibilityService : AccessibilityService() {
                             0,
                             (resources.displayMetrics.heightPixels - params.height).coerceAtLeast(0),
                         )
-                        windowManager.updateViewLayout(bubble, params)
-                        if (undoAttached) {
-                            positionUndo()
-                            windowManager.updateViewLayout(undoBubble, undoParams)
-                        }
-                        if (cancelAttached) {
-                            positionCancel()
-                            windowManager.updateViewLayout(cancelBubble, cancelParams)
-                        }
+                        updateAttachedBubbleLayouts()
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     view.removeCallbacks(holdAction)
+                    isDragging = false
                     when (gesture.up()) {
                         BubbleGesture.Action.TAP -> view.performClick()
                         BubbleGesture.Action.HOLD_END -> if (state == State.LISTENING) stopAndProcess()
-                        BubbleGesture.Action.DRAG_END -> getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit {
-                            putInt("overlay_x", params.x)
-                            putInt("overlay_y", params.y)
+                        BubbleGesture.Action.DRAG_END -> {
+                            val metrics = resources.displayMetrics
+                            val position = BubblePosition.fromPixels(
+                                params.x, params.y, metrics.widthPixels - params.width, metrics.heightPixels - params.height,
+                            )
+                            microphonePosition = position
+                            UserSettings.saveBubblePosition(this@VoiceAccessibilityService, orientation, position)
                         }
                         else -> Unit
                     }
                     activeView = null
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    activeView?.removeCallbacks(holdAction)
-                    if (gesture.up() == BubbleGesture.Action.HOLD_END && state == State.LISTENING) {
-                        cancelRecording()
+                MotionEvent.ACTION_CANCEL -> if (cancelGesture()) applyBubblePreferences()
+            }
+            return true
+        }
+
+        fun cancelGesture(): Boolean {
+            activeView?.removeCallbacks(holdAction)
+            activeView = null
+            val dragged = isDragging
+            isDragging = false
+            if (gesture.up() == BubbleGesture.Action.HOLD_END && state == State.LISTENING) cancelRecording()
+            return dragged
+        }
+    }
+
+    private inner class ResizeListener : View.OnTouchListener {
+        private var origin: Float? = null
+        private var sizeIndex = 0
+        private var direction = 1
+
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            if (state != State.PLACING) return false
+            val sizes = BubblePreferences.sizes
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    origin = event.rawX
+                    sizeIndex = sizes.indexOf(appearance.bubble.sizePercent)
+                    direction = if (resizeParams.x < params.x) -1 else 1
+                }
+                MotionEvent.ACTION_MOVE -> origin?.let { start ->
+                    val steps = ((event.rawX - start) * direction / dp(18)).toInt()
+                    val size = sizes[(sizeIndex + steps).coerceIn(0, sizes.lastIndex)]
+                    if (size != (resizeDraft ?: appearance.bubble.sizePercent)) {
+                        resizeDraft = size
+                        applyBubblePreferences()
                     }
-                    activeView = null
+                }
+                MotionEvent.ACTION_UP -> {
+                    origin = null
+                    val size = resizeDraft ?: return true
+                    resizeDraft = null
+                    UserSettings.saveBubble(this@VoiceAccessibilityService, appearance.bubble.copy(sizePercent = size))
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancel()
+                    applyBubblePreferences()
                 }
             }
             return true
         }
-    }
 
-    private enum class State { HIDDEN, READY, LISTENING, PROCESSING }
-
-    private class BubbleView(context: Context) : TextView(context) {
-        override fun performClick(): Boolean {
-            super.performClick()
-            return true
+        fun cancel() {
+            origin = null
+            resizeDraft = null
         }
     }
 
-    private data class UndoSnapshot(val after: FieldSnapshot, val before: FieldSnapshot)
+    private enum class State { HIDDEN, READY, PLACING, LISTENING, PROCESSING }
 
-    private data class RecognitionChoice(val model: ModelSpec, val language: String?)
-    private data class SessionRecognition(val choice: RecognitionChoice, val result: RecognitionResult?)
+    private enum class PreviewInput { OPEN, STOPPED, OVERFLOW }
 
-    private class DictationSession(val config: SpeakConfig, val draft: FieldDraft) {
-        val input = Channel<FloatArray>(64)
-        val overflow = AtomicBoolean(false)
-        val previewDone = AtomicBoolean(false)
-        var recognition: Deferred<SessionRecognition>? = null
+    private data class UndoSnapshot(val after: FieldSnapshot, val before: FieldSnapshot, val raw: TextEditResult?)
+
+    private class DictationSession(
+        val config: SpeakConfig,
+        val draft: FieldDraft,
+        val models: DictationModelFiles,
+        val batchAudio: CompletableDeferred<CapturedSpeech>?,
+        var orukeetPreview: Boolean,
+    ) {
+        val fieldWork = Mutex()
+        var pendingWrite: PendingFieldWrite? = null
+        fun accepts(facts: FieldFacts): Boolean = pendingWrite?.accepts(facts) ?: draft.canRestore(facts)
+        val input = Channel<ShortArray>(64)
+        private val previewInput = AtomicReference(PreviewInput.OPEN)
+        val overflow: Boolean get() = previewInput.get() == PreviewInput.OVERFLOW
+        var recognition: Deferred<SessionRecognition?>? = null
+        var previewRouteLanguage: String? = null
+        val cleanup = LiveTextCleanup()
+        var cleanupVerificationJob: Job? = null
+        var keepOriginal: CompletableDeferred<Unit>? = null
+
+        fun needsPreviewSamples(): Boolean = previewInput.get() == PreviewInput.OPEN
+
+        fun stopPreviewInput() {
+            previewInput.compareAndSet(PreviewInput.OPEN, PreviewInput.STOPPED)
+            input.cancel()
+        }
+
+        suspend fun nextPreviewSamples(): FloatArray? = input.receiveCatching().getOrNull()?.normalizedPcm16()
+
+        fun offerSamples(samples: ShortArray) {
+            if (needsPreviewSamples() && input.trySend(samples).isFailure &&
+                previewInput.compareAndSet(PreviewInput.OPEN, PreviewInput.OVERFLOW)) {
+                input.close()
+            }
+        }
     }
 
     companion object {
+        internal val nextReplayPcm16ForTest = AtomicReference<((ShortArray) -> Unit)?>(null)
+        internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
+        internal val measureNextLiveCleanupForTest = AtomicBoolean(false)
+        internal val deferCleanupVerificationForTest = AtomicBoolean(false)
+        private var retiredServiceScope: Job? = null
+        private const val FIELD_ACK_TIMEOUT_MS = 1_000L
         const val PREFERENCES = "local_voice"
         private const val EXCLUDED_PACKAGES = "excluded_packages"
         private const val UNDO_TIMEOUT_MS = 8_000L
         private const val COPY_PREVIEW_TIMEOUT_MS = 60_000L
-        private const val LANGUAGE_PREFIX_SAMPLES = AudioCapture.SAMPLE_RATE * 3
+        // Drag deltas and the placement setting both measure from the physical left.
+        @Suppress("RtlHardcoded")
+        private const val BUBBLE_GRAVITY = Gravity.TOP or Gravity.LEFT
+    }
+}
+
+internal class BubbleView(context: Context) : ImageButton(context) {
+    private val circle = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setStroke(resources.displayMetrics.density.toInt(), Color.WHITE)
+    }
+    private var visualInset = 0
+
+    init {
+        background = circle
+        setPadding(0, 0, 0, 0)
+        scaleType = ImageView.ScaleType.CENTER
+        imageTintList = ColorStateList.valueOf(Color.WHITE)
+    }
+
+    fun showReady(icon: MicrophoneIcon) = show(icon.drawable, Color.rgb(36, 91, 219), R.string.dictation_start)
+
+    fun showListening() = show(R.drawable.ic_stop, Color.rgb(179, 38, 30), R.string.dictation_finish)
+
+    fun applyAppearance(preferences: BubblePreferences) {
+        val opacity = preferences.opacityPercent / 100f
+        if (alpha != opacity) alpha = opacity
+        val density = resources.displayMetrics.density
+        val inset = (preferences.diameterPx(density) - preferences.visualDiameterPx(density)) / 2
+        if (inset == visualInset) return
+        visualInset = inset
+        background = if (inset == 0) circle else InsetDrawable(circle, inset)
+        setPadding(0, 0, 0, 0)
+    }
+
+    fun show(@DrawableRes icon: Int, color: Int, @StringRes description: Int) {
+        setImageResource(icon)
+        circle.setColor(color)
+        contentDescription = context.getString(description)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
     }
 }

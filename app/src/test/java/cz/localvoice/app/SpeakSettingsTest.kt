@@ -1,9 +1,14 @@
 package cz.localvoice.app
 
 import android.content.Context
+import java.io.File
+import java.io.RandomAccessFile
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import org.json.JSONObject
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +26,16 @@ class SpeakSettingsTest {
         context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    @Test fun anInstalledOrukeetRouteCanPreviewWithoutAStreamingRoute() {
+        val czech = ModelCatalog.ORUKEET_MODEL_ID
+        val english = "parakeet-tdt-v3-int8"
+        val config = SpeakConfig(routes = mapOf("cs" to czech, "en" to english))
+
+        assertTrue(config.hasLivePreviewRoute { it.id in setOf(czech, english) })
+        assertFalse(config.hasStreamingRoute { it.id in setOf(czech, english) })
+        assertFalse(config.hasLivePreviewRoute { it.id == english })
+    }
+
     @Test
     fun pausedConfigurationSurvivesReloadAndInvalidActivationDoesNotOverwriteIt() {
         val paused = SpeakConfig(livePreview = false)
@@ -33,6 +48,407 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun routeEditsPreserveTheLatestDefaultSettingsAndOtherRoutes() {
+        val first = "whisper-tiny-int8"
+        val second = "whisper-base-int8"
+        markModelInstalled(first)
+        markModelInstalled(second)
+        val initial = SpeakConfig(activeModelId = first, routes = mapOf("cs" to first))
+        SpeakSettings.save(context, initial)
+        val latest = initial.copy(activeModelId = second, livePreview = false, routes = initial.routes + ("de" to second))
+        SpeakSettings.save(context, latest)
+
+        val added = latest.copy(routes = latest.routes + ("en" to first))
+        assertEquals(added, SpeakSettings.editRoutes(context, additions = mapOf("en" to first)))
+        assertEquals(added, SpeakSettings.load(context))
+        val removed = added.copy(routes = added.routes - "cs")
+        assertEquals(removed, SpeakSettings.editRoutes(context, removeLanguage = "cs"))
+        assertEquals(removed, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun bilingualPresetUsesTheCurrentInstalledDetectorAndPreservesExistingRoutes() {
+        val vox = ModelCatalog.VOXLINGUA_MODEL_ID
+        val base = "whisper-base-lid"
+        val whisper = "whisper-base-int8"
+        val omnilingual = "omnilingual-300m-int8"
+        val voxMarker = markModelInstalled(vox)
+        listOf(base, whisper, omnilingual, ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming").forEach(::markModelInstalled)
+        val original = SpeakConfig(activeModelId = whisper, livePreview = false, routes = mapOf("de" to whisper))
+        val voxPreset = preset(ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming", vox)
+        val basePreset = voxPreset.copy(detector = checkNotNull(ModelCatalog.byId(base)))
+        val expectedRoutes = original.routes + voxPreset.routes
+        SpeakSettings.save(context, original)
+        assertEquals(original.copy(routes = expectedRoutes, detectorModelId = vox),
+            SpeakSettings.applyCzechEnglishPreset(context, voxPreset))
+
+        val selected = original.copy(detectorModelId = base)
+        SpeakSettings.save(context, selected)
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.applyCzechEnglishPreset(context, voxPreset) }
+        assertEquals(selected, SpeakSettings.load(context))
+        assertEquals(selected.copy(routes = expectedRoutes), SpeakSettings.applyCzechEnglishPreset(context, basePreset))
+
+        val abkhaz = selected.copy(routes = original.routes + ("ab" to omnilingual))
+        SpeakSettings.save(context, abkhaz)
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.applyCzechEnglishPreset(context, basePreset) }
+        assertEquals(abkhaz, SpeakSettings.load(context))
+        assertEquals(abkhaz.copy(routes = expectedRoutes + ("ab" to omnilingual), detectorModelId = vox),
+            SpeakSettings.applyCzechEnglishPreset(context, voxPreset))
+
+        SpeakSettings.save(context, original)
+        assertTrue(voxMarker.delete())
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.applyCzechEnglishPreset(context, voxPreset) }
+        assertEquals(original, SpeakSettings.load(context))
+        assertEquals(original.copy(routes = expectedRoutes, detectorModelId = base),
+            SpeakSettings.applyCzechEnglishPreset(context, basePreset))
+    }
+
+    @Test
+    fun bilingualPresetPreservesAUserSelectedCzechModel() {
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val czech = "parakeet-tdt-v3-int8"
+        val english = "zipformer-en-streaming"
+        val marker = markModelInstalled(czech)
+        listOf(detector, english, ModelCatalog.ORUKEET_MODEL_ID).forEach(::markModelInstalled)
+        val original = SpeakConfig(activeModelId = english, language = "en", routes = mapOf("cs" to czech))
+        SpeakSettings.save(context, original)
+
+        val repository = ModelRepository(context)
+        val displayed = preset(czech, english, detector)
+        assertFailsWith<DictationSettingsChangedException> {
+            SpeakSettings.applyCzechEnglishPreset(context, preset(ModelCatalog.ORUKEET_MODEL_ID, english, detector))
+        }
+        assertEquals(original, SpeakSettings.load(context))
+        assertEquals(displayed, SpeakSettings.czechEnglishPreset(original, repository::isInstalled))
+        val withGerman = SpeakSettings.editRoutes(context, additions = mapOf("de" to czech))
+        assertEquals(withGerman.copy(routes = withGerman.routes + ("en" to english), detectorModelId = detector),
+            SpeakSettings.applyCzechEnglishPreset(context, displayed))
+
+        SpeakSettings.save(context, original)
+        assertTrue(marker.delete())
+        assertNull(SpeakSettings.czechEnglishPreset(original, repository::isInstalled))
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.applyCzechEnglishPreset(context, displayed) }
+        assertEquals(original, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun bilingualPresetUsesInstalledAlternativesForMissingRoutes() {
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val czech = "parakeet-tdt-v3-int8"
+        val english = "moonshine-tiny-en-quantized"
+        listOf(detector, czech, english).forEach(::markModelInstalled)
+        val repository = ModelRepository(context)
+        val original = SpeakConfig(activeModelId = english, language = "en")
+        SpeakSettings.save(context, original)
+
+        val displayed = preset(czech, english, detector)
+        assertEquals(displayed, SpeakSettings.czechEnglishPreset(original, repository::isInstalled))
+        val saved = SpeakSettings.applyCzechEnglishPreset(context, displayed)
+        assertEquals(original.copy(routes = displayed.routes, detectorModelId = detector), saved)
+        assertNull(SpeakSettings.czechEnglishPreset(saved, repository::isInstalled))
+        assertEquals(preset(czech, czech, detector), SpeakSettings.czechEnglishPreset(original) {
+            it.id == czech || it.id == detector
+        })
+    }
+
+    @Test
+    fun enablingRoutingPreservesNewerRoutesAndDefaultModel() {
+        val oldDefault = "whisper-tiny-int8"
+        val newDefault = ModelCatalog.ORUKEET_MODEL_ID
+        val english = "zipformer-en-streaming"
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        listOf(oldDefault, newDefault, english, detector).forEach(::markModelInstalled)
+        val shown = SpeakConfig(activeModelId = oldDefault, detectorModelId = detector, routes = mapOf("en" to english))
+        SpeakSettings.save(context, shown)
+        val latest = shown.copy(activeModelId = newDefault, livePreview = false, routes = shown.routes + ("cs" to newDefault))
+        SpeakSettings.save(context, latest)
+
+        assertEquals(latest.copy(routingEnabled = true), SpeakSettings.setRoutingEnabled(context, true))
+        assertEquals(latest.copy(routingEnabled = true), SpeakSettings.load(context))
+        assertEquals(latest, SpeakSettings.setRoutingEnabled(context, false))
+        assertEquals(latest, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun dashboardControlsKeepNewerRoutesAndModelSelection() {
+        val english = "zipformer-en-streaming"
+        val bilingual = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val cleanup = "qwen3-06b-editing"
+        listOf(english, bilingual, detector, cleanup).forEach(::markModelInstalled)
+        val shown = SpeakConfig(activeModelId = english, language = "en", detectorModelId = detector, enabled = true)
+        SpeakSettings.save(context, shown)
+        val latest = shown.copy(
+            activeModelId = bilingual,
+            language = null,
+            routes = mapOf("cs" to bilingual, "en" to english),
+            routingEnabled = true,
+            semanticModelId = cleanup,
+        )
+        SpeakSettings.save(context, latest)
+
+        val previewOff = latest.copy(livePreview = false)
+        assertEquals(previewOff, SpeakSettings.setLivePreview(context, false))
+        val paused = previewOff.copy(enabled = false)
+        assertEquals(paused, SpeakSettings.setDictationEnabled(context, false))
+        val cleaned = paused.copy(semanticEnabled = true)
+        assertEquals(cleaned, SpeakSettings.setTextCleanupEnabled(context, true))
+        assertEquals(cleaned.copy(enabled = true), SpeakSettings.setDictationEnabled(context, true))
+        assertEquals(cleaned.copy(enabled = true), SpeakSettings.load(context))
+    }
+
+    @Test
+    fun aStaleLanguagePickerCannotRestoreThePreviousModel() {
+        val whisper = "whisper-base-int8"
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        listOf(whisper, orukeet, detector).forEach(::markModelInstalled)
+        val shown = SpeakConfig(activeModelId = whisper, language = "en", detectorModelId = detector,
+            routes = mapOf("cs" to orukeet))
+        SpeakSettings.save(context, shown)
+        val latest = SpeakSettings.selectCatalogModel(context, checkNotNull(ModelCatalog.byId(orukeet)))
+
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.setDictationLanguage(context, whisper, "cs") }
+        assertEquals(latest, SpeakSettings.load(context))
+
+        SpeakSettings.save(context, shown)
+        val routed = SpeakSettings.setRoutingEnabled(context, true)
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.setDictationLanguage(context, whisper, "cs") }
+        assertEquals(routed, SpeakSettings.load(context))
+        SpeakSettings.setRoutingEnabled(context, false)
+        assertEquals(shown.copy(language = "cs"), SpeakSettings.setDictationLanguage(context, whisper, "cs"))
+        assertEquals(shown.copy(language = null), SpeakSettings.setDictationLanguage(context, whisper, null))
+    }
+
+    @Test
+    fun bilingualRecordingUsesOrukeetAndRetainsTheLatestRoutingSettings() {
+        val english = "zipformer-en-streaming"
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        listOf(english, detector).forEach(::markModelInstalled)
+        val marker = markModelInstalled(orukeet)
+        val shown = SpeakConfig(activeModelId = english, language = "en", routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("cs" to orukeet, "en" to english),
+            routingFallbackModelId = orukeet, routingAutomaticFallback = true,
+            routingFallbackOnLanguageChange = true)
+        SpeakSettings.save(context, shown)
+        val latest = shown.copy(livePreview = false, routes = shown.routes + ("fr" to orukeet))
+        SpeakSettings.save(context, latest)
+
+        val direct = latest.copy(activeModelId = orukeet, language = null, routingEnabled = false)
+        assertEquals(direct, SpeakSettings.useOrukeetForCzechAndEnglish(context, shown))
+        assertEquals(direct, SpeakSettings.load(context))
+        assertEquals(RecognitionChoice(checkNotNull(ModelCatalog.byId(orukeet)), null),
+            SpeakSettings.selectRecognition(direct, "en", setOf(english, orukeet)))
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.useOrukeetForCzechAndEnglish(context, shown) }
+        val routedAgain = SpeakSettings.setRoutingEnabled(context, true)
+        assertEquals(direct.copy(routingEnabled = true), routedAgain)
+
+        assertTrue(marker.delete())
+        assertFailsWith<DictationSettingsChangedException> {
+            SpeakSettings.useOrukeetForCzechAndEnglish(context, routedAgain)
+        }
+        assertEquals(routedAgain, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun missingSavedRouteAllowsPausingAndDisablingRoutingButBlocksActivation() {
+        markModelInstalled("whisper-tiny-int8")
+        markModelInstalled("whisper-tiny-lid")
+        val routeMarker = markModelInstalled("zipformer-en-streaming")
+        val routed = SpeakConfig(
+            activeModelId = "whisper-tiny-int8", enabled = true, routingEnabled = true,
+            detectorModelId = "whisper-tiny-lid", routes = mapOf("en" to "zipformer-en-streaming"),
+        )
+        SpeakSettings.save(context, routed)
+        assertTrue(routeMarker.delete())
+
+        val paused = routed.copy(enabled = false)
+        assertEquals(paused, SpeakSettings.setDictationEnabled(context, false))
+        assertEquals(paused, SpeakSettings.load(context))
+        assertFailsWith<IllegalStateException> { SpeakSettings.save(context, routed) }
+        assertEquals(paused, SpeakSettings.load(context))
+
+        val direct = paused.copy(routingEnabled = false)
+        SpeakSettings.save(context, direct)
+        assertEquals(direct, SpeakSettings.load(context))
+        assertFailsWith<IllegalStateException> { SpeakSettings.save(context, paused) }
+        assertFailsWith<IllegalStateException> {
+            SpeakSettings.save(context, direct.copy(routes = direct.routes + ("cs" to "whisper-base-int8")))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SpeakSettings.save(context, direct.copy(routes = mapOf("cs" to "zipformer-en-streaming")))
+        }
+        assertEquals(direct, SpeakSettings.load(context))
+
+        val enabledDirect = direct.copy(enabled = true)
+        SpeakSettings.save(context, enabledDirect)
+        assertEquals(enabledDirect, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun missingSavedActiveModelAndDetectorDoNotPreventPausingAndClearing() {
+        val activeMarker = markModelInstalled("whisper-tiny-int8")
+        val detectorMarker = markModelInstalled("whisper-tiny-lid")
+        val routed = SpeakConfig(
+            activeModelId = "whisper-tiny-int8", enabled = true, routingEnabled = true,
+            detectorModelId = "whisper-tiny-lid", routes = mapOf("cs" to "whisper-tiny-int8"),
+        )
+        SpeakSettings.save(context, routed)
+        assertTrue(activeMarker.delete())
+        assertTrue(detectorMarker.delete())
+
+        val paused = routed.copy(enabled = false)
+        SpeakSettings.save(context, paused)
+        assertEquals(paused, SpeakSettings.load(context))
+        val cleared = paused.copy(activeModelId = null, routingEnabled = false, detectorModelId = null)
+        SpeakSettings.save(context, cleared)
+        assertEquals(cleared, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun missingSavedCleanupAndRouteAllowRecoveryButPreventResumingWithCleanup() {
+        markModelInstalled("whisper-tiny-int8")
+        markModelInstalled("whisper-tiny-lid")
+        val routeMarker = markModelInstalled("zipformer-en-streaming")
+        val cleanup = requireNotNull(ModelCatalog.byId("qwen3-06b-editing"))
+        markModelInstalled(cleanup.id)
+        val cleanupAsset = ModelRepository(context).file(cleanup, cleanup.files.single().name)
+        val routed = SpeakConfig(
+            activeModelId = "whisper-tiny-int8", enabled = true, routingEnabled = true,
+            detectorModelId = "whisper-tiny-lid", routes = mapOf("en" to "zipformer-en-streaming"),
+            semanticEnabled = true, semanticModelId = cleanup.id,
+        )
+        SpeakSettings.save(context, routed)
+        assertTrue(routeMarker.delete())
+        assertTrue(cleanupAsset.delete())
+
+        val direct = routed.copy(routingEnabled = false)
+        SpeakSettings.save(context, direct)
+        val paused = direct.copy(enabled = false)
+        SpeakSettings.save(context, paused)
+        assertEquals(paused, SpeakSettings.load(context))
+        assertFailsWith<IllegalStateException> { SpeakSettings.save(context, direct) }
+        assertFailsWith<IllegalStateException> {
+            SpeakSettings.save(context, paused.copy(semanticModelId = "qwen3-17b-editing"))
+        }
+        assertEquals(paused, SpeakSettings.load(context))
+
+        val cleanupOff = paused.copy(semanticEnabled = false)
+        SpeakSettings.save(context, cleanupOff)
+        assertFailsWith<IllegalStateException> { SpeakSettings.save(context, paused) }
+        assertEquals(cleanupOff, SpeakSettings.load(context))
+        val resumed = cleanupOff.copy(enabled = true)
+        SpeakSettings.save(context, resumed)
+        assertEquals(resumed, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun parakeetAcceptsAutomaticAndRoutedSelectionButRejectsManualLanguage() {
+        val modelId = "parakeet-tdt-v3-int8"
+        val direct = SpeakConfig(activeModelId = modelId)
+        val routed = direct.copy(
+            routingEnabled = true, detectorModelId = "whisper-tiny-lid", routes = mapOf("cs" to modelId),
+        )
+        val installed = setOf(modelId)
+        assertEquals(modelId, SpeakSettings.selectModel(direct, null, installed).id)
+        assertEquals(modelId, SpeakSettings.selectModel(routed, "cs", installed).id)
+        assertFailsWith<IllegalArgumentException> {
+            SpeakSettings.selectModel(direct.copy(language = "cs"), null, installed)
+        }
+        val noLanguage = assertFailsWith<MissingLanguageRouteException> { SpeakSettings.selectModel(routed, null, installed) }
+        assertEquals(null, noLanguage.detectedLanguage)
+        val unknownLabel = assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectModel(routed, "unsupported", installed)
+        }
+        assertEquals(null, unknownLabel.detectedLanguage)
+        val missingRoute = assertFailsWith<MissingLanguageRouteException> { SpeakSettings.selectModel(routed, "en", installed) }
+        assertEquals("en", missingRoute.detectedLanguage)
+        assertEquals(null, missingRoute.configuredModelId)
+        val missingModel = assertFailsWith<MissingLanguageRouteException> { SpeakSettings.selectModel(routed, "cs", emptySet()) }
+        assertEquals("cs", missingModel.detectedLanguage)
+        assertEquals(modelId, missingModel.configuredModelId)
+        val directMissing = assertFailsWith<IllegalStateException> {
+            SpeakSettings.selectModel(direct, null, emptySet())
+        }
+        assertFalse(directMissing is MissingLanguageRouteException)
+    }
+
+    @Test
+    fun automaticFallbackAppliesOnlyToUnmatchedFinalLanguageWithACompatibleInstalledModel() {
+        val automatic = requireNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val config = SpeakConfig(
+            activeModelId = automatic.id, language = "cs", routingEnabled = true, routingAutomaticFallback = true,
+            detectorModelId = "whisper-tiny-lid", routes = mapOf("en" to english.id),
+        )
+        val installed = setOf(automatic.id, english.id)
+        assertEquals(RecognitionChoice(english, "en"), SpeakSettings.selectRecognition(config, "en", installed))
+        assertEquals(RecognitionChoice(automatic, null), SpeakSettings.selectRecognition(config, "sk", installed))
+        assertEquals(RecognitionChoice(automatic, null), SpeakSettings.selectRecognition(config, null, installed))
+        assertEquals(RecognitionChoice(automatic, "cs"),
+            SpeakSettings.selectRecognition(config.copy(routingEnabled = false), "sk", installed))
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(config, "sk", installed, allowAutomaticFallback = false)
+        }
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(config, "en", setOf(automatic.id))
+        }
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(config, "sk", setOf(english.id))
+        }
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(config.copy(activeModelId = english.id), "sk", installed)
+        }
+    }
+
+    @Test
+    fun readinessChecksOnlyTheRecognizersEligibleForTheDecision() {
+        val automatic = ModelCatalog.ORUKEET_MODEL_ID
+        val english = "zipformer-en-streaming"
+        val config = SpeakConfig(
+            activeModelId = automatic, routingEnabled = true, routingAutomaticFallback = true,
+            detectorModelId = "whisper-tiny-lid", routes = mapOf("en" to english, "cs" to automatic),
+        )
+        val checked = mutableListOf<String>()
+        fun select(language: String, installed: Set<String>, fallback: Boolean = true): RecognitionChoice {
+            checked.clear()
+            return SpeakSettings.selectRecognition(config, language, allowAutomaticFallback = fallback) { model ->
+                checked += model.id
+                model.id in installed
+            }
+        }
+
+        assertEquals(english, select("en", setOf(automatic, english)).model.id)
+        assertEquals(listOf(english), checked)
+        assertFailsWith<MissingLanguageRouteException> { select("en", setOf(automatic)) }
+        assertEquals(listOf(english), checked)
+        assertEquals(automatic, select("sk", setOf(automatic)).model.id)
+        assertEquals(listOf(automatic), checked)
+        assertFailsWith<MissingLanguageRouteException> { select("sk", setOf(automatic), fallback = false) }
+        assertTrue(checked.isEmpty())
+    }
+
+    private fun preset(czech: String, english: String, detector: String) = CzechEnglishPreset(
+        checkNotNull(ModelCatalog.byId(czech)), checkNotNull(ModelCatalog.byId(english)), checkNotNull(ModelCatalog.byId(detector)),
+    )
+
+    private fun markModelInstalled(id: String): File {
+        val repository = ModelRepository(context)
+        val model = requireNotNull(ModelCatalog.byId(id))
+        val directory = repository.directory(model)
+        check(directory.isDirectory || directory.mkdirs())
+        model.files.forEach { asset ->
+            RandomAccessFile(repository.file(model, asset.name), "rw").use { it.setLength(asset.size) }
+        }
+        val marker = File(directory, "ready")
+        val stamp = model.files.joinToString("\n", prefix = "$id\n") { "${it.name}:${it.size}:${it.sha256}" }
+        marker.writeText(stamp, Charsets.US_ASCII)
+        assertTrue(repository.isInstalled(model))
+        return marker
+    }
+
+    @Test
     fun corruptSuffixFailsWithoutExposingPrivateSavedPayload() {
         SpeakSettings.save(context, SpeakConfig())
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
@@ -40,5 +456,157 @@ class SpeakSettingsTest {
         preferences.edit().putString(key, preferences.getString(key, "") + "PRIVATE_SETTINGS_SENTINEL").commit()
         val error = assertFailsWith<IllegalArgumentException> { SpeakSettings.load(context) }
         assertFalse(error.message.orEmpty().contains("PRIVATE_SETTINGS_SENTINEL"))
+    }
+
+    @Test
+    fun selectingAnInstalledModelCanRecoverInvalidSettings() {
+        val model = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        check(preferences.edit().putString(key, "{").commit())
+
+        assertFailsWith<InvalidDictationSettingsException> { SpeakSettings.setLivePreview(context, false) }
+        assertFailsWith<IllegalStateException> { SpeakSettings.selectCatalogModel(context, model) }
+        assertEquals("{", preferences.getString(key, null))
+
+        markModelInstalled(model.id)
+        val recovered = SpeakConfig(activeModelId = model.id, language = "en", enabled = true)
+        assertEquals(recovered, SpeakSettings.selectCatalogModel(context, model))
+        assertEquals(recovered, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun cleanupSelectionSurvivesReloadAndLegacySettingsKeepTheirOriginalModel() {
+        val selected = SpeakConfig(semanticModelId = "qwen3-17b-editing")
+        assertEquals(selected.semanticModelId, SpeakSettings.load(context).semanticModelId)
+        SpeakSettings.save(context, selected)
+        assertEquals(selected, SpeakSettings.load(context))
+        assertEquals(selected.semanticModelId, SpeakSettings.semanticModel(selected).id)
+        assertTrue(selected.copy(semanticEnabled = true).references(selected.semanticModelId))
+        assertFalse(selected.copy(semanticEnabled = true).references("qwen3-06b-editing"))
+        assertFailsWith<IllegalArgumentException> {
+            SpeakSettings.save(context, selected.copy(semanticModelId = "zipformer-en-streaming"))
+        }
+        assertEquals(selected, SpeakSettings.load(context))
+
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = preferences.all.keys.single()
+        val legacy = JSONObject(requireNotNull(preferences.getString(key, null))).apply { remove("semantic_model") }
+        preferences.edit().putString(key, legacy.toString()).commit()
+        assertEquals("qwen3-06b-editing", SpeakSettings.load(context).semanticModelId)
+    }
+
+    @Test
+    fun automaticFallbackIsOptInAndSurvivesReload() {
+        val default = SpeakConfig()
+        assertFalse(SpeakSettings.load(context).routingAutomaticFallback)
+        val enabled = default.copy(routingAutomaticFallback = true)
+        SpeakSettings.save(context, enabled)
+        assertEquals(enabled, SpeakSettings.load(context))
+        SpeakSettings.save(context, default)
+        assertEquals(default, SpeakSettings.load(context))
+
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = preferences.all.keys.single()
+        val saved = JSONObject(requireNotNull(preferences.getString(key, null)))
+        assertFalse(saved.has("routing_automatic_fallback"))
+        saved.put("routing_automatic_fallback", "true")
+        preferences.edit().putString(key, saved.toString()).commit()
+        assertFailsWith<IllegalArgumentException> { SpeakSettings.load(context) }
+    }
+
+    @Test
+    fun separateFallbackPreservesTheDefaultAndRunsOnlyForAnUnmatchedFinalRoute() {
+        val english = "zipformer-en-streaming"
+        val fallback = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = "voxlingua107-ecapa-int8-lid"
+        listOf(english, detector).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english, language = "en", routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("en" to english))
+        SpeakSettings.save(context, config)
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackModel(context, fallback) }
+        assertFailsWith<IllegalArgumentException> { SpeakSettings.setRoutingFallbackModel(context, english) }
+        val marker = markModelInstalled(fallback)
+        val chosen = SpeakSettings.setRoutingFallbackModel(context, fallback)
+        assertEquals(config.copy(routingFallbackModelId = fallback), chosen)
+        assertFalse(chosen.references(fallback))
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(chosen, "sk", setOf(english, fallback))
+        }
+        val enabled = SpeakSettings.setRoutingFallbackEnabled(context, true)
+        assertEquals(chosen.copy(routingAutomaticFallback = true), SpeakSettings.load(context))
+        assertTrue(enabled.references(fallback))
+        val installed = setOf(english, fallback)
+        assertEquals(RecognitionChoice(requireNotNull(ModelCatalog.byId(fallback)), null),
+            SpeakSettings.selectRecognition(enabled, "sk", installed))
+        assertEquals(english, SpeakSettings.selectRecognition(enabled, "en", installed).model.id)
+        assertEquals(english, SpeakSettings.selectRecognition(enabled.copy(routingEnabled = false), "sk", installed).model.id)
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(enabled, "sk", installed, allowAutomaticFallback = false)
+        }
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(enabled, "en", setOf(fallback))
+        }
+        assertTrue(marker.delete())
+        val disabled = SpeakSettings.setRoutingFallbackEnabled(context, false)
+        assertFalse(disabled.references(fallback))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackEnabled(context, true) }
+        markModelInstalled(fallback)
+        assertEquals(enabled, SpeakSettings.setRoutingFallbackEnabled(context, true))
+        assertEquals(config, SpeakSettings.stopUsingModel(context, fallback))
+        assertEquals(config, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun languageChangeFallbackIsOptInAndRequiresTwoKnownRoutes() {
+        val english = "zipformer-en-streaming"
+        val czech = "parakeet-tdt-v3-int8"
+        val fallback = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        listOf(english, detector).forEach(::markModelInstalled)
+        val czechMarker = markModelInstalled(czech)
+        val fallbackMarker = markModelInstalled(fallback)
+        val config = SpeakConfig(activeModelId = english, language = "en", enabled = true, routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("cs" to czech, "en" to english), routingFallbackModelId = fallback)
+        SpeakSettings.save(context, config)
+        assertFalse(SpeakSettings.load(context).routingFallbackOnLanguageChange)
+
+        val installed = setOf(english, czech, fallback)
+        fun select(settings: SpeakConfig, prefix: String?, final: String?, available: Set<String> = installed) =
+            SpeakSettings.selectRecognition(settings, final, previewLanguage = prefix) { it.id in available }
+
+        val assigned = RecognitionChoice(requireNotNull(ModelCatalog.byId(english)), "en")
+        val automatic = RecognitionChoice(requireNotNull(ModelCatalog.byId(fallback)), null)
+        assertEquals(assigned, select(config, "cs", "en"))
+        val enabled = SpeakSettings.setRoutingFallbackOnLanguageChange(context, true)
+        assertEquals(config.copy(routingFallbackOnLanguageChange = true), SpeakSettings.load(context))
+        assertTrue(enabled.references(fallback))
+        assertEquals(automatic, select(enabled, "cs", "en"))
+        assertEquals(automatic, select(enabled, "en", "cs"))
+        for (prefix in listOf(null, "en", "sk")) assertEquals(assigned, select(enabled, prefix, "en"))
+        assertEquals(assigned, select(enabled, "cs", "en", installed - fallback))
+        assertEquals(assigned, select(enabled, "cs", "en", installed - czech))
+        assertFailsWith<MissingLanguageRouteException> { select(enabled, "cs", "en", installed - english) }
+        assertFailsWith<MissingLanguageRouteException> { select(enabled, "cs", "sk") }
+        assertEquals(automatic, select(enabled.copy(routingAutomaticFallback = true), "cs", "sk"))
+        val whisper = requireNotNull(ModelCatalog.byId("whisper-base-int8"))
+        val arabic = enabled.copy(routes = enabled.routes + ("ar" to whisper.id))
+        assertEquals(RecognitionChoice(whisper, "ar"), select(arabic, "cs", "ar", installed + whisper.id))
+        val batchPair = enabled.copy(routes = enabled.routes + ("sk" to czech))
+        val assignedSlovak = RecognitionChoice(requireNotNull(ModelCatalog.byId(czech)), "sk")
+        assertEquals(assignedSlovak, select(batchPair, "cs", "sk", installed - english))
+
+        assertTrue(czechMarker.delete())
+        assertFailsWith<IllegalStateException> { SpeakSettings.save(context, config.copy(livePreview = false)) }
+        assertEquals(config, SpeakSettings.setRoutingFallbackOnLanguageChange(context, false))
+        assertEquals(config, SpeakSettings.load(context))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackOnLanguageChange(context, true) }
+        markModelInstalled(czech)
+        assertEquals(enabled, SpeakSettings.setRoutingFallbackOnLanguageChange(context, true))
+        assertTrue(fallbackMarker.delete())
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackEnabled(context, true) }
+        assertEquals(enabled, SpeakSettings.load(context))
+        assertEquals(config.copy(routingFallbackModelId = null), SpeakSettings.stopUsingModel(context, fallback))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackOnLanguageChange(context, true) }
     }
 }

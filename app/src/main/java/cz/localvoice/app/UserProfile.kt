@@ -31,6 +31,13 @@ object UserSettings {
     const val MAX_WRITING_SAMPLE = 12_000
     const val DEFAULT_LANGUAGE_TAG = "en-US"
     private const val ACCESSIBILITY_DISCLOSURE_VERSION = 1
+    private const val THEME = "app_theme"
+    private const val MICROPHONE_ICON = "microphone_icon"
+    private const val BUBBLE_SIZE = "bubble_size_percent"
+    private const val BUBBLE_OPACITY = "bubble_opacity_percent"
+    private const val LEGACY_OVERLAY_X = "overlay_x"
+    private const val LEGACY_OVERLAY_Y = "overlay_y"
+    private const val TEST_MODE = "developer_test_mode"
     private val styles = setOf(CASUAL, BALANCED, PROFESSIONAL, CUSTOM, VERBATIM)
     private val supportedLanguageTags = listOf("en-US", "cs-CZ", "de-DE", "fr-FR", "es-ES")
     private val supportedLanguages = supportedLanguageTags.map { Locale.forLanguageTag(it).language }.toSet()
@@ -93,6 +100,22 @@ object UserSettings {
     fun isOnboardingDone(context: Context): Boolean = preferences(context)
         .getBoolean("onboarding_done", false)
 
+    internal fun testModeEnabled(context: Context): Boolean = preferences(context).getBoolean(TEST_MODE, false)
+
+    internal fun setTestMode(context: Context, enabled: Boolean) {
+        preferences(context).edit { putBoolean(TEST_MODE, enabled) }
+    }
+
+    internal fun observeTestMode(context: Context, onChange: (Boolean) -> Unit): AutoCloseable {
+        val saved = preferences(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == TEST_MODE) onChange(saved.getBoolean(TEST_MODE, false))
+        }
+        saved.registerOnSharedPreferenceChangeListener(listener)
+        onChange(saved.getBoolean(TEST_MODE, false))
+        return AutoCloseable { saved.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     fun accessibilityDisclosureAccepted(context: Context): Boolean = preferences(context)
         .getInt("accessibility_disclosure_version", 0) >= ACCESSIBILITY_DISCLOSURE_VERSION
 
@@ -102,19 +125,91 @@ object UserSettings {
         }
     }
 
-    fun bubble(context: Context): BubblePreferences = preferences(context).let {
-        BubblePreferences.from(
-            sizePercent = it.getInt("bubble_size_percent", 85),
-            opacityPercent = it.getInt("bubble_opacity_percent", 80),
+    internal fun appearance(context: Context): AppearancePreferences {
+        val saved = preferences(context)
+        val theme = saved.getString(THEME, null)
+        val icon = saved.getString(MICROPHONE_ICON, null)
+        return AppearancePreferences(
+            theme = AppThemeMode.entries.find { it.name == theme } ?: AppThemeMode.SYSTEM,
+            microphoneIcon = MicrophoneIcon.entries.find { it.name == icon } ?: MicrophoneIcon.MICROPHONE,
+            bubble = readBubble(saved),
+        )
+    }
+
+    internal fun saveAppearance(context: Context, value: AppearancePreferences) {
+        preferences(context).edit {
+            putString(THEME, value.theme.name)
+            putString(MICROPHONE_ICON, value.microphoneIcon.name)
+            putBubble(value.bubble)
+        }
+    }
+
+    fun bubble(context: Context): BubblePreferences = readBubble(preferences(context))
+
+    private fun readBubble(saved: SharedPreferences): BubblePreferences {
+        val defaults = BubblePreferences()
+        return BubblePreferences.from(
+            sizePercent = saved.getInt(BUBBLE_SIZE, defaults.sizePercent),
+            opacityPercent = saved.getInt(BUBBLE_OPACITY, defaults.opacityPercent),
         )
     }
 
     fun saveBubble(context: Context, value: BubblePreferences) {
-        val safe = BubblePreferences.from(value.sizePercent, value.opacityPercent)
+        preferences(context).edit { putBubble(value) }
+    }
+
+    internal fun bubblePosition(context: Context, orientation: BubbleOrientation): BubblePosition? {
+        val saved = preferences(context)
+        val horizontal = saved.getFloat(orientation.positionKey("x"), Float.NaN)
+        val vertical = saved.getFloat(orientation.positionKey("y"), Float.NaN)
+        if (horizontal in 0f..1f && vertical in 0f..1f) return BubblePosition(horizontal, vertical)
+        if (!saved.contains(LEGACY_OVERLAY_X) || !saved.contains(LEGACY_OVERLAY_Y)) return null
+        val metrics = context.resources.displayMetrics
+        val size = readBubble(saved).diameterPx(metrics.density)
+        val shortSide = minOf(metrics.widthPixels, metrics.heightPixels)
+        val longSide = maxOf(metrics.widthPixels, metrics.heightPixels)
+        val portrait = orientation == BubbleOrientation.PORTRAIT
+        return BubblePosition.fromPixels(
+            saved.getInt(LEGACY_OVERLAY_X, 0), saved.getInt(LEGACY_OVERLAY_Y, 0),
+            (if (portrait) shortSide else longSide) - size,
+            (if (portrait) longSide else shortSide) - size,
+        )
+    }
+
+    internal fun saveBubblePosition(context: Context, orientation: BubbleOrientation, position: BubblePosition) {
         preferences(context).edit {
-            putInt("bubble_size_percent", safe.sizePercent)
-            putInt("bubble_opacity_percent", safe.opacityPercent)
+            putFloat(orientation.positionKey("x"), position.horizontal)
+            putFloat(orientation.positionKey("y"), position.vertical)
         }
+    }
+
+    internal fun resetBubblePositions(context: Context) {
+        preferences(context).edit {
+            BubbleOrientation.entries.forEach {
+                remove(it.positionKey("x"))
+                remove(it.positionKey("y"))
+            }
+            remove(LEGACY_OVERLAY_X)
+            remove(LEGACY_OVERLAY_Y)
+        }
+    }
+
+    internal fun observeMicrophoneAppearance(context: Context, onChange: () -> Unit): AutoCloseable {
+        val saved = preferences(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == BUBBLE_SIZE || key == BUBBLE_OPACITY || key.startsWith("overlay_")) onChange()
+        }
+        saved.registerOnSharedPreferenceChangeListener(listener)
+        onChange()
+        return AutoCloseable { saved.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    private fun BubbleOrientation.positionKey(axis: String) = "overlay_${name.lowercase(Locale.ROOT)}_$axis"
+
+    private fun SharedPreferences.Editor.putBubble(value: BubblePreferences) {
+        val safe = BubblePreferences.from(value.sizePercent, value.opacityPercent)
+        putInt(BUBBLE_SIZE, safe.sizePercent)
+        putInt(BUBBLE_OPACITY, safe.opacityPercent)
     }
 
     fun availableLanguages(context: Context): List<Locale> {

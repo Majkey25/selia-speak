@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_title">Appearance</string>
+    <string name="appearance_theme">App theme</string>
+    <string name="appearance_system">System</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_dark">Dark</string>
+    <string name="appearance_icon">Microphone icon</string>
+    <string name="appearance_waveform">Waveform</string>
+    <string name="appearance_size_value">Size %1$d%%</string>
+    <string name="appearance_opacity">Button opacity</string>
+    <string name="appearance_placement">Place and resize microphone</string>
+    <string name="appearance_placement_title">Microphone placement</string>
+    <string name="appearance_portrait">Portrait</string>
+    <string name="appearance_landscape">Landscape</string>
+    <string name="appearance_drag_help">Drag the microphone to move it. Pull the handle out to enlarge it or in to shrink it.</string>
+    <string name="appearance_placement_done">Done</string>
+    <string name="appearance_placement_access">Enable the floating microphone to position it over your keyboard.</string>
+    <string name="appearance_keyboard_sample">Tap here to show your keyboard</string>
+    <string name="appearance_move_microphone">Move microphone</string>
+    <string name="appearance_resize_microphone">Resize handle</string>
+    <string name="appearance_make_smaller">Make the microphone smaller</string>
+    <string name="appearance_make_larger">Make the microphone larger</string>
+    <string name="appearance_move_left">Move left</string>
+    <string name="appearance_move_right">Move right</string>
+    <string name="appearance_move_up">Move up</string>
+    <string name="appearance_move_down">Move down</string>
+    <string name="appearance_percent">%1$d%%</string>
+    <string name="appearance_preview_ready">Microphone preview</string>
+    <string name="appearance_preview_stop">Stop button preview</string>
+    <string name="appearance_preview_help">Tap the button to switch icons. This preview does not record audio.</string>
+    <string name="appearance_preview_action">%1$s. Selected icon: %2$s. Switch preview.</string>
+    <string name="appearance_reset">Restore appearance defaults</string>
+</resources>

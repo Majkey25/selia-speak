@@ -3,52 +3,265 @@ package cz.localvoice.app
 import kotlin.math.sqrt
 
 class SpeechGate(
-    private val minimumRms: Double = 0.005,
+    private val minimumRms: Double = DEFAULT_MINIMUM_RMS,
     private val minimumSpeechMs: Int = 160,
     private val paddingMs: Int = 120,
 ) {
+    internal data class Bounds(
+        val audio: IntRange,
+        val routingSamples: Int,
+        val routingStart: Int = audio.first,
+        val routingEndLimit: Int = Int.MAX_VALUE,
+    ) {
+        fun trim(samples: FloatArray): FloatArray =
+            if (audio.first == 0 && audio.last == samples.lastIndex) samples
+            else samples.copyOfRange(audio.first, audio.last + 1)
+    }
+
     init {
         require(minimumRms > 0 && minimumSpeechMs > 0 && paddingMs >= 0) {
             "Invalid speech gate configuration"
         }
     }
 
-    fun trim(samples: FloatArray, sampleRate: Int): FloatArray {
-        require(sampleRate > 0 && samples.isNotEmpty()) { "Invalid audio" }
-        require(samples.all { it.isFinite() }) { "Invalid audio samples" }
-        val frameSize = (sampleRate * FRAME_MS / 1_000).coerceAtLeast(1)
-        val requiredFrames = (minimumSpeechMs + FRAME_MS - 1) / FRAME_MS
-        var runStart = -1
-        var runFrames = 0
-        var speechStart = -1
-        var lastActiveEnd = -1
-        for (start in samples.indices step frameSize) {
-            val end = minOf(start + frameSize, samples.size)
-            var energy = 0.0
-            for (index in start until end) energy += samples[index] * samples[index]
-            if (sqrt(energy / (end - start)) >= minimumRms) {
-                if (runStart < 0) runStart = start
-                runFrames++
-                if (speechStart >= 0) {
-                    lastActiveEnd = end
-                } else if (runFrames >= requiredFrames) {
-                    speechStart = runStart
-                    lastActiveEnd = end
-                }
-            } else {
-                runStart = -1
-                runFrames = 0
-            }
-        }
-        require(speechStart >= 0) { "No speech detected" }
-        val padding = sampleRate * paddingMs / 1_000
-        return samples.copyOfRange(
-            (speechStart - padding).coerceAtLeast(0),
-            (lastActiveEnd + padding).coerceAtMost(samples.size),
-        )
+    fun trim(samples: FloatArray, sampleRate: Int): FloatArray = speechRange(samples, sampleRate).trim(samples)
+
+    internal fun speechRange(samples: FloatArray, sampleRate: Int): Bounds =
+        requireNotNull(findSpeechRange(samples, sampleRate)) { "No speech detected" }
+
+    internal fun findSpeechRange(
+        samples: FloatArray,
+        sampleRate: Int,
+        endExclusive: Int = samples.size,
+        checkpoint: (() -> Unit)? = null,
+    ): Bounds? {
+        require(sampleRate > 0 && endExclusive in 1..samples.size) { "Invalid audio" }
+        val frames = SpeechFrames(samplesPerFrame(sampleRate))
+        frames.accept(samples, endExclusive, checkpoint)
+        frames.finishFrame()
+        if (frames.speechStart < 0) return null
+        val padding = paddingSamples(sampleRate, frames.quietOnset)
+        val start = (frames.speechStart - padding).coerceAtLeast(0)
+        val remaining = endExclusive - frames.lastActiveEnd
+        val end = frames.lastActiveEnd + minOf(padding, remaining)
+        // Extra tail audio can preserve a word but should not trigger another language check.
+        val routingEnd = frames.lastActiveEnd + minOf(paddingSamples(sampleRate), remaining)
+        return Bounds(start until end, routingEnd - start)
     }
 
-    private companion object {
-        const val FRAME_MS = 20
+    internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int) {
+        fun languageAudio(): FloatArray =
+            if (languageOffset == 0) previewAudio else previewAudio.copyOfRange(languageOffset, previewAudio.size)
+    }
+
+    internal suspend fun readLanguagePrefix(sampleRate: Int, nextChunk: suspend () -> FloatArray?): FloatArray =
+        readRoutedPrefix(sampleRate, nextChunk).languageAudio()
+
+    internal suspend fun readRoutedPrefix(sampleRate: Int, nextChunk: suspend () -> FloatArray?): RoutedPrefix {
+        require(sampleRate > 0) { "Invalid sample rate" }
+        val chunks = ArrayDeque<FloatArray>()
+        val frameSize = samplesPerFrame(sampleRate)
+        val frames = SpeechFrames(frameSize)
+        val padding = paddingSamples(sampleRate)
+        val previewLead = sampleRate * 2L
+        // A quiet opening can precede the onset used to choose a language.
+        val leadIn = previewLead + paddingSamples(sampleRate, quietOnset = true) + requiredFrames.toLong() * frameSize
+        val context = sampleRate * 3L
+        var size = 0
+        var bufferStart = 0
+        var prefixStart = -1
+        while (prefixStart < 0 || size - (frames.speechStart - padding).coerceAtLeast(0) < context) {
+            val chunk = nextChunk() ?: break
+            if (chunk.isEmpty()) continue
+            chunks.addLast(chunk)
+            size += chunk.size
+            if (prefixStart < 0) {
+                frames.accept(chunk)
+                if (frames.speechStart >= 0) {
+                    prefixStart = (frames.speechStart - paddingSamples(sampleRate, frames.quietOnset)).coerceAtLeast(0)
+                } else {
+                    while (size - bufferStart - chunks.first().size >= leadIn) {
+                        bufferStart += chunks.removeFirst().size
+                    }
+                }
+            }
+        }
+        if (prefixStart < 0) {
+            frames.finishFrame()
+            require(frames.speechStart >= 0) { "No speech detected" }
+            prefixStart = (frames.speechStart - paddingSamples(sampleRate, frames.quietOnset)).coerceAtLeast(0)
+        }
+        val previewStart = (prefixStart - previewLead).coerceAtLeast(0).toInt()
+        val audio = FloatArray(size - previewStart)
+        var skip = previewStart - bufferStart
+        var offset = 0
+        for (chunk in chunks) {
+            val start = minOf(skip, chunk.size)
+            chunk.copyInto(audio, offset, start)
+            skip -= start
+            offset += chunk.size - start
+        }
+        return RoutedPrefix(audio, prefixStart - previewStart)
+    }
+
+    internal suspend fun readFinalLanguageWindow(
+        prefix: FloatArray,
+        sampleRate: Int,
+        windowSamples: Int,
+        nextChunk: suspend () -> FloatArray?,
+    ): FloatArray? {
+        require(sampleRate > 0 && windowSamples > 0) { "Invalid routing window" }
+        val window = FloatArray(windowSamples)
+        val frames = SpeechFrames(samplesPerFrame(sampleRate))
+        var copied = 0
+        var chunk = prefix
+        val padding = paddingSamples(sampleRate)
+        do {
+            if (copied < windowSamples) {
+                val count = minOf(windowSamples - copied, chunk.size)
+                chunk.copyInto(window, copied, endIndex = count)
+                copied += count
+            }
+            frames.accept(chunk)
+            if (copied == windowSamples && frames.lastActiveEnd >= windowSamples - padding) return window
+            chunk = nextChunk() ?: return null
+        } while (true)
+    }
+
+    internal suspend fun awaitSpeech(sampleRate: Int, nextChunk: suspend () -> FloatArray?): Boolean {
+        require(sampleRate > 0) { "Invalid sample rate" }
+        val frames = SpeechFrames(samplesPerFrame(sampleRate))
+        while (true) {
+            // Stop can deliver a last, partial frame. The final transcription handles it.
+            val chunk = nextChunk() ?: return false
+            frames.accept(chunk)
+            if (frames.speechStart >= 0) return true
+        }
+    }
+
+    internal inner class PreviewPhrases(private val sampleRate: Int) {
+        private val frameSize = samplesPerFrame(sampleRate)
+        private val pause = sampleRate * 480 / 1_000
+        private val minimum = sampleRate * 800 / 1_000
+        private val maximum = sampleRate * 6
+        private val leadIn = paddingSamples(sampleRate, quietOnset = true) + requiredFrames * frameSize.toLong()
+        private val chunks = ArrayDeque<FloatArray>()
+        private var frames = SpeechFrames(frameSize)
+        private var size = 0
+        private var bufferStart = 0
+        private var shortPhrase: FloatArray? = null
+        val hasSpeech: Boolean get() = frames.speechStart >= 0
+
+        fun accept(chunk: FloatArray): FloatArray? {
+            if (chunk.isEmpty()) return null
+            chunks.addLast(chunk)
+            size += chunk.size
+            frames.accept(chunk)
+            if (!hasSpeech) {
+                while (size - bufferStart - chunks.first().size >= leadIn) {
+                    bufferStart += chunks.removeFirst().size
+                }
+                return null
+            }
+            val start = frames.speechStart
+            val end = frames.lastActiveEnd
+            if (size - end < pause && size - start < maximum) return null
+            val padding = paddingSamples(sampleRate, frames.quietOnset)
+            var skip = (start - padding).coerceAtLeast(bufferStart) - bufferStart
+            val phrase = FloatArray(minOf(size, end + padding) - bufferStart - skip)
+            var offset = 0
+            for (pending in chunks) {
+                val from = minOf(skip, pending.size)
+                val count = minOf(pending.size - from, phrase.size - offset)
+                pending.copyInto(phrase, offset, from, from + count)
+                skip -= from
+                offset += count
+                if (offset == phrase.size) break
+            }
+            chunks.clear()
+            frames = SpeechFrames(frameSize)
+            size = 0
+            bufferStart = 0
+            val previous = shortPhrase
+            shortPhrase = null
+            if (previous != null) return previous + phrase
+            if (end - start >= minimum) return phrase
+            shortPhrase = phrase
+            return null
+        }
+    }
+
+    private inner class SpeechFrames(private val frameSize: Int) {
+        private var position = 0
+        private var frameSamples = 0
+        private var sum = 0.0
+        private var energy = 0.0
+        private var runFrames = 0
+        var speechStart = -1
+            private set
+        var lastActiveEnd = -1
+            private set
+        var quietOnset = false
+            private set
+
+        fun accept(samples: FloatArray, endExclusive: Int = samples.size, checkpoint: (() -> Unit)? = null) {
+            var start = 0
+            while (start < endExclusive) {
+                checkpoint?.invoke()
+                val end = minOf(start + frameSize - frameSamples, endExclusive)
+                for (index in start until end) {
+                    val sample = samples[index].toDouble()
+                    require(sample.isFinite()) { "Invalid audio samples" }
+                    sum += sample
+                    energy += sample * sample
+                }
+                val count = end - start
+                frameSamples += count
+                position += count
+                start = end
+                if (frameSamples == frameSize) finishFrame()
+            }
+        }
+
+        fun finishFrame() {
+            if (frameSamples == 0) return
+            // Only the last 40 ms of an otherwise clear onset can use the lower threshold.
+            val threshold = if (speechStart < 0 && runFrames >= relaxedFromFrame) onsetContinuationRms else minimumRms
+            // A constant microphone offset does not contribute to speech energy.
+            val mean = sum / frameSamples
+            val rms = sqrt((energy / frameSamples - mean * mean).coerceAtLeast(0.0))
+            if (rms >= threshold) {
+                runFrames++
+                if (speechStart < 0) {
+                    if (rms < minimumRms) quietOnset = true
+                    if (runFrames >= requiredFrames) {
+                        speechStart = position - frameSamples - (runFrames - 1) * frameSize
+                    }
+                }
+                if (speechStart >= 0) lastActiveEnd = position
+            } else {
+                runFrames = 0
+                if (speechStart < 0) quietOnset = false
+            }
+            frameSamples = 0
+            sum = 0.0
+            energy = 0.0
+        }
+    }
+
+    private val requiredFrames = (minimumSpeechMs - 1) / FRAME_MS + 1
+    private val relaxedFromFrame = (requiredFrames - 2).coerceAtLeast(3)
+    private val onsetContinuationRms = minimumRms / sqrt(2.0)
+    private fun paddingSamples(sampleRate: Int, quietOnset: Boolean = false): Int {
+        // Energy alone cannot place the edges of a quiet utterance precisely.
+        val padding = paddingMs.toLong() + if (quietOnset) QUIET_PADDING_MS else 0
+        return (sampleRate * padding / 1_000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+    private fun samplesPerFrame(sampleRate: Int) = (sampleRate * FRAME_MS.toLong() / 1_000).coerceAtLeast(1).toInt()
+
+    internal companion object {
+        const val DEFAULT_MINIMUM_RMS = 0.005
+        private const val FRAME_MS = 20
+        private const val QUIET_PADDING_MS = 1_000
     }
 }

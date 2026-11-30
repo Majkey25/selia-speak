@@ -1,0 +1,866 @@
+package cz.localvoice.app
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.media.AudioManager
+import android.provider.Settings
+import android.util.Log
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNotNull
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.model.MultipleFailureException
+import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+
+@RunWith(AndroidJUnit4::class)
+class DashboardInstrumentedTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>(
+        effectContext = object : MotionDurationScale {
+            override val scaleFactor = 1f
+        },
+    )
+    private var previousTestMode: Boolean? = null
+
+    @After fun restoreTestMode() {
+        previousTestMode?.let { UserSettings.setTestMode(ui.activity, it) }
+    }
+
+    @Test fun placementKeepsItsEditingOrientationAndReturnsToTheEntryRotationAfterRecreation() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("placementRecreation") == "true")
+        assertTrue("Placement test requires completed onboarding", UserSettings.isOnboardingDone(ui.activity))
+        @Suppress("DEPRECATION") // WindowManager also provides display rotation on Android 9.
+        fun rotation(): Int = ui.activity.windowManager.defaultDisplay.rotation
+        fun keyboardVisible(): Boolean = ViewCompat.getRootWindowInsets(ui.activity.window.decorView)
+            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+        val entry = requireNotNull(arguments.getString("placementEntryRotation")).toInt()
+        ui.waitUntil(8_000) { rotation() == entry }
+        val entryPolicy = ui.activity.requestedOrientation
+        val entrySoftInput = ui.activity.window.attributes.softInputMode
+        val wasPortrait = ui.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val editingOrientation = if (wasPortrait) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+        val editingChoice = if (wasPortrait) R.string.appearance_landscape else R.string.appearance_portrait
+        ui.onNodeWithText(text(R.string.appearance_title)).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.appearance_placement)).performScrollTo().performClick()
+        ui.waitUntil(8_000) { keyboardVisible() }
+        ui.onNodeWithText(text(editingChoice)).performClick()
+        ui.waitUntil(8_000) {
+            ui.activity.resources.configuration.orientation == editingOrientation && keyboardVisible()
+        }
+        val editing = rotation()
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithText(text(R.string.appearance_placement_title)).assertIsDisplayed()
+        Log.i("SeliaSpeakQA", "placement_recreation entry=$entry editing=$editing recreated=${rotation()}")
+        ui.waitUntil(8_000) { rotation() == editing && keyboardVisible() }
+        ui.onNodeWithText(text(R.string.appearance_placement_done)).performClick()
+        ui.waitUntil(8_000) { rotation() == entry && !keyboardVisible() }
+        ui.onNodeWithText(text(R.string.appearance_placement)).performScrollTo().assertIsDisplayed()
+        assertEquals(entryPolicy, ui.activity.requestedOrientation)
+        assertEquals(entrySoftInput, ui.activity.window.attributes.softInputMode)
+        Log.i("SeliaSpeakQA", "placement_recreation entry=$entry restored=${rotation()} keyboard_hidden=true policy=$entryPolicy soft_input=$entrySoftInput")
+    }
+
+    @Test fun practiceTextSurvivesNavigationAndClearsWithoutBeingSavedOnRecreation() {
+        prepareTestMode(false)
+        openDashboard()
+        ui.onNode(practiceAction()).assertDoesNotExist()
+        openDeveloperOptions()
+        testModeSwitch().assertIsOff().performClick().assertIsOn()
+        ui.activityRule.scenario.recreate()
+        testModeSwitch().assertIsOn()
+        goBack()
+        val needsSetup = ui.onAllNodesWithText(text(R.string.open_practice)).fetchSemanticsNodes().isNotEmpty()
+        openPractice()
+        if (needsSetup) {
+            ui.onNode((hasText(text(R.string.choose_model)) or hasText(text(R.string.review_permissions)) or
+                hasText(text(R.string.resume_dictation)) or hasText(text(R.string.choose_detector)) or
+                hasText(text(R.string.install_semantic))) and hasClickAction()).assertExists()
+        }
+        ui.onNodeWithText(text(R.string.clear_test_text)).assertIsNotEnabled()
+        val draft = "word ".repeat(2_000) + "end"
+        ui.onNode(hasSetTextAction()).performTextReplacement(draft)
+        ui.onNode(hasSetTextAction()).assertTextContains(draft)
+        ui.onNode(hasSetTextAction()).performTextReplacement("x".repeat(MAX_FIELD_CHARS + 1))
+        ui.onNode(hasSetTextAction()).assertTextContains(draft)
+        val limitMessage = ui.activity.getString(R.string.practice_too_long, MAX_FIELD_CHARS)
+        ui.onNodeWithText(limitMessage).assertExists()
+        ui.onNode(hasSetTextAction()).performTextReplacement(draft)
+        ui.onNodeWithText(limitMessage).assertExists()
+        ui.onNodeWithText(text(R.string.back)).performScrollTo().performClick()
+        openPractice()
+        ui.onNode(hasSetTextAction()).assertTextContains(draft)
+        ui.onNodeWithText(text(R.string.clear_test_text)).performScrollTo().performClick()
+        assertEmptyPractice()
+        ui.onNode(hasSetTextAction()).performTextReplacement("Do not save this draft")
+        ui.activityRule.scenario.recreate()
+        assertEmptyPractice()
+        ui.onNode(hasSetTextAction()).performTextReplacement("Discard when Test mode is disabled")
+        val activity = ui.activity
+        ui.runOnIdle { UserSettings.setTestMode(activity, false) }
+        ui.onNode(hasSetTextAction()).assertDoesNotExist()
+        ui.runOnIdle { UserSettings.setTestMode(activity, true) }
+        openPractice()
+        assertEmptyPractice()
+    }
+
+    @Test fun installedLibraryUsesStoredModelsAndResetsWhenChangingRoles() {
+        openDashboard()
+        val installed = ModelCatalog.asrModels.count(ModelRepository(ui.activity)::isInstalled)
+        openLibrary()
+        ui.onNodeWithText(text(R.string.role_language_detection)).assertDoesNotExist()
+        ui.onNodeWithText(text(R.string.installed_filter)).performScrollTo().performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText(ui.activity.getString(R.string.model_results_count, installed))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText(text(R.string.installed_filter)).assertIsSelected()
+        ui.onNodeWithText(text(R.string.role_semantic)).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.all_models)).assertIsSelected()
+        ui.onNodeWithText(ui.activity.getString(R.string.model_results_count, ModelCatalog.semanticModels.size))
+            .assertExists()
+    }
+
+    @Test fun returningFromTheModelLibraryKeepsAdvancedSettingsExpanded() {
+        openDashboard()
+        ui.onNodeWithText(text(R.string.advanced_settings)).performScrollTo().performClick()
+        openLibrary()
+        ui.onNodeWithText(text(R.string.back)).performClick()
+        ui.onNodeWithText(text(R.string.hide_advanced)).assertExists()
+        ui.onNodeWithText(text(R.string.routing_title)).assertExists()
+    }
+
+    @Test fun savedModelSelectionsAndLanguageRoutesDriveNativeDictation() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("savedRoutingCheck") == "true")
+        val microphoneLoopback = arguments.getString("savedRoutingMicrophone") == "true"
+        val context = ui.activity.applicationContext
+        check(UserSettings.isOnboardingDone(context)) { "Finish onboarding before running this replay" }
+        if (microphoneLoopback) requireAudibleMicrophoneFixture()
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = preferences.getString(key, null)
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val zipformer = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czechRoute = requireNotNull(ModelCatalog.byId(arguments.getString("savedCzechRouteModel", orukeet.id)))
+        check(czechRoute.role == ModelRole.ASR && "cs" in czechRoute.languages)
+        val requestedDetector = arguments.getString("savedRoutingDetector")
+        val detector = requireNotNull(ModelCatalog.byId(requestedDetector ?: ModelCatalog.VOXLINGUA_MODEL_ID))
+        check(detector.role == ModelRole.LANGUAGE_DETECTOR)
+        val repository = ModelRepository(context)
+        check(listOf(orukeet, zipformer, czechRoute, detector).all(repository::isInstalled)) {
+            "Install Orukeet, Zipformer, ${czechRoute.name} and ${detector.name} first"
+        }
+        check(!ServiceConnection.connected.value) { "Disable the floating microphone before running this replay" }
+        val recognition = DictationRecognition(context)
+        val microphoneFailures = mutableListOf<Throwable>()
+        suspend fun verify(language: String, model: ModelSpec) {
+            try {
+                verifyPinnedDictation(context, recognition, SpeakSettings.load(context), language, model.id, microphoneLoopback)
+            } catch (failure: AssertionError) {
+                if (!microphoneLoopback) throw failure
+                microphoneFailures += failure
+            }
+        }
+        try {
+            val baseline = SpeakConfig(activeModelId = zipformer.id, language = "en")
+            SpeakSettings.save(context, baseline)
+            ui.activityRule.scenario.recreate()
+            openDashboard()
+            openLibrary()
+            // A separate settings action can save a route while the catalog is already open.
+            val withFrenchRoute = SpeakSettings.editRoutes(context, mapOf("fr" to orukeet.id))
+            selectInstalledModel(orukeet)
+            val czech = withFrenchRoute.copy(activeModelId = orukeet.id, language = null)
+            ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == orukeet.id }
+            assertEquals("Selecting a model must preserve the newer language route", czech, SpeakSettings.load(context))
+            runBlocking(Dispatchers.Default) {
+                verify("cs", orukeet)
+            }
+
+            selectInstalledModel(zipformer)
+            waitForSavedConfig(withFrenchRoute)
+            runBlocking(Dispatchers.Default) {
+                verify("en", zipformer)
+            }
+
+            backFromLibrary()
+            expandAdvanced()
+            ui.onNodeWithText(text(R.string.choose_detector)).performScrollTo().performClick()
+            selectInstalledModel(detector)
+            val withDetector = withFrenchRoute.copy(detectorModelId = detector.id)
+            waitForSavedConfig(withDetector)
+            backFromLibrary()
+
+            addLanguageRoute(orukeet, "de")
+            val germanRoute = withDetector.copy(routes = withDetector.routes + ("de" to orukeet.id))
+            waitForSavedConfig(germanRoute)
+            val beforePreset = if (requestedDetector == null) germanRoute.copy(detectorModelId = null) else germanRoute
+            if (requestedDetector == null) {
+                SpeakSettings.save(context, beforePreset)
+                ui.activityRule.scenario.recreate()
+                expandAdvanced()
+            }
+            fun confirmPresetPreview(czech: ModelSpec) {
+                val help = ui.activity.getString(R.string.czech_english_routes_help, czech.name, zipformer.name, detector.name)
+                ui.waitUntil(5_000) { ui.onAllNodesWithText(help).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText(help).performScrollTo().assertIsDisplayed()
+            }
+            val presetButton = ui.onNodeWithText(text(R.string.add_czech_english_routes))
+            confirmPresetPreview(orukeet)
+            val configured = if (czechRoute == orukeet) beforePreset else {
+                // Simulate a manual assignment saved after this activity had already displayed a proposal.
+                val current = SpeakSettings.editRoutes(context, additions = mapOf("cs" to czechRoute.id))
+                presetButton.performScrollTo().performClick()
+                confirmPresetPreview(czechRoute)
+                assertEquals("Refreshing a stale proposal must preserve the newer route", current, SpeakSettings.load(context))
+                current
+            }
+            presetButton.performScrollTo().performClick()
+            val allRoutes = configured.copy(detectorModelId = detector.id,
+                routes = configured.routes + mapOf("cs" to czechRoute.id, "en" to zipformer.id))
+            ui.waitUntil(5_000) { SpeakSettings.load(context).routes == allRoutes.routes }
+            assertEquals("Bilingual preset must save the expected detector and preserve other settings",
+                allRoutes, SpeakSettings.load(context))
+            fun assertRouteTiming(language: String, model: ModelSpec, timing: Int) {
+                val locale = ui.activity.resources.configuration.locales[0]
+                val label = Locale.forLanguageTag(language).getDisplayLanguage(locale)
+                    .replaceFirstChar { it.titlecase(locale) }
+                val route = ui.activity.getString(R.string.language_route, label, model.name)
+                ui.onNode(hasText(route) and hasText(text(timing)))
+                    .performScrollTo().assertIsDisplayed()
+            }
+            assertRouteTiming("cs", czechRoute,
+                if (czechRoute == orukeet) R.string.route_phrases_after_detection else R.string.mode_after_stop)
+            assertRouteTiming("en", zipformer, R.string.route_live_after_detection)
+            val addOrukeetRoute = ui.activity.getString(R.string.add_model_route, orukeet.name)
+            ui.onNodeWithText(addOrukeetRoute).assertExists()
+            val beforeEnabling = if (czechRoute == orukeet) allRoutes else {
+                val withItalian = SpeakSettings.editRoutes(context, additions = mapOf("it" to orukeet.id))
+                ui.onNodeWithText(text(R.string.live_preview)).performScrollTo().assertIsOn().performClick()
+                waitForSavedConfig(withItalian.copy(livePreview = false))
+                assertRouteTiming("en", zipformer, R.string.mode_after_stop)
+                SpeakSettings.editRoutes(context, additions = mapOf("es" to orukeet.id))
+            }
+            ui.onNodeWithText(text(R.string.enable_routing)).performScrollTo().assertIsOff().performClick()
+            val routed = beforeEnabling.copy(routingEnabled = true)
+            waitForSavedConfig(routed)
+            ui.activityRule.scenario.recreate()
+            ui.onNodeWithText(text(R.string.routing_mode)).performScrollTo().assertExists()
+            ui.onNodeWithText(text(R.string.default_speech_model)).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().assertIsDisplayed()
+            expandAdvanced()
+            ui.onNodeWithText(addOrukeetRoute).assertDoesNotExist()
+            ui.onNodeWithText(text(R.string.routing_edit_help)).performScrollTo().assertIsDisplayed()
+            assertRouteTiming("cs", czechRoute,
+                if (routed.livePreview && czechRoute == orukeet) R.string.route_phrases_after_detection
+                else R.string.mode_after_stop)
+            assertRouteTiming("en", zipformer,
+                if (routed.livePreview) R.string.route_live_after_detection else R.string.mode_after_stop)
+            ui.onNodeWithText(text(R.string.routing_automatic_fallback)).assertDoesNotExist()
+            ui.onNodeWithText(text(R.string.routing_choose_fallback_model)).performScrollTo().performClick()
+            ui.onNodeWithText(orukeet.name).performClick()
+            val withFallbackModel = routed.copy(routingFallbackModelId = orukeet.id)
+            waitForSavedConfig(withFallbackModel)
+            ui.onNodeWithText(text(R.string.routing_automatic_fallback_help)).performScrollTo().assertIsDisplayed()
+            val fallback = text(R.string.routing_automatic_fallback)
+            ui.onNodeWithText(fallback).performScrollTo().assertIsOff().performClick()
+            val withUnmatchedFallback = withFallbackModel.copy(routingAutomaticFallback = true)
+            waitForSavedConfig(withUnmatchedFallback)
+            val languageChange = text(R.string.routing_fallback_on_language_change)
+            ui.onNodeWithText(languageChange).performScrollTo().assertIsOff().performClick()
+            val withFallback = withUnmatchedFallback.copy(routingFallbackOnLanguageChange = true)
+            waitForSavedConfig(withFallback)
+            ui.activityRule.scenario.recreate()
+            expandAdvanced()
+            ui.onNodeWithText(fallback).performScrollTo().assertIsOn()
+            ui.onNodeWithText(languageChange).performScrollTo().assertIsOn()
+            waitForSavedConfig(withFallback)
+            runBlocking(Dispatchers.Default) {
+                for ((language, model) in listOf("cs" to czechRoute, "en" to zipformer, "cs" to czechRoute)) {
+                    verify(language, model)
+                }
+            }
+            if (czechRoute != orukeet) {
+                val whisper = checkNotNull(ModelCatalog.byId("whisper-base-int8"))
+                check(repository.isInstalled(whisper)) { "Install Whisper Base to test its language picker" }
+                SpeakSettings.save(context, withFallback.copy(activeModelId = whisper.id, language = "en", routingEnabled = false))
+                ui.activityRule.scenario.recreate()
+                expandAdvanced()
+                val locale = ui.activity.resources.configuration.locales[0]
+                val english = Locale.ENGLISH.getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+                ui.onNode(hasText(english) and hasClickAction()).performScrollTo().performClick()
+                ui.onNodeWithText(text(R.string.choose_language)).assertIsDisplayed()
+
+                val newer = SpeakSettings.selectCatalogModel(context, orukeet)
+                ui.onNodeWithText(text(R.string.automatic_language)).performClick()
+                ui.waitUntil(5_000) { ui.onAllNodesWithText(orukeet.name).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText(text(R.string.settings_changed)).assertExists()
+                assertEquals("An open language picker must leave the newly selected model and routes intact",
+                    newer, SpeakSettings.load(context))
+            }
+            MultipleFailureException.assertEmpty(microphoneFailures)
+        } finally {
+            // Drain pending UI saves before restoring the exact value, including a missing key.
+            val writes = ui.activity.lifecycleScope.coroutineContext.job
+            ui.activityRule.scenario.close()
+            runBlocking { writes.join() }
+            check(preferences.edit().putString(key, original).commit()) { "Could not restore dictation settings" }
+            check(preferences.getString(key, null) == original) { "Dictation settings were not restored" }
+        }
+    }
+
+    @Test fun describesOrukeetTimingWhenTheStreamingRouteIsUnavailable() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("unavailableStreamingRoute") == "true")
+        val context = ui.activity.applicationContext
+        check(UserSettings.isOnboardingDone(context)) { "Finish onboarding before running this check" }
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val original = preferences.getString(SpeakSettings.CONFIGURATION_KEY, null)
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val config = SpeakConfig(activeModelId = czech.id, enabled = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to czech.id, "en" to english.id))
+        var applied: String? = null
+        try {
+            synchronized(ModelRepository.mutationLock) {
+                check(preferences.getString(SpeakSettings.CONFIGURATION_KEY, null) == original)
+                SpeakSettings.save(context, config)
+                applied = checkNotNull(preferences.getString(SpeakSettings.CONFIGURATION_KEY, null))
+            }
+            ui.activityRule.scenario.recreate()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(text(R.string.mode_routing_live)).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(text(R.string.mode_routing_live)).performScrollTo().assertIsDisplayed()
+            temporarilyHideModelReadiness(context, english).use {
+                ui.activityRule.scenario.recreate()
+                expandAdvanced()
+                val locale = ui.activity.resources.configuration.locales[0]
+                val czechName = Locale.forLanguageTag("cs").getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+                val route = ui.activity.getString(R.string.language_route, czechName, czech.name)
+                val czechTiming = hasText(route) and hasText(text(R.string.route_phrases_after_detection))
+                ui.waitUntil(8_000) { ui.onAllNodes(czechTiming).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNode(czechTiming).performScrollTo().assertIsDisplayed()
+                ui.onNodeWithText(text(R.string.mode_routing_live)).performScrollTo().assertIsDisplayed()
+                ui.onNodeWithText(text(R.string.route_model_missing)).performScrollTo().assertIsDisplayed()
+                assertEquals(config, SpeakSettings.load(context))
+            }
+        } finally {
+            synchronized(ModelRepository.mutationLock) {
+                if (applied != null && preferences.getString(SpeakSettings.CONFIGURATION_KEY, null) == applied) {
+                    check(preferences.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
+                }
+            }
+        }
+    }
+
+    @Test fun bilingualSetupDrivesOneRecordingAndKeepsSavedRoutes() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("bilingualSetup") == "true")
+        val context = ui.activity.applicationContext
+        check(UserSettings.isOnboardingDone(context)) { "Finish onboarding before running this replay" }
+        requireAudibleMicrophoneFixture()
+        check(!ServiceConnection.connected.value) { "Disable the floating microphone before running this replay" }
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = preferences.getString(key, null)
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val english = "zipformer-en-streaming"
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val repository = ModelRepository(context)
+        check(listOf(orukeet, english, detector).all { repository.isInstalled(checkNotNull(ModelCatalog.byId(it))) })
+        val routed = SpeakConfig(activeModelId = english, language = "en", routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("cs" to orukeet, "en" to english))
+        val bilingual = ui.onNode(hasText(text(R.string.bilingual_recording)) and hasClickAction())
+        try {
+            SpeakSettings.save(context, routed)
+            ui.activityRule.scenario.recreate()
+            openDashboard()
+            expandAdvanced()
+            bilingual.performScrollTo().performClick()
+            ui.onNodeWithText(text(R.string.bilingual_recording_confirm)).assertIsDisplayed()
+            ui.onNodeWithText(text(R.string.cancel)).performClick()
+            waitForSavedConfig(routed)
+
+            bilingual.performScrollTo().performClick()
+            ui.onNodeWithText(text(R.string.bilingual_recording_use_orukeet)).performClick()
+            val direct = routed.copy(activeModelId = orukeet, language = null, routingEnabled = false)
+            waitForSavedConfig(direct)
+            ui.activityRule.scenario.recreate()
+            waitForSavedConfig(direct)
+            expandAdvanced()
+            ui.onNodeWithText(text(R.string.enable_routing)).performScrollTo().assertIsOff()
+            bilingual.assertDoesNotExist()
+
+            runBlocking(Dispatchers.Default) {
+                val englishAudio = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val czechAudio = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+                val rate = AudioCapture.SAMPLE_RATE
+                val playback = englishAudio + FloatArray(rate * 13 / 10) +
+                    FloatArray(czechAudio.size) { czechAudio[it] * CZECH_LOOPBACK_GAIN }
+                val pcm = recordPublicFixture(context, playback)
+                val bounds = SpeechGate().speechRange(pcm, rate)
+                val config = SpeakSettings.load(context)
+                val result = DictationModelFiles(repository::acquireVerified).use { files ->
+                    DictationRecognition(context).finish(config, null, false, pcm, bounds, files::verify,
+                        detectLanguage = { error("Direct bilingual dictation must use Orukeet's own language selection") },
+                        retireLiveCleanup = { error("This recording has no text cleanup") })
+                }
+                assertEquals(RecognitionChoice(checkNotNull(ModelCatalog.byId(orukeet)), null), result.choice)
+                val words = checkNotNull(result.result).text.wordsOnly()
+                val edits = wordEdits("$ENGLISH_REFERENCE $CZECH_REFERENCE".wordsOnly(), words)
+                Log.i("SeliaSpeakQA", "bilingual_setup microphone=true model=$orukeet word_edits=$edits")
+                assertTrue("The English opening must be present", words.startsWith("ask not what your country"))
+                assertTrue("The Czech clause must be present", "kácení bylo" in words && words.endsWith("rozhodnutí soudu"))
+                assertTrue("Combined transcript word edits: $edits", edits <= 3)
+            }
+        } finally {
+            val writes = ui.activity.lifecycleScope.coroutineContext.job
+            ui.activityRule.scenario.close()
+            runBlocking { writes.join() }
+            check(preferences.edit().putString(key, original).commit()) { "Could not restore dictation settings" }
+            check(preferences.getString(key, null) == original) { "Dictation settings were not restored" }
+        }
+    }
+
+    @Test fun measuredAccuracyFilterShowsModelsWithPublishedResultsAndNamesTheirActions() {
+        openDashboard()
+        openLibrary()
+        ui.onNodeWithText(text(R.string.model_filters)).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.measured_accuracy_filter)).performScrollTo().performClick()
+        val measured = ModelCatalog.asrModels.filter { it.benchmarks.isNotEmpty() }
+        // TalkBack announces the count when a filter changes it.
+        ui.onNodeWithText(ui.activity.getString(R.string.model_results_count, measured.size))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        val model = measured.first()
+        ui.onNode(hasScrollToIndexAction()).performScrollToKey(model.id)
+        val source = ui.activity.getString(R.string.action_for_subject, text(R.string.model_source), model.name)
+        ui.onNodeWithContentDescription(source)
+            .assert(hasClickAction())
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+    }
+
+    @Test fun catalogFiltersCanReverseDuringExpansion() {
+        openDashboard()
+        openLibrary()
+        val modelCount = ui.onNodeWithText(ui.activity.getString(R.string.model_results_count, ModelCatalog.asrModels.size))
+        val show = ui.onNodeWithText(text(R.string.model_filters))
+        val hide = ui.onNodeWithText(text(R.string.hide_model_filters))
+        ui.waitUntil(5_000) { modelCount.isDisplayed() }
+        val collapsed = modelCount.getUnclippedBoundsInRoot().top
+
+        show.performClick()
+        val expanded = modelCount.getUnclippedBoundsInRoot().top
+        assertTrue(expanded > collapsed)
+        hide.performClick()
+        ui.waitForIdle()
+
+        ui.mainClock.autoAdvance = false
+        try {
+            show.performClick()
+            ui.mainClock.advanceTimeBy(64)
+            val inProgress = modelCount.getUnclippedBoundsInRoot().top
+            assertTrue(inProgress > collapsed && inProgress < expanded)
+            hide.performClick()
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText(text(R.string.measured_accuracy_filter)).assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(250)
+            assertEquals(collapsed, modelCount.getUnclippedBoundsInRoot().top)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun orukeetShowsTheGradeAndDecodeSpeedForTheFilteredLanguage() {
+        openDashboard()
+        openLibrary()
+        ui.onNodeWithText(text(R.string.all_languages)).performScrollTo().performClick()
+        val locale = ui.activity.resources.configuration.locales[0]
+        val english = Locale.ENGLISH.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+        ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages))).performTextReplacement(english)
+        ui.onNode(hasText(english) and hasClickAction() and !hasSetTextAction()).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.catalog_apply_languages)).performClick()
+        val model = requireNotNull(ModelCatalog.byId("orukeet-v0-1-0-int8"))
+        val result = model.benchmarks.single { it.language == "en" && it.sourceUrl.contains("/datasets/google/fleurs/") }
+        ui.onNode(hasScrollToIndexAction()).performScrollToKey(model.id)
+        val grade = ui.activity.getString(R.string.grade_badge, AccuracyGrade.of(result).name)
+        val description = ui.activity.getString(
+            R.string.grade_description, grade, text(R.string.metric_wer), result.errorRate, english,
+            ui.activity.getString(R.string.grade_audio_file_dataset, result.dataset),
+        )
+        ui.onNodeWithContentDescription(description).assertExists()
+        val speed = requireNotNull(result.decodeSpeed)
+        ui.onNodeWithText(ui.activity.getString(R.string.benchmark_speed, speed.secondsPer30Seconds, speed.device))
+            .assertExists()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        ui.onNodeWithText(text(R.string.model_filters)).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.sort_speed)).performScrollTo().performClick().assertIsSelected()
+    }
+
+    @Test fun catalogMatchesEverySelectedLanguageAndCancelKeepsTheFilter() {
+        openDashboard()
+        openLibrary()
+        ui.onNodeWithText(text(R.string.all_languages)).performScrollTo().performClick()
+        val locale = ui.activity.resources.configuration.locales[0]
+        val search = ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages)))
+        fun findLanguage(code: String): SemanticsNodeInteraction {
+            val name = Locale.forLanguageTag(code).getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+            search.performTextReplacement(name)
+            return ui.onNode(hasText(name) and hasClickAction() and !hasSetTextAction())
+        }
+        findLanguage("cs").assertIsDisplayed().performClick().assertIsOn()
+        findLanguage("en").assertIsDisplayed().performClick().assertIsOn()
+        ui.onNodeWithText(text(R.string.catalog_apply_languages)).performClick()
+
+        val expected = ModelCatalog.asrModels.count { "en" in it.languages && "cs" in it.languages }
+        val results = ui.onNodeWithText(ui.activity.getString(R.string.model_results_count, expected))
+        assertTrue(expected in 1 until ModelCatalog.asrModels.size)
+        results.assertExists()
+        val applied = ui.onNodeWithText(ui.activity.getString(R.string.language_count, 2))
+        applied.performScrollTo().performClick()
+        findLanguage("en").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.onNodeWithText(text(R.string.cancel)).performClick()
+        results.assertExists()
+        applied.assertExists()
+
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        ui.onNode(hasScrollToIndexAction()).performScrollToKey(orukeet.id)
+        for (code in listOf("cs", "en")) {
+            val benchmark = orukeet.benchmarks.single { it.language == code && it.sourceIsDataset }
+            val language = Locale.forLanguageTag(code).getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+            val grade = ui.activity.getString(R.string.grade_badge, AccuracyGrade.of(benchmark).name)
+            ui.onNodeWithContentDescription(ui.activity.getString(
+                R.string.grade_description, grade, text(R.string.metric_wer), benchmark.errorRate, language,
+                ui.activity.getString(R.string.grade_audio_file_dataset, benchmark.dataset),
+            )).assertExists()
+        }
+    }
+
+    @Test fun tryingAnInstalledModelDoesNotChangeDictationSettings() {
+        prepareTestMode(false)
+        openDashboard()
+        ui.onNode(practiceAction()).assertDoesNotExist()
+        val before = SpeakSettings.load(ui.activity)
+        val repository = ModelRepository(ui.activity)
+        val arguments = InstrumentationRegistry.getArguments()
+        val useMicrophone = arguments.getString("trialMicrophone") == "true"
+        val otherModels = ModelCatalog.asrModels.filter {
+            it.id != before.activeModelId && repository.isInstalled(it)
+        }
+        val candidate = otherModels.firstOrNull { it.id == ModelCatalog.ORUKEET_MODEL_ID }
+            ?: otherModels.firstOrNull { it.id == "moonshine-tiny-en-quantized" }
+            ?: otherModels.firstOrNull { it.autoLanguage }
+        if (!useMicrophone) assumeNotNull(candidate)
+        val model = requireNotNull(candidate) { "Install a second speech model to test it without switching" }
+        openLibrary()
+        openModelBenchmark(model)
+        ui.onNodeWithText(ui.activity.getString(R.string.model_trial_help, MODEL_TRIAL_SECONDS)).assertExists()
+        if (useMicrophone) {
+            val sample = acousticTrialFixture()
+            runBlocking { recordVisibleTrial(sample, pauseAfterStop = arguments.getString("trialPauseResume") == "true") }
+        }
+        ui.onNodeWithText(text(R.string.model_trial_close)).performClick()
+        assertEquals(before, SpeakSettings.load(ui.activity))
+        assertEquals(false, UserSettings.testModeEnabled(ui.activity))
+    }
+
+    @Test fun measuresVisibleOrukeetTrialAgainstSpeakerAndIdle() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("powerAcoustic") == "true")
+        val context = ui.activity.applicationContext
+        val original = SpeakSettings.load(context)
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        check(ModelRepository(context).isInstalled(model)) { "Install Orukeet first" }
+        val sample = acousticTrialFixture()
+        prepareTestMode(true)
+        ui.activityRule.scenario.onActivity { it.window.prepareForPowerBenchmark() }
+        openDashboard()
+        openLibrary()
+        openModelBenchmark(model)
+        val meter = DictationPowerMeter(context, arguments.getString("powerBatteryOnly") == "true")
+        runBlocking {
+            meter.runPhases {
+                val idle: suspend () -> Unit = {}
+                val speaker: suspend () -> Unit = { playTrialFixture(sample) }
+                val dictate: suspend () -> Unit = { recordVisibleTrial(sample) }
+                val workloads = listOf("idle_dialog" to idle, "speaker_only" to speaker, "orukeet_visible_ui" to dictate)
+                repeat(2) { round ->
+                    for ((phase, work) in if (round == 0) workloads else workloads.asReversed()) {
+                        meter.measure(round, phase, work)
+                        if (work === dictate) {
+                            ui.onNodeWithText(text(R.string.model_trial_close)).performClick()
+                            openModelBenchmark(model)
+                        }
+                    }
+                }
+                ui.onNodeWithText(text(R.string.model_trial_close)).performClick()
+                assertEquals(original, SpeakSettings.load(context))
+            }
+        }
+    }
+
+    @Test fun comparesInstalledModelsOnOneRecordingWithoutChangingDictation() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("compareModelsMicrophone") == "true")
+        assertTrue("Comparison requires completed onboarding", UserSettings.isOnboardingDone(ui.activity))
+        requireAudibleMicrophoneFixture()
+        prepareTestMode(false)
+        openDashboard()
+        val before = SpeakSettings.load(ui.activity)
+        val primary = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val other = requireNotNull(ModelCatalog.byId("parakeet-tdt-v3-int8"))
+        val repository = ModelRepository(ui.activity)
+        assertTrue(listOf(primary, other).all(repository::isInstalled))
+        val sample = pinnedFixture(ui.activity, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+            for (index in indices) this[index] *= 3.1622777f // +10 dB for the public Czech clip.
+        }
+        openLibrary()
+        openModelBenchmark(primary)
+        ui.onNodeWithText(text(R.string.model_trial_compare)).performScrollTo().performClick()
+        ui.onNode(hasText(other.name) and hasClickAction()).performClick()
+        ui.onNodeWithText(text(R.string.model_trial_comparison_title)).assertIsDisplayed()
+        ui.onNodeWithText(ui.activity.getString(R.string.model_trial_comparison_help, MODEL_TRIAL_SECONDS)).assertIsDisplayed()
+        val heard = ConcurrentLinkedQueue<Pair<RecognitionChoice, CapturedSpeech>>()
+        check(DictationRecognition.observeBatchAudioForTest == null)
+        DictationRecognition.observeBatchAudioForTest = { choice, speech ->
+            heard.add(choice to speech.copy(samples = speech.samples.copyOf()))
+        }
+        try {
+            runBlocking { recordTrialInput(sample) }
+            val dialog = hasAnyAncestor(isDialog())
+            val transcript = dialog and hasText("kácení", substring = true, ignoreCase = true) and
+                hasText("rozhodnutí", substring = true, ignoreCase = true)
+            val timing = dialog and hasText(text(R.string.model_trial_model_time).substringBefore('%').trimEnd(), substring = true)
+            ui.waitUntil(60_000) { ui.onAllNodes(timing).fetchSemanticsNodes().size == 2 }
+            assertEquals(2, ui.onAllNodes(transcript).fetchSemanticsNodes().size)
+            repeat(2) { ui.onAllNodes(transcript)[it].performScrollTo().assertIsDisplayed() }
+            ui.onNode(dialog and hasText(primary.name)).performScrollTo().assertIsDisplayed()
+            ui.onNode(dialog and hasText(other.name)).performScrollTo().assertIsDisplayed()
+            val inputs = heard.toList()
+            assertEquals(listOf(primary.id, other.id), inputs.map { it.first.model.id })
+            assertEquals(inputs[0].second.bounds, inputs[1].second.bounds)
+            assertTrue(inputs[0].second.samples.contentEquals(inputs[1].second.samples))
+            Log.i("SeliaSpeakQA", "paired_model_trial models=2 identical_pcm=true samples=${inputs[0].second.samples.size}")
+            DictationRecognition.observeBatchAudioForTest = { choice, _ ->
+                check(choice.model != other) { "Synthetic second-model transcription failure" }
+            }
+            runBlocking { recordTrialInput(sample) }
+            val failure = dialog and hasText(text(R.string.model_trial_failed))
+            ui.waitUntil(60_000) { ui.onAllNodes(failure).fetchSemanticsNodes().size == 1 }
+            ui.onNode(failure).performScrollTo().assertIsDisplayed()
+            ui.onNode(transcript).performScrollTo().assertIsDisplayed()
+            ui.onNode(timing).assertExists()
+            Log.i("SeliaSpeakQA", "paired_model_trial second_failure=true first_result_visible=true")
+            val compareSelected = ui.activity.getString(R.string.model_trial_compare_selected, other.name)
+            ui.onNodeWithText(compareSelected).performScrollTo().performClick()
+            ui.onNodeWithText(text(R.string.model_trial_one_model)).performClick()
+            ui.onNode(timing).assertDoesNotExist()
+            ui.onNodeWithText(text(R.string.model_trial_close)).performClick()
+        } finally {
+            DictationRecognition.observeBatchAudioForTest = null
+        }
+        assertEquals(before, SpeakSettings.load(ui.activity))
+        assertEquals(false, UserSettings.testModeEnabled(ui.activity))
+    }
+
+    private fun openModelBenchmark(model: ModelSpec) {
+        ui.onNode(hasScrollToIndexAction()).performScrollToKey(model.id)
+        val action = ui.activity.getString(R.string.action_for_subject, text(R.string.model_trial_open), model.name)
+        ui.onNodeWithContentDescription(action).performScrollTo().performClick()
+        val granted = ui.activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ui.onNodeWithText(text(if (granted) R.string.model_trial_record else R.string.allow_microphone)).assertExists()
+    }
+
+    private fun requireAudibleMicrophoneFixture() {
+        val activity = ui.activity
+        assertEquals(PackageManager.PERMISSION_GRANTED, activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+        val sound = activity.getSystemService(AudioManager::class.java)
+        assertTrue("The public fixture requires audible speaker playback",
+            !sound.isStreamMute(AudioManager.STREAM_MUSIC) && sound.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+    }
+
+    private fun acousticTrialFixture(): FloatArray {
+        requireAudibleMicrophoneFixture()
+        return pinnedFixture(ui.activity, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+    }
+
+    private suspend fun playTrialFixture(sample: FloatArray) =
+        withTimeout(sample.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) { playPublicFixture(sample) }
+
+    private suspend fun recordTrialInput(sample: FloatArray) {
+        ui.onNodeWithText(text(R.string.model_trial_record)).performClick()
+        ui.onNodeWithText(text(R.string.model_trial_listening)).assertExists()
+        playTrialFixture(sample)
+        ui.onNodeWithText(text(R.string.model_trial_stop)).performClick()
+    }
+
+    private suspend fun recordVisibleTrial(sample: FloatArray, pauseAfterStop: Boolean = false) {
+        recordTrialInput(sample)
+        val transcript = hasText("country can do for you", substring = true, ignoreCase = true) and
+            hasText("do for your country", substring = true, ignoreCase = true)
+        if (pauseAfterStop) {
+            val processing = hasText(text(R.string.model_trial_processing))
+            ui.onNode(processing).assertExists()
+            ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            ui.onNode(processing or transcript).assertExists()
+        }
+        ui.waitUntil(timeoutMillis = 30_000) { ui.onAllNodes(transcript).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue("The trial transcript must be visible", ui.onNode(transcript).isDisplayed())
+        val timingPrefix = text(R.string.model_trial_timing).substringBefore('%').trimEnd()
+        ui.onNodeWithText(timingPrefix, substring = true).assertExists()
+    }
+
+    @Test fun appearancePersistsAcrossActivityRecreation() {
+        openDashboard()
+        val before = UserSettings.appearance(ui.activity)
+        val label = if (before.theme == AppThemeMode.DARK) R.string.appearance_light else R.string.appearance_dark
+        val theme = if (label == R.string.appearance_dark) AppThemeMode.DARK else AppThemeMode.LIGHT
+        try {
+            ui.onNodeWithText(text(R.string.appearance_title)).performScrollTo().performClick()
+            ui.onNodeWithText(text(label)).performScrollTo().performClick().assertIsSelected()
+            ui.activityRule.scenario.recreate()
+            ui.onNodeWithText(text(label)).performScrollTo().assertIsSelected()
+            assertEquals(before.copy(theme = theme), UserSettings.appearance(ui.activity))
+        } finally {
+            UserSettings.saveAppearance(ui.activity, before)
+        }
+    }
+
+    @Test fun permissionsDoNotReportAnUnboundFloatingMicrophoneAsReady() {
+        val connected = ServiceConnection.connected.value
+        ServiceConnection.update(false)
+        try {
+            openDashboard()
+            ui.onNode(hasText(text(R.string.permissions)) and hasClickAction()).performScrollTo().performClick()
+            ui.onNode(hasText(text(R.string.floating_microphone)) and hasText(text(R.string.allowed))).assertDoesNotExist()
+            // Android settings can list the service as on while it is unbound; that state names its recovery.
+            val service = ComponentName(ui.activity, VoiceAccessibilityService::class.java)
+            val enabled = Settings.Secure.getString(ui.activity.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == service }
+            if (enabled && UserSettings.accessibilityDisclosureAccepted(ui.activity)) {
+                ui.onNode(hasText(text(R.string.floating_microphone)) and hasText(text(R.string.not_running))).assertExists()
+                ui.onNodeWithText(text(R.string.status_service_disconnected_detail)).assertExists()
+            }
+        } finally {
+            ServiceConnection.update(connected)
+        }
+    }
+
+    private fun openLibrary() = ui.onNode(
+        (hasText(text(R.string.choose_model)) or hasText(text(R.string.change_model))) and hasClickAction(),
+    ).performScrollTo().performClick()
+
+    private fun openDashboard() {
+        if (ui.onAllNodesWithText(text(R.string.continue_setup)).fetchSemanticsNodes().isNotEmpty()) {
+            ui.onNodeWithText(text(R.string.continue_setup)).performScrollTo().performClick()
+            ui.onNodeWithText(text(R.string.open_dashboard)).performScrollTo().performClick()
+        }
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasText(text(R.string.appearance_title)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun prepareTestMode(enabled: Boolean) {
+        previousTestMode = UserSettings.testModeEnabled(ui.activity)
+        UserSettings.setTestMode(ui.activity, enabled)
+        ui.activityRule.scenario.recreate()
+    }
+
+    private fun openDeveloperOptions() {
+        expandAdvanced()
+        ui.onNodeWithText(text(R.string.developer_options)).performScrollTo().performClick()
+    }
+
+    private fun expandAdvanced() {
+        if (ui.onAllNodesWithText(text(R.string.hide_advanced)).fetchSemanticsNodes().isEmpty()) {
+            ui.onNodeWithText(text(R.string.advanced_settings)).performScrollTo().performClick()
+        }
+    }
+
+    private fun selectInstalledModel(model: ModelSpec) {
+        ui.onNode(hasScrollToIndexAction()).performScrollToKey(model.id)
+        val action = ui.activity.getString(R.string.action_for_subject, text(R.string.select_model), model.name)
+        ui.onNodeWithContentDescription(action).performScrollTo().performClick()
+    }
+
+    private fun addLanguageRoute(model: ModelSpec, code: String) {
+        ui.onNodeWithText(ui.activity.getString(R.string.add_model_route, model.name)).performScrollTo().performClick()
+        val locale = ui.activity.resources.configuration.locales[0]
+        val name = Locale.forLanguageTag(code).getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+        ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages))).performTextReplacement(name)
+        ui.onNode(hasText(name) and hasClickAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
+            .performScrollTo().performClick()
+    }
+
+    private fun waitForSavedConfig(expected: SpeakConfig) {
+        val context = ui.activity.applicationContext
+        ui.waitUntil(5_000) { SpeakSettings.load(context) == expected }
+    }
+
+    private fun testModeSwitch() = ui.onNode(hasText(text(R.string.developer_test_mode)) and hasClickAction())
+
+    private fun goBack() = ui.onNodeWithText(text(R.string.back)).performClick()
+
+    private fun backFromLibrary() {
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        goBack()
+    }
+
+    private fun practiceAction() = (hasText(text(R.string.try_dictation)) or hasText(text(R.string.open_practice))) and hasClickAction()
+
+    private fun openPractice() = ui.onNode(practiceAction()).performScrollTo().performClick()
+
+    private fun assertEmptyPractice() {
+        ui.onNode(hasSetTextAction()).assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")),
+        )
+    }
+
+    private fun text(id: Int): String = ui.activity.getString(id)
+}

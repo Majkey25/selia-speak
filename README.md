@@ -21,37 +21,108 @@ Speech languages are independent of interface language.
 The dashboard shows permissions, the selected model, and whether dictation is
 enabled. Several models can be installed; one recognizer runs at a time.
 Selected, configured, or in-use models cannot be deleted.
+Open **Appearance** to choose a system, light, or dark theme and adjust the
+floating microphone's opacity and icon. **Place and resize microphone** opens
+your system keyboard and the real floating button. Drag the microphone over
+the keyboard to move it and drag its handle to resize it. Portrait and
+landscape save their positions independently and share the same button size.
+Dictation is paused while you position the microphone.
+
+**Test mode** is off by default. To enable it, open **Advanced settings** and
+choose **Developer options**. **Try dictation** then opens a temporary practice
+field on the dashboard. Android activity recreation and turning off Test mode
+discard that draft.
 
 ## Models and language modes
 
-The verified catalog includes multilingual Whisper Tiny/Base/Small INT8,
-Omnilingual CTC 300M, an English streaming Zipformer, a separate Whisper language
-detector, and optional Qwen text editing. Exact revisions, sizes, hashes,
+The catalog includes multilingual Whisper Tiny/Base/Small INT8, Parakeet TDT
+0.6B v2 and v3 INT8, Orukeet v0.1.0 INT8, Omnilingual CTC 300M, English
+streaming Zipformer and Parakeet Unified, lightweight English Moonshine Tiny,
+and multilingual Nemotron 3.5 ASR Streaming INT8.
+Whisper Tiny/Base/Small and VoxLingua107 INT8 are separate language detector
+downloads. Qwen3 0.6B and 1.7B handle text editing. Exact revisions, sizes, hashes,
 languages, and licenses live in [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt).
 The catalog is a checked set of compatible exports, not every model on the internet.
 
-Search and filter by language, download size, automatic language support, and
-native streaming. Unknown RAM requirements and WER/CER measurements stay unknown.
-Error-rate sorting compares matching language, metric, dataset, and method.
+Choose **Installed** to see downloaded models for the current role, or **All models**
+to browse downloads. The count follows the active filters. Search and filter by
+language, download size, automatic language support, and live recognition.
+Select Czech and English together to show models that support both languages.
+Rows show a grade from A to F when there is a measured word or character error
+rate. The catalog names the tested language and links its source. Android
+measurements also show decode time per 30 seconds of audio and the reference
+phone. Choose one language to sort comparable results by error rate or decode
+speed. The speed comparison also requires the same reference phone.
 Model-declared language support does not establish equal quality in every language.
+Select **Benchmark model** on an installed speech model to record up to 30
+seconds. The dialog shows the transcript, the recording length, and how long
+the installed model took from Stop to result. It runs the model directly,
+without applying your usual routing or text cleanup.
+Choose **Compare with another model** to run two installed models on the
+same recording. The dialog shows both transcripts and each model's time
+for verification, loading, and transcription. Select a dictation model
+separately from the Models screen.
 
 Advanced settings are collapsed by default:
 
 * Choose a manual language when the model accepts a hint, or automatic transcription.
-* Install a separate language detector and map its supported languages to installed
-  recognizers. Detection uses initial audio, then the recognizer receives the whole
-  recording. Unmapped languages produce an error.
-* Enable live previews with a native streaming model. Whisper and Omnilingual are
-  batch models here and finish transcription after Stop.
-* Install the optional experimental local text model to process corrections after Stop. It can
-  replace recent text or discard the current dictation for a replacement. It cannot
-  rewrite unseen older text outside its bounded context. Review important output.
+* Install a language detector and map its supported
+  languages to installed recognizers. The app can check the language again at Stop
+  when more speech is available. If the final language has no assigned model, the
+  app reports it and preserves the original field. With an installed automatic
+  model such as Orukeet selected, you can enable **Use automatic transcription
+  if no route matches** to transcribe those recordings locally.
+  The fallback also tries short recordings when the detector returns no language.
+  **Use fallback when language checks disagree** is a separate option. With live
+  preview on and a streaming route, it can use the fallback for the whole
+  recording when the initial and final checks pick different assigned languages
+  that the fallback supports.
+* **Add Czech + English** shows which installed models will handle Czech and
+  English and which detector will choose the language. It keeps existing
+  assignments and fills missing routes, preferring Orukeet for Czech and
+  Zipformer for English when installed. It keeps your compatible detector
+  or prefers installed VoxLingua. Turn on language routing to use the
+  assignments per recording.
+* **Czech and English in one recording** selects Orukeet in automatic language
+  mode after you confirm. It turns off language routing. Turn routing back on
+  to use your saved assignments again. If Orukeet is missing, the action searches
+  **Models** for it.
+* Enable live previews with Zipformer or Parakeet Unified for English, or with
+  Nemotron for Czech, English and other supported languages. Orukeet previews
+  phrases during recording, including after the detector selects an Orukeet
+  route. The final audio determines which model commits the transcript.
+  Orukeet and Parakeet v3 can each recognize Czech and English directly.
 
-Live semantic correction while recording is not implemented. Streaming previews
-contain speech recognition output; optional semantic editing runs after Stop.
-The real-model semantic acceptance suite currently fails on literal quoted output.
-This feature remains off by default and is not release-ready.
-Recording is bounded to 15 minutes and text to 50,000 UTF-16 characters.
+English Zipformer restores casing and punctuation as text appears. For a faster
+preview in English, choose it directly. Language routing has to listen to the
+first few seconds of speech and run the selected detector before opening a
+streaming recognizer. The dashboard links directly to models with live text
+when the current model produces text after Stop.
+
+Choose optional experimental text cleanup on the dashboard. It uses sentence
+context to fix clear recognition errors and respects spoken corrections,
+including an explicit request to replace the current dictation. It cannot
+rewrite unseen older text outside its bounded context. Review important output.
+
+With a native streaming recognizer and live previews enabled, speech appears as
+soon as the recognizer produces text. Local cleanup can polish an unchanged part
+of the draft while new words keep appearing. Pending previews coalesce so slow
+inference cannot create an unbounded queue.
+On devices where Android reports less than 6 GiB of total RAM, Nemotron and
+Parakeet Unified stream the raw transcript when paired with Qwen3 1.7B and
+start cleanup after Stop.
+Stop finishes the full Orukeet transcript and runs its optional text cleanup.
+With live preview on and no text selected, you can see the transcript while
+cleanup runs after Stop. The result replaces that draft when cleanup finishes.
+If you select text to replace, the replacement appears after processing finishes.
+After Stop, tap **Use original transcript** to finish with the recognized text,
+even while recognition is still running.
+Cleanup edits only this dictation, including when
+you discard a thought and dictate a replacement. It does not rewrite older field text.
+Choose the active cleanup model separately from the speech model. Several can be
+installed; only the selected cleanup model runs. This feature remains experimental
+and off by default. Review the result.
+Recording is bounded to 15 minutes and the transcript to 50,000 UTF-16 code units.
 Hardware memory, latency, battery use, and language accuracy require device checks.
 
 ## Privacy and safe insertion
@@ -67,13 +138,18 @@ replacement action. Their numeric intent cannot be inferred reliably; password
 flags still block access. Interim updates replace only this
 dictation's span. Field, cursor, and application changes block further updates.
 Cancel and Undo restore text only while the field still matches.
+When cleanup changes the insertion and the original transcript fits the field,
+**Use original transcript** appears beside **Undo** for eight seconds. It
+restores the recognized wording in the same unchanged field. **Undo** can
+still restore the field as it was before dictation.
 Copy requires an explicit action and shares text with the system clipboard.
 
 [Privacy, terms, and deletion](https://majkey25.github.io/selia-speak/).
 
 ## Build and verify
 
-Use JDK 17, Android SDK 36, and the repository's Gradle wrapper:
+Use JDK 17, Android SDK 36, Android NDK 28.2.13676358, CMake 3.22.1, and
+the repository's Gradle wrapper:
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
@@ -82,8 +158,31 @@ Use JDK 17, Android SDK 36, and the repository's Gradle wrapper:
 APK: `app/build/outputs/apk/debug/app-debug.apk`. Debug signing is for local
 testing; it is not a Google Play production signing configuration.
 
-The explicit `SemanticModelInstrumentedTest` requires the catalog editing model.
-It exercises real inference and fails rather than skips when the model is missing.
+For a Google Play upload on Windows, build a release bundle and sign it:
+
+```powershell
+.\gradlew.bat :app:bundleRelease :app:lintRelease --console=plain
+pwsh -NoProfile -File scripts/sign-bundle.ps1 -Bundle app/build/outputs/bundle/release/app-release.aab -Destination release/selia-speak-0.1.0-1.aab
+```
+
+The signing command creates or reuses a dedicated upload key under
+`%USERPROFILE%/.android/selia-speak`, restricted to the current Windows user.
+Its password is encrypted with Windows DPAPI. Preserve this directory and the
+Windows profile needed to decrypt it; export the password securely before moving
+machines. It is separate from Google's Play App Signing key. The command verifies
+the signed bundle and refuses to overwrite an existing destination.
+
+The explicit `SemanticModelInstrumentedTest` requires the installed catalog editing
+model. Set `-e semanticModel qwen3-17b-editing` to test 1.7B or omit the flag to
+test 0.6B. The test exercises real inference and fails when the model is missing.
+`LiveDictationInstrumentedTest` requires Zipformer, Qwen3 1.7B and the pinned public
+audio fixture. It combines native recognition and cleanup with a supplied final
+correction, without testing microphone capture or accessibility insertion.
+Add `-e powerOverlayCompareIdle true` to the [floating microphone power benchmark](docs/QA.md#measuring-the-floating-microphone-through-the-keyboard)
+to measure paused and ready dictation with the same keyboard and editor.
+The comparison adds one 20-second stage per round. The report is
+`cache/floating-dictation-idle-control-power.txt`, or
+`cache/floating-dictation-idle-control-discharge.txt` in battery-only mode.
 See [QA](docs/QA.md) for evidence and gaps.
 
 ## License and origin

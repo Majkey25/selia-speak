@@ -15,23 +15,144 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
 
 class ModelRepositoryTest {
     @Test
+    fun pendingCleanupVerificationDoesNotBlockSpeechOrRepeatTheCleanupHash() = runBlocking<Unit> {
+        val speech = fixtureModel()
+        val cleanup = checkNotNull(ModelCatalog.byId(ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID))
+        val finishCleanup = CompletableDeferred<Unit>()
+        val attempts = mutableListOf<String>()
+        DictationModelFiles { model ->
+            attempts += model.id
+            if (model == cleanup) finishCleanup.await()
+            AutoCloseable {}
+        }.use { files ->
+            val preparation = async(start = CoroutineStart.UNDISPATCHED) { files.verify(cleanup) }
+            val finalSpeech = async(start = CoroutineStart.UNDISPATCHED) { files.verify(speech) }
+            val finalCleanup = async(start = CoroutineStart.UNDISPATCHED) { files.verify(cleanup) }
+            try {
+                assertTrue(finalSpeech.isCompleted, "Speech must be able to verify while the cleanup hash is pending")
+                assertFalse(finalCleanup.isCompleted, "Final cleanup must wait for its verified lease")
+            } finally {
+                finishCleanup.complete(Unit)
+            }
+            finalSpeech.await()
+            preparation.await()
+            finalCleanup.await()
+            assertEquals(listOf(cleanup.id, speech.id), attempts)
+        }
+    }
+
+    @Test
+    fun verifiedReadersCanOverlapAndEachProtectsTheModelFiles() = runBlocking<Unit> {
+        val model = fixtureModel()
+        withServer(listOf(model), Response("model")) { repository, _ ->
+            repository.download(model) { _, _ -> }
+            val trial = checkNotNull(repository.acquireVerified(model, invalidateOnMismatch = false)).use {
+                checkNotNull(repository.acquireVerified(model))
+            }
+            trial.use {
+                repository.acquire(model).use { assertTrue(repository.isInstalled(model)) }
+                assertFailsWith<IllegalStateException> { repository.delete(model) }
+                assertFailsWith<IllegalStateException> { repository.download(model) { _, _ -> } }
+                repository.file(model, "model.onnx").writeText("other")
+                assertNull(repository.acquireVerified(model, invalidateOnMismatch = false))
+                assertTrue(repository.isInstalled(model))
+                assertNull(repository.acquireVerified(model))
+                assertFalse(repository.isInstalled(model))
+                assertFailsWith<IllegalStateException> { repository.delete(model) }
+            }
+            repository.delete(model)
+            assertFalse(repository.isInstalled(model))
+        }
+    }
+
+    @Test
+    fun verifiedLeaseProtectsFilesBetweenNativeOpensAndRejectsLaterCorruption() = runBlocking<Unit> {
+        val model = fixtureModel()
+        withServer(listOf(model), Response("model")) { repository, _ ->
+            repository.download(model) { _, _ -> }
+            var verificationAttempts = 0
+            DictationModelFiles {
+                verificationAttempts++
+                repository.acquireVerified(it)
+            }.use { files ->
+                repeat(2) {
+                    files.verify(model)
+                    repository.acquire(model).use { assertTrue(repository.isInstalled(model)) }
+                    assertFailsWith<IllegalStateException> { repository.delete(model) }
+                }
+            }
+            assertEquals(1, verificationAttempts)
+            repository.file(model, "model.onnx").writeText("other")
+            DictationModelFiles(repository::acquireVerified).use { files ->
+                assertFailsWith<ModelIntegrityException> {
+                    files.verify(model) { repository.acquireVerified(it, invalidateOnMismatch = false) }
+                }
+                assertTrue(repository.isInstalled(model), "An early candidate check must not change final route selection")
+                assertFailsWith<ModelIntegrityException> { files.verify(model) }
+            }
+            assertFalse(repository.isInstalled(model))
+            repository.delete(model)
+        }
+    }
+
+    @Test
+    fun endingDictationWhileVerificationIsPendingReleasesTheLateLease() = runBlocking<Unit> {
+        val model = fixtureModel()
+        withServer(listOf(model), Response("model")) { repository, _ ->
+            repository.download(model) { _, _ -> }
+            val acquired = CompletableDeferred<Unit>()
+            val proceed = CompletableDeferred<Unit>()
+            val files = DictationModelFiles {
+                val lease = checkNotNull(repository.acquireVerified(it))
+                withContext(NonCancellable) {
+                    acquired.complete(Unit)
+                    proceed.await()
+                }
+                lease
+            }
+            val verify = async { files.verify(model) }
+            acquired.await()
+            verify.cancel()
+            files.close()
+            proceed.complete(Unit)
+            assertFailsWith<CancellationException> { verify.await() }
+            repository.delete(model)
+            assertFalse(repository.isInstalled(model))
+        }
+    }
+
+    @Test
     fun verifiedInstallationReusesAssetsAndLeasesPreventDeletingAnActiveModel() = runBlocking {
         val model = fixtureModel()
         val detector = model.copy(id = "fixture-detector", role = ModelRole.LANGUAGE_DETECTOR)
-        withServer("model", listOf(model, detector)) { repository, calls ->
+        withServer(listOf(model, detector), Response("model")) { repository, calls ->
             repository.download(model) { _, _ -> }
             assertTrue(repository.isInstalled(model))
             assertTrue(repository.verify(model))
+            val installedPartial = repository.directory(model).resolve("model.onnx.part").apply { writeText("mo") }
+            repository.download(model) { _, _ -> }
+            assertFalse(installedPartial.exists())
+            val detectorPartial = repository.directory(detector).apply { mkdirs() }.resolve("model.onnx.part")
+            detectorPartial.writeText("mo")
             repository.download(detector) { _, _ -> }
+            assertFalse(detectorPartial.exists())
             assertEquals(1, calls.get())
             val lease = repository.acquire(model)
             try {
@@ -49,17 +170,84 @@ class ModelRepositoryTest {
     @Test
     fun corruptFileAndOversizedResponseNeverBecomeUsableModels() = runBlocking {
         val model = fixtureModel()
-        withServer("model", listOf(model)) { repository, _ ->
+        withServer(listOf(model), Response("model")) { repository, _ ->
             repository.download(model) { _, _ -> }
             repository.file(model, "model.onnx").writeText("other")
             assertFalse(repository.verify(model))
             assertFalse(repository.isInstalled(model))
             assertFailsWith<IllegalStateException> { repository.acquire(model) }
         }
-        withServer("model-extra", listOf(model)) { repository, _ ->
+        for (response in listOf(Response("other"), Response("model-extra", contentLength = null))) {
+            withServer(listOf(model), response) { repository, _ ->
+                assertFailsWith<IllegalArgumentException> { repository.download(model) { _, _ -> } }
+                assertFalse(repository.isInstalled(model))
+                assertFalse(repository.file(model, "model.onnx").exists())
+                assertFalse(repository.directory(model).resolve("model.onnx.part").exists())
+            }
+        }
+    }
+
+    @Test
+    fun shortResponseAndInvalidRangeKeepBytesAvailableForRetry() = runBlocking {
+        val model = fixtureModel()
+        withServer(
+            listOf(model),
+            Response("mo", contentLength = null),
+            Response("del", contentRange = "bytes 1-3/5", requestedRange = "bytes=2-"),
+            Response("del", contentRange = "bytes 2-4/5", requestedRange = "bytes=2-"),
+        ) { repository, calls ->
+            val partial = repository.directory(model).resolve("model.onnx.part")
+            assertFailsWith<IOException> { repository.download(model) { _, _ -> } }
+            assertEquals("mo", partial.readText())
+            assertEquals(2L, repository.partialDownloadBytes(model))
             assertFailsWith<IllegalArgumentException> { repository.download(model) { _, _ -> } }
-            assertFalse(repository.isInstalled(model))
-            assertFalse(repository.file(model, "model.onnx").exists())
+            assertEquals("mo", partial.readText())
+            assertFailsWith<IllegalStateException> { repository.acquire(model) }
+            repository.download(model) { _, _ -> }
+            assertEquals(3, calls.get())
+            assertTrue(repository.isInstalled(model))
+            assertEquals(0L, repository.partialDownloadBytes(model))
+        }
+    }
+
+    @Test
+    fun progressObserverFailureKeepsDownloadedBytes() = runBlocking {
+        val model = fixtureModel()
+        withServer(
+            listOf(model),
+            Response("mo", contentLength = null),
+            Response("del", contentRange = "bytes 2-4/5", requestedRange = "bytes=2-"),
+        ) { repository, _ ->
+            val observerError = IllegalArgumentException("Fixture observer failed")
+            assertEquals(observerError.message, assertFailsWith<IllegalArgumentException> {
+                repository.download(model) { _, _ -> throw observerError }
+            }.message)
+            assertEquals("mo", repository.directory(model).resolve("model.onnx.part").readText())
+            repository.download(model) { _, _ -> }
+            assertTrue(repository.isInstalled(model))
+        }
+    }
+
+    @Test
+    fun partialDownloadCountsSavedComponentsAndDiscardNotifiesObservers() = runBlocking {
+        val fixture = fixtureModel()
+        val model = fixture.copy(files = fixture.files + fixture.files.single().copy(name = "second.onnx"))
+        withServer(listOf(model), Response("model"), Response("mo", contentLength = null)) { repository, _ ->
+            assertFailsWith<IOException> { repository.download(model) { _, _ -> } }
+            assertEquals(7L, repository.partialDownloadBytes(model))
+            val changes = ModelRepository.libraryChanges
+            val revision = changes.value
+            assertFalse(repository.verify(model))
+            assertEquals(revision, changes.value)
+
+            // Inspect repository state as the change is delivered.
+            val discarded = async(Dispatchers.Unconfined) {
+                changes.first { it != revision }
+                assertEquals(0L, repository.partialDownloadBytes(model))
+                assertFalse(repository.directory(model).exists())
+            }
+            repository.delete(model)
+            withTimeout(5_000) { discarded.await() }
         }
     }
 
@@ -69,35 +257,46 @@ class ModelRepositoryTest {
         val model = fixtureModel()
         val reading = CountDownLatch(1)
         val disconnected = CountDownLatch(1)
-        val release = CountDownLatch(1)
+        val disconnectCalls = AtomicInteger()
+        val releaseRead = CountDownLatch(1)
+        val releaseDisconnect = CountDownLatch(1)
         val connection = object : HttpURLConnection(URL(model.files.single().url)) {
             override fun connect() = Unit
             override fun usingProxy(): Boolean = false
-            override fun disconnect() { disconnected.countDown() }
+            override fun disconnect() {
+                disconnectCalls.incrementAndGet()
+                disconnected.countDown()
+                check(releaseDisconnect.await(15, TimeUnit.SECONDS))
+            }
             override fun getResponseCode(): Int = 200
             override fun getContentLengthLong(): Long = 5
             override fun getInputStream(): InputStream = object : InputStream() {
                 override fun read(): Int {
                     reading.countDown()
-                    check(release.await(5, TimeUnit.SECONDS))
+                    check(releaseRead.await(15, TimeUnit.SECONDS))
                     throw IOException("Closed fixture transport")
                 }
             }
         }
-        val repository = ModelRepository(root, listOf(model), { SpeakConfig() }, { connection })
+        val repository = ModelRepository(root, listOf(model), { SpeakConfig() }, fileVersion = { null }) { connection }
         val job = launch(Dispatchers.Default) { repository.download(model) { _, _ -> } }
         try {
             assertTrue(reading.await(5, TimeUnit.SECONDS))
-            job.cancel()
+            val cancellation = launch(Dispatchers.Default) { job.cancel() }
+            withTimeout(5_000) { cancellation.join() }
             assertTrue(disconnected.await(5, TimeUnit.SECONDS))
+            releaseDisconnect.countDown()
             assertFailsWith<IllegalStateException> { repository.delete(model) }
             assertFailsWith<IllegalStateException> { repository.download(model) { _, _ -> } }
-            release.countDown()
+            assertFailsWith<IllegalStateException> { repository.acquireVerified(model) }
+            releaseRead.countDown()
             withTimeout(5_000) { job.join() }
+            assertEquals(1, disconnectCalls.get())
             assertFalse(repository.isInstalled(model))
             repository.delete(model)
         } finally {
-            release.countDown()
+            releaseRead.countDown()
+            releaseDisconnect.countDown()
             job.cancel()
             job.join()
             root.deleteRecursively()
@@ -116,27 +315,71 @@ class ModelRepositoryTest {
         }
     }
 
+    @Test
+    fun deletingACleanupModelRemovesOnlyItsRuntimeCache() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("cleanup-model").toFile()
+        val models = ModelCatalog.semanticModels
+        val selected = models.first()
+        val cacheRoot = root.resolve("cache")
+        val repository = ModelRepository(root.resolve("models"), models, { SpeakConfig() }, semanticCacheRoot = { cacheRoot })
+        try {
+            val installed = repository.directory(selected).apply { check(mkdirs()) }
+            installed.resolve("model.litertlm").writeText("weights")
+            val caches = models.associateWith { model ->
+                checkNotNull(repository.semanticCacheDirectory(model)).apply {
+                    check(mkdirs())
+                    resolve("weights.bin").writeText("cached weights")
+                }
+            }
+            repository.delete(selected)
+            assertFalse(installed.exists())
+            assertFalse(caches.getValue(selected).exists())
+            for ((model, directory) in caches) {
+                if (model != selected) assertEquals("cached weights", directory.resolve("weights.bin").readText())
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private data class Response(
+        val body: String,
+        val contentLength: Int? = body.length,
+        val contentRange: String? = null,
+        val requestedRange: String? = null,
+    )
+
     private suspend fun withServer(
-        body: String,
         models: List<ModelSpec>,
+        vararg responses: Response,
         block: suspend (ModelRepository, AtomicInteger) -> Unit,
     ) {
         val root = Files.createTempDirectory("model-repository").toFile()
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 5_000 }
         val executor = Executors.newSingleThreadExecutor()
         val response = executor.submit {
-            server.accept().use { socket ->
-                socket.soTimeout = 5_000
-                val request = socket.getInputStream().bufferedReader()
-                while (!request.readLine().isNullOrEmpty()) Unit
-                socket.getOutputStream().write(
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n$body".toByteArray(),
-                )
+            for (reply in responses) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val request = socket.getInputStream().bufferedReader()
+                    val range = generateSequence { request.readLine()?.takeIf(String::isNotEmpty) }
+                        .mapNotNull { it.substringAfter("Range: ", "").takeIf(String::isNotEmpty) }
+                        .toList()
+                    assertEquals(listOfNotNull(reply.requestedRange), range)
+                    val response = buildString {
+                        val status = if (reply.contentRange == null) "200 OK" else "206 Partial Content"
+                        append("HTTP/1.1 $status\r\nConnection: close\r\n")
+                        reply.contentLength?.let { append("Content-Length: $it\r\n") }
+                        reply.contentRange?.let { append("Content-Range: $it\r\n") }
+                        append("\r\n${reply.body}")
+                    }
+                    socket.getOutputStream().write(response.toByteArray())
+                }
             }
         }
         val calls = AtomicInteger()
-        val repository = ModelRepository(root, models, { SpeakConfig() }) {
-            check(calls.incrementAndGet() == 1) { "Unexpected duplicate asset download" }
+        val repository = ModelRepository(root, models, { SpeakConfig() }, fileVersion = { null }) {
+            check(calls.incrementAndGet() <= responses.size) { "Unexpected duplicate asset download" }
             URL("http://127.0.0.1:${server.localPort}/model").openConnection() as HttpURLConnection
         }
         try {

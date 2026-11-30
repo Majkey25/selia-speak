@@ -15,11 +15,15 @@ Voice: plain, quiet, factual. Explain the next action.
 ```text
 Selia Speak
 Ready to dictate / next required action
-Selected model
-Language and processing mode
+[Setup checklist when needed]
+[Next setup step / Resume]
+[Pause when ready]
 
-[Stop / Resume]
-[Choose model]
+Speech model, language and live/batch mode
+[Change model]
+Text cleanup (experimental)
+[Choose cleanup model / Enable cleanup]
+[How text cleanup works, collapsed]
 [Permissions]
 
 Advanced settings [collapsed]
@@ -29,13 +33,53 @@ Privacy, terms and data deletion
 Onboarding has an introduction and a permission explanation. The user can reach
 the dashboard before finishing setup. Status names the missing step.
 
-The model browser uses search, language and capability filters. Model rows show
-download size separately from memory requirements. Missing measurements remain
-unknown. Error rates sort only within a matching language, metric and test.
+The model browser uses role, installed-only, search, language and capability
+filters, with a matching-model count. Role changes reset filters. Model rows show
+download size separately from memory requirements. A measured error rate receives
+an A to F grade next to its percentage and language. Details give the test set,
+method and source. Missing measurements remain unknown. Sorting by error ranks
+the largest group sharing the chosen language, metric, test set, and method.
 
 Advanced settings contain manual/automatic language, installed-model routing,
-optional local text correction, live preview, and a temporary dictation field.
-They do not create recording or transcript history.
+live preview and Developer options. The Czech + English preset fills the two
+assignments while routing is paused. Test mode is off by default. Enabling it
+adds Try dictation to the dashboard. Benchmark model is available on installed
+speech model rows and shows the resulting transcript and measured time.
+Practice text survives in-app navigation in Activity memory, with an explicit
+clear action. Activity recreation and turning off Test mode discard the draft.
+Practice and benchmarking create no recording or transcript history.
+
+## Local dictation quality
+
+[Phravia](https://phravia.com/) is the former VoiceFlow. Its Android listing
+documents a movable microphone beside the existing keyboard and independent
+local or cloud choices for recognition and cleanup. The public material
+establishes insertion into the focused field. Support for live partial text
+in the current Android app remains unverified.
+[Android listing](https://play.google.com/store/apps/details?id=com.omkar.voiceflow)
+
+[Wispr Flow for Android](https://docs.wisprflow.ai/articles/5906198129-starting-your-first-dictation-on-android)
+requires internet and documents insertion after Done. Its
+[Backtrack](https://docs.wisprflow.ai/articles/5373093536) keeps phrases used
+literally and drops clear abandoned wording. Google
+[Rambler](https://support.google.com/pixelphone/answer/17468539?hl=en)
+keeps the field clear while it listens and offers basic offline cleanup.
+Advanced conversational edits require internet.
+
+Selia Speak uses the existing keyboard, local speech models and optional
+downloadable local cleanup. Installed models need no account, key or
+subscription. Live preview means the active engine emits partials before
+Stop. A batch model reports its processing state until it has final text.
+Keep preview and final insertion bound to the same draft. Spoken correction
+can replace text from that dictation and Undo restores the original field.
+
+Use a real editor with text on both sides of the caret for acceptance.
+After installing models, test Czech and English with the network off.
+Check early partials, clear and literal corrections, exact text on both
+sides of the insertion, Cancel, Undo, and a changed caret. For live cleanup,
+the corrected text must appear before Stop. Record first visible text and
+Stop-to-insertion times on the phone. Track switching languages inside one
+utterance separately from routing between recordings.
 
 ## Verification
 

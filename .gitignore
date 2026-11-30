@@ -1,4 +1,5 @@
 .gradle/
+.cxx/
 .kotlin/
 .idea/
 .reference/
@@ -10,3 +11,4 @@ local.properties
 *.jks
 *.keystore
 release/*.apk
+release/*.aab

@@ -16,24 +16,57 @@ data class SpeakConfig(
     val routingEnabled: Boolean = false,
     val detectorModelId: String? = null,
     val routes: Map<String, String> = emptyMap(),
+    val semanticModelId: String = ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID,
+    val routingAutomaticFallback: Boolean = false,
+    val routingFallbackModelId: String? = null,
+    val routingFallbackOnLanguageChange: Boolean = false,
 ) {
+    internal fun hasStreamingRoute(isInstalled: (ModelSpec) -> Boolean): Boolean =
+        routes.values.any { id -> ModelCatalog.byId(id)?.let { it.streaming && isInstalled(it) } == true }
+
+    internal fun hasLivePreviewRoute(isInstalled: (ModelSpec) -> Boolean): Boolean =
+        routes.values.any { id -> ModelCatalog.byId(id)?.let { it.directLivePreview && isInstalled(it) } == true }
+
     fun references(modelId: String): Boolean = activeModelId == modelId || detectorModelId == modelId ||
-        modelId in routes.values || semanticEnabled && ModelCatalog.semanticModels.any { it.id == modelId }
+        modelId in routes.values || semanticEnabled && semanticModelId == modelId ||
+        usesRoutingFallback && routingFallbackModelId == modelId
+
+    internal val usesRoutingFallback: Boolean get() = routingAutomaticFallback || routingFallbackOnLanguageChange
+}
+
+internal class MissingLanguageRouteException(
+    val detectedLanguage: String?,
+    val configuredModelId: String?,
+) : IllegalStateException("No installed model is configured for the detected language")
+
+internal class DictationSettingsChangedException :
+    IllegalStateException("The displayed dictation settings have changed")
+
+internal class InvalidDictationSettingsException :
+    IllegalArgumentException("Invalid saved dictation settings")
+
+internal data class CzechEnglishPreset(
+    val czech: ModelSpec,
+    val english: ModelSpec,
+    val detector: ModelSpec,
+) {
+    val routes: Map<String, String> get() = mapOf("cs" to czech.id, "en" to english.id)
 }
 
 object SpeakSettings {
     internal const val PREFERENCES = "selia_speak"
-    private const val KEY = "configuration_v1"
+    internal const val CONFIGURATION_KEY = "configuration_v1"
     private const val MAX_CONFIGURATION_CHARS = 524_288
+    private val preferredBilingualModels = mapOf(
+        "cs" to listOf(ModelCatalog.ORUKEET_MODEL_ID, "parakeet-tdt-v3-int8"),
+        "en" to listOf("zipformer-en-streaming"),
+    )
 
-    fun load(context: Context): SpeakConfig {
-        val raw = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(KEY, null)
-            ?: return SpeakConfig()
-        return try {
-            decode(raw)
-        } catch (_: Exception) {
-            throw IllegalArgumentException("Invalid saved dictation settings")
-        }
+    fun load(context: Context): SpeakConfig = try {
+        val raw = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(CONFIGURATION_KEY, null)
+        raw?.let(::decode) ?: SpeakConfig()
+    } catch (_: Exception) {
+        throw InvalidDictationSettingsException()
     }
 
     private fun decode(raw: String): SpeakConfig {
@@ -42,7 +75,8 @@ object SpeakSettings {
             reader.strictness = Strictness.STRICT
             reader.beginObject()
             val seen = mutableSetOf<String>()
-            var config = SpeakConfig()
+            // Version 1 originally had one cleanup model and no selection field.
+            var config = SpeakConfig(semanticModelId = "qwen3-06b-editing")
             while (reader.hasNext()) {
                 val field = reader.nextName()
                 require(seen.add(field)) { "Duplicate saved setting" }
@@ -53,7 +87,11 @@ object SpeakSettings {
                     "enabled" -> config.copy(enabled = reader.booleanSetting())
                     "live_preview" -> config.copy(livePreview = reader.booleanSetting())
                     "semantic_editing" -> config.copy(semanticEnabled = reader.booleanSetting())
+                    "semantic_model" -> config.copy(semanticModelId = requireNotNull(reader.nullableSetting()))
                     "routing_enabled" -> config.copy(routingEnabled = reader.booleanSetting())
+                    "routing_automatic_fallback" -> config.copy(routingAutomaticFallback = reader.booleanSetting())
+                    "routing_fallback_on_language_change" -> config.copy(routingFallbackOnLanguageChange = reader.booleanSetting())
+                    "routing_fallback_model" -> config.copy(routingFallbackModelId = reader.nullableSetting())
                     "detector_model" -> config.copy(detectorModelId = reader.nullableSetting())
                     "routes" -> {
                         reader.beginObject()
@@ -71,7 +109,9 @@ object SpeakSettings {
                 }
             }
             reader.endObject()
-            require(seen == setOf("version", "active_model", "language", "enabled", "live_preview",
+            require(seen - setOf("semantic_model", "routing_automatic_fallback", "routing_fallback_model",
+                "routing_fallback_on_language_change") ==
+                setOf("version", "active_model", "language", "enabled", "live_preview",
                 "semantic_editing", "routing_enabled", "detector_model", "routes"))
             require(reader.peek() == JsonToken.END_DOCUMENT)
             config.also(::validateMetadata)
@@ -79,7 +119,155 @@ object SpeakSettings {
     }
 
     fun save(context: Context, config: SpeakConfig) = synchronized(ModelRepository.mutationLock) {
-        validate(context, config)
+        write(context, config, loadForSave(context))
+    }
+
+    internal fun suggestedModelLanguage(model: ModelSpec, current: String?): String? {
+        if (!model.manualLanguage) return null
+        return current?.takeIf { it in model.languages }
+            ?: if (model.autoLanguage) null else model.languages.singleOrNull()
+    }
+
+    internal fun selectCatalogModel(context: Context, model: ModelSpec, language: String? = null): SpeakConfig =
+        editStoredConfig(context, repairInvalid = true) { saved ->
+            when (model.role) {
+                ModelRole.ASR -> saved.copy(
+                    activeModelId = model.id,
+                    language = language ?: suggestedModelLanguage(model, saved.language),
+                    enabled = saved.enabled || saved.activeModelId == null,
+                )
+                ModelRole.LANGUAGE_DETECTOR -> saved.copy(detectorModelId = model.id)
+                ModelRole.SEMANTIC -> saved.copy(semanticEnabled = true, semanticModelId = model.id)
+            }
+        }
+
+    internal fun editRoutes(
+        context: Context,
+        additions: Map<String, String> = emptyMap(),
+        removeLanguage: String? = null,
+    ): SpeakConfig = synchronized(ModelRepository.mutationLock) {
+        val saved = load(context)
+        check(!saved.routingEnabled) { "Disable routing before editing routes" }
+        val routes = saved.routes.toMutableMap()
+        if (removeLanguage != null) routes.remove(removeLanguage)
+        routes.putAll(additions)
+        val next = saved.copy(routes = routes)
+        write(context, next, saved)
+        next
+    }
+
+    private fun czechEnglishDetector(config: SpeakConfig, isInstalled: (ModelSpec) -> Boolean): ModelSpec? {
+        val languages = config.routes.keys + preferredBilingualModels.keys
+        val compatible = ModelCatalog.detectors.filter { it.languages.containsAll(languages) && isInstalled(it) }
+        return compatible.firstOrNull { it.id == config.detectorModelId }
+            ?: compatible.firstOrNull { it.id == ModelCatalog.VOXLINGUA_MODEL_ID }
+            ?: compatible.firstOrNull { it.id == "whisper-base-lid" }
+            ?: compatible.firstOrNull()
+    }
+
+    internal fun czechEnglishPreset(config: SpeakConfig, isInstalled: (ModelSpec) -> Boolean): CzechEnglishPreset? {
+        if (config.routingEnabled) return null
+        val detector = czechEnglishDetector(config, isInstalled) ?: return null
+        fun speechModel(language: String): ModelSpec? {
+            config.routes[language]?.let { return ModelCatalog.byId(it)?.takeIf(isInstalled) }
+            return preferredBilingualModels.getValue(language).firstNotNullOfOrNull { id ->
+                ModelCatalog.byId(id)?.takeIf(isInstalled)
+            } ?: ModelCatalog.asrModels.firstOrNull { language in it.languages && isInstalled(it) }
+        }
+        val preset = CzechEnglishPreset(speechModel("cs") ?: return null, speechModel("en") ?: return null, detector)
+        return preset.takeIf {
+            config.detectorModelId != detector.id || it.routes.any { (language, modelId) -> config.routes[language] != modelId }
+        }
+    }
+
+    internal fun applyCzechEnglishPreset(context: Context, displayed: CzechEnglishPreset): SpeakConfig =
+        editStoredConfig(context) { saved ->
+            val repository = ModelRepository(context)
+            if (czechEnglishPreset(saved, repository::isInstalled) != displayed) throw DictationSettingsChangedException()
+            saved.copy(routes = saved.routes + displayed.routes, detectorModelId = displayed.detector.id)
+        }
+
+    internal fun useOrukeetForCzechAndEnglish(context: Context, displayed: SpeakConfig): SpeakConfig =
+        editStoredConfig(context) { saved ->
+            val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+            if (saved.activeModelId != displayed.activeModelId || saved.language != displayed.language ||
+                saved.routingEnabled != displayed.routingEnabled || !ModelRepository(context).isInstalled(model)) {
+                throw DictationSettingsChangedException()
+            }
+            saved.copy(activeModelId = model.id, language = null, routingEnabled = false)
+        }
+
+    internal fun setDictationEnabled(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { it.copy(enabled = enabled) }
+
+    internal fun setLivePreview(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { it.copy(livePreview = enabled) }
+
+    internal fun setTextCleanupEnabled(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { it.copy(semanticEnabled = enabled) }
+
+    internal fun setDictationLanguage(context: Context, displayedModelId: String, language: String?): SpeakConfig =
+        editStoredConfig(context) { saved ->
+            if (saved.routingEnabled || saved.activeModelId != displayedModelId) throw DictationSettingsChangedException()
+            saved.copy(language = language)
+        }
+
+    internal fun setRoutingEnabled(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { saved ->
+            val active = ModelCatalog.byId(saved.activeModelId)
+            val dictationEnabled = saved.enabled && active != null && ModelRepository(context).isInstalled(active)
+            saved.copy(routingEnabled = enabled, enabled = dictationEnabled)
+        }
+
+    internal fun setRoutingFallbackEnabled(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { it.copy(routingAutomaticFallback = enabled) }
+
+    internal fun setRoutingFallbackOnLanguageChange(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { it.copy(routingFallbackOnLanguageChange = enabled) }
+
+    internal fun setRoutingFallbackModel(context: Context, modelId: String?): SpeakConfig =
+        editStoredConfig(context) { it.copy(routingFallbackModelId = modelId) }
+
+    internal fun stopUsingModel(context: Context, modelId: String): SpeakConfig = editStoredConfig(context) { saved ->
+        val active = saved.activeModelId == modelId
+        val fallback = saved.routingFallbackModelId == modelId
+        saved.copy(
+            activeModelId = saved.activeModelId.takeUnless { active },
+            language = saved.language.takeUnless { active },
+            enabled = saved.enabled && !active &&
+                ModelCatalog.byId(saved.activeModelId)?.let { ModelRepository(context).isInstalled(it) } == true,
+            routingEnabled = saved.routingEnabled && !active && saved.detectorModelId != modelId &&
+                modelId !in saved.routes.values,
+            detectorModelId = saved.detectorModelId.takeUnless { it == modelId },
+            routes = saved.routes.filterValues { it != modelId },
+            semanticEnabled = saved.semanticEnabled && saved.semanticModelId != modelId,
+            routingAutomaticFallback = saved.routingAutomaticFallback && !fallback,
+            routingFallbackOnLanguageChange = saved.routingFallbackOnLanguageChange && !fallback,
+            routingFallbackModelId = saved.routingFallbackModelId.takeUnless { fallback },
+        )
+    }
+
+    private fun loadForSave(context: Context): SpeakConfig = try {
+        load(context)
+    } catch (_: Exception) {
+        // Invalid saved settings cannot exempt any models from installation checks.
+        SpeakConfig()
+    }
+
+    private fun editStoredConfig(
+        context: Context,
+        repairInvalid: Boolean = false,
+        change: (SpeakConfig) -> SpeakConfig,
+    ): SpeakConfig =
+        synchronized(ModelRepository.mutationLock) {
+            val saved = if (repairInvalid) loadForSave(context) else load(context)
+            val next = change(saved)
+            write(context, next, saved)
+            next
+        }
+
+    private fun write(context: Context, config: SpeakConfig, saved: SpeakConfig) {
+        validate(context, config, saved)
         val json = JSONObject()
             .put("version", 1)
             .put("active_model", config.activeModelId ?: JSONObject.NULL)
@@ -87,55 +275,129 @@ object SpeakSettings {
             .put("enabled", config.enabled)
             .put("live_preview", config.livePreview)
             .put("semantic_editing", config.semanticEnabled)
+            .put("semantic_model", config.semanticModelId)
             .put("routing_enabled", config.routingEnabled)
             .put("detector_model", config.detectorModelId ?: JSONObject.NULL)
             .put("routes", JSONObject(config.routes))
-        check(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).commit()) {
+        if (config.routingAutomaticFallback) json.put("routing_automatic_fallback", true)
+        if (config.routingFallbackOnLanguageChange) json.put("routing_fallback_on_language_change", true)
+        config.routingFallbackModelId?.let { json.put("routing_fallback_model", it) }
+        check(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(CONFIGURATION_KEY, json.toString()).commit()) {
             "Dictation settings could not be saved. Try again."
         }
     }
 
-    fun validate(context: Context, config: SpeakConfig) {
+    private fun validate(context: Context, config: SpeakConfig, saved: SpeakConfig) {
         validateMetadata(config)
+        // Turning off only this fallback must work even after an assigned model becomes unavailable.
+        if (saved.routingFallbackOnLanguageChange && config == saved.copy(routingFallbackOnLanguageChange = false)) return
         val repository = ModelRepository(context)
+        val checkRoutingAvailability = config.routingEnabled && (config.enabled || !saved.routingEnabled)
         val active = ModelCatalog.byId(config.activeModelId)
-        if (active != null) check(repository.isInstalled(active)) { "Install the selected model first" }
+        if (active != null && (config.enabled || checkRoutingAvailability || active.id != saved.activeModelId)) {
+            check(repository.isInstalled(active)) { "Install the selected model first" }
+        }
         if (config.routingEnabled) {
             val detector = requireNotNull(ModelCatalog.byId(config.detectorModelId)) { "Select a language detector" }
-            check(repository.isInstalled(detector)) { "Install the language detector first" }
+            if (checkRoutingAvailability || detector.id != saved.detectorModelId) {
+                check(repository.isInstalled(detector)) { "Install the language detector first" }
+            }
             check(config.routes.isNotEmpty()) { "Add at least one installed language route" }
             require(config.routes.keys.all { it in detector.languages }) {
                 "The selected detector does not identify every configured route language"
             }
         }
-        config.routes.values.toSet().forEach { id ->
-            check(repository.isInstalled(requireNotNull(ModelCatalog.byId(id)))) { "Install every configured language model first" }
+        config.routes.filter { (language, id) -> checkRoutingAvailability || saved.routes[language] != id }
+            .values.toSet().forEach { id ->
+                check(repository.isInstalled(requireNotNull(ModelCatalog.byId(id)))) { "Install every configured language model first" }
+            }
+        val fallbackId = config.routingFallbackModelId
+        if (fallbackId != null && (fallbackId != saved.routingFallbackModelId ||
+                config.routingAutomaticFallback && !saved.routingAutomaticFallback)) {
+            check(repository.isInstalled(requireNotNull(automaticFallbackModel(config)))) {
+                "Install the selected fallback model first"
+            }
         }
-        if (config.semanticEnabled) check(repository.isInstalled(ModelCatalog.semanticModels.single())) {
+        if (config.routingFallbackOnLanguageChange && !saved.routingFallbackOnLanguageChange) {
+            val fallback = automaticFallbackModel(config)
+            check(config.routingEnabled && fallback != null && repository.isInstalled(fallback) &&
+                supportsLanguageChangeFallback(config, fallback, repository::isInstalled)) {
+                "Choose a fallback model with two installed routes and an installed streaming route"
+            }
+        }
+        val checkCleanupAvailability = (config.enabled && !saved.enabled) || !saved.semanticEnabled ||
+            config.semanticModelId != saved.semanticModelId
+        if (config.semanticEnabled && checkCleanupAvailability) check(repository.isInstalled(semanticModel(config))) {
             "Install the local editing model first"
         }
     }
 
-    fun selectModel(config: SpeakConfig, detectedLanguage: String?, installedIds: Set<String>): ModelSpec {
+    fun semanticModel(config: SpeakConfig): ModelSpec = requireNotNull(ModelCatalog.byId(config.semanticModelId)) {
+        "Unknown text cleanup model"
+    }.also { require(it.role == ModelRole.SEMANTIC) { "Choose a text cleanup model" } }
+
+    internal fun automaticFallbackModel(config: SpeakConfig): ModelSpec? =
+        ModelCatalog.byId(config.routingFallbackModelId ?: config.activeModelId)
+            ?.takeIf { it.role == ModelRole.ASR && it.autoLanguage }
+
+    internal fun supportsLanguageChangeFallback(
+        config: SpeakConfig, model: ModelSpec, isInstalled: (ModelSpec) -> Boolean,
+    ): Boolean = config.hasStreamingRoute(isInstalled) && config.routes.count { (language, id) ->
+        language in model.languages && ModelCatalog.byId(id)?.let(isInstalled) == true
+    } >= 2
+
+    fun selectModel(config: SpeakConfig, detectedLanguage: String?, installedIds: Set<String>): ModelSpec =
+        selectRecognition(config, detectedLanguage, installedIds).model
+
+    internal fun selectRecognition(
+        config: SpeakConfig,
+        detectedLanguage: String?,
+        installedIds: Set<String>,
+        allowAutomaticFallback: Boolean = true,
+    ): RecognitionChoice = selectRecognition(config, detectedLanguage, allowAutomaticFallback) { it.id in installedIds }
+
+    internal fun selectRecognition(
+        config: SpeakConfig,
+        detectedLanguage: String?,
+        allowAutomaticFallback: Boolean = true,
+        previewLanguage: String? = null,
+        isInstalled: (ModelSpec) -> Boolean,
+    ): RecognitionChoice {
         validateMetadata(config)
         val active = requireNotNull(ModelCatalog.byId(config.activeModelId)) { "Select a dictation model" }
-        val language = if (config.routingEnabled) {
-            requireNotNull(detectedLanguage) { "No language was detected" }.also {
-                require(it in ModelCatalog.languages) { "The detected language is unsupported" }
+        if (config.routingEnabled) {
+            val routedId = detectedLanguage?.let(config.routes::get)
+            if (routedId != null) {
+                val routed = requireNotNull(ModelCatalog.byId(routedId))
+                if (isInstalled(routed)) {
+                    if (allowAutomaticFallback && config.routingFallbackOnLanguageChange &&
+                        previewLanguage != null && previewLanguage != detectedLanguage && previewLanguage in config.routes) {
+                        val fallback = automaticFallbackModel(config)
+                        val previewModel = ModelCatalog.byId(config.routes[previewLanguage])
+                        if (fallback != null && previewLanguage in fallback.languages && detectedLanguage in fallback.languages &&
+                            previewModel != null && isInstalled(previewModel) && isInstalled(fallback) &&
+                            config.hasStreamingRoute(isInstalled)) {
+                            return RecognitionChoice(fallback, null)
+                        }
+                    }
+                    return RecognitionChoice(routed, detectedLanguage)
+                }
+            } else if (allowAutomaticFallback && config.routingAutomaticFallback) {
+                val fallback = automaticFallbackModel(config)
+                if (fallback != null && isInstalled(fallback)) return RecognitionChoice(fallback, null)
             }
-        } else config.language
-        val selected = if (config.routingEnabled) {
-            config.routes[language]?.let { requireNotNull(ModelCatalog.byId(it)) }
-                ?: error("No installed model is configured for the detected language")
-        } else active
-        check(selected.id in installedIds) { "The selected language model is not installed" }
-        require(language == null && selected.autoLanguage || language in selected.languages) {
-            "This model does not support the selected language"
+            val detectorLanguages = ModelCatalog.byId(config.detectorModelId)?.languages.orEmpty()
+            throw MissingLanguageRouteException(detectedLanguage?.takeIf { it in detectorLanguages }, routedId)
         }
-        return selected
+        check(isInstalled(active)) { "The selected language model is not installed" }
+        return RecognitionChoice(active, config.language)
     }
 
     private fun validateMetadata(config: SpeakConfig) {
+        semanticModel(config)
+        require(config.routingFallbackModelId == null || automaticFallbackModel(config) != null) {
+            "Choose a fallback speech model that supports automatic language selection"
+        }
         val active = config.activeModelId?.let { id ->
             requireNotNull(ModelCatalog.byId(id)) { "Unknown dictation model" }.also {
                 require(it.role == ModelRole.ASR) { "Choose a speech recognition model" }

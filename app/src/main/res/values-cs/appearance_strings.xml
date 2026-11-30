@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_title">Vzhled</string>
+    <string name="appearance_theme">Motiv aplikace</string>
+    <string name="appearance_system">Podle systému</string>
+    <string name="appearance_light">Světlý</string>
+    <string name="appearance_dark">Tmavý</string>
+    <string name="appearance_icon">Ikona mikrofonu</string>
+    <string name="appearance_waveform">Zvuková vlna</string>
+    <string name="appearance_size_value">Velikost %1$d\u00A0%%</string>
+    <string name="appearance_opacity">Krytí tlačítka</string>
+    <string name="appearance_placement">Poloha a velikost mikrofonu</string>
+    <string name="appearance_placement_title">Umístění mikrofonu</string>
+    <string name="appearance_portrait">Na výšku</string>
+    <string name="appearance_landscape">Na šířku</string>
+    <string name="appearance_drag_help">Mikrofon přetáhněte na nové místo. Tažením za úchyt ven ho zvětšíte, tažením dovnitř zmenšíte.</string>
+    <string name="appearance_placement_done">Hotovo</string>
+    <string name="appearance_placement_access">Zapněte plovoucí mikrofon, abyste ho mohli umístit nad klávesnici.</string>
+    <string name="appearance_keyboard_sample">Klepnutím otevřete klávesnici</string>
+    <string name="appearance_move_microphone">Přesunout mikrofon</string>
+    <string name="appearance_resize_microphone">Úchyt pro změnu velikosti</string>
+    <string name="appearance_make_smaller">Zmenšit mikrofon</string>
+    <string name="appearance_make_larger">Zvětšit mikrofon</string>
+    <string name="appearance_move_left">Posunout doleva</string>
+    <string name="appearance_move_right">Posunout doprava</string>
+    <string name="appearance_move_up">Posunout nahoru</string>
+    <string name="appearance_move_down">Posunout dolů</string>
+    <string name="appearance_percent">%1$d\u00A0%%</string>
+    <string name="appearance_preview_ready">Náhled mikrofonu</string>
+    <string name="appearance_preview_stop">Náhled tlačítka Stop</string>
+    <string name="appearance_preview_help">Klepnutím na tlačítko přepnete ikonu. Náhled nenahrává zvuk.</string>
+    <string name="appearance_preview_action">%1$s. Vybraná ikona: %2$s. Přepnout náhled.</string>
+    <string name="appearance_reset">Obnovit výchozí vzhled</string>
+</resources>

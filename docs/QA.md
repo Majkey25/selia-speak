@@ -7,7 +7,7 @@ On 12 November 2026, inherited Local Voice revision
 and debug assembly. The clean build took 2 minutes 14 seconds with 58 tasks.
 This was a build baseline, not a hardware dictation benchmark.
 
-## Integrated candidate
+## Foundation verification, 12 November 2026
 
 On the same Windows host, Selia Speak passed 87 JVM tests without failures or
 skips, Android lint, debug assembly, and Android-test APK assembly.
@@ -22,7 +22,172 @@ New checks cover strict model/settings responses, installed language routing,
 rare variants, real HTTP/filesystem installation, same-size corrupt weights,
 response bounds, leases, blocked-transport cancellation, and session-owned editing.
 
-## Hardware gates
+## Cleanup and UI verification, 15 November 2026
+
+The current candidate passed 103 JVM tests with no failures, errors or skips,
+Android lint with 0 errors and 18 warnings, debug assembly and Android-test APK
+assembly. The repository verification command completed in 11 seconds with
+87 tasks, 6 executed and 81 up to date. This incremental build is not a runtime
+speed benchmark.
+
+Focused regressions cover hint text, distinct anonymous field identities, field
+growth, final selected-text replacement, stale cleanup suppression, cancellation,
+final-queue draining, empty results and backward-compatible model selection.
+Short audio now reaches the no-speech path and releases the recorder. Text writes
+report failed cursor placement; an exactly observed text-only write can be owned
+for rollback without adopting unrelated changes. Restoring the old short-audio
+exception and ignored selection result made both focused regression tests fail;
+the fixed implementation passed. These are JVM/Robolectric checks.
+
+Chunk and context-tail cuts now use platform ICU character boundaries, retaining
+combining accents, regional-indicator flags and joined emoji. The old code-point
+cuts failed both new focused regressions. An intermediate regex implementation
+passed on JVM but split flags on Android 9, so it was replaced rather than shipped.
+SemanticTextInstrumentedTest passed both cases on Android 9 in 2.143 seconds,
+including explicit rejection of a character cluster larger than 1,000 UTF-8 bytes.
+Text is not normalized or silently truncated.
+
+Its separate measurement uses a 39,200-code-unit transcript and a 38,000-code-unit
+draft, 50 warmup operations, then five batches of 50 operations. On the same 2 GB
+x86_64 emulator, old code-point cuts took 1.749, 1.989, 1.873, 2.254 and 2.049 ms
+per operation; ICU cuts took 7.643, 6.347, 6.074, 6.424 and 6.325 ms. Median cost
+rose from 1.989 to 6.347 ms for correct character boundaries. This synthetic
+boundary measurement excludes inference and does not establish phone latency.
+
+On the Android 9 x86_64 QA emulator, the real pinned Qwen3 1.7B model passed
+SemanticModelInstrumentedTest, including English/Czech corrections, discarding a
+long draft, an in-utterance "never mind, just say OK" restart, and quoted literal
+commands. The five-case test took 133.401 seconds total on CPU. It used a temporary
+8 GB emulator configuration. This is neither phone latency nor microphone-to-field
+verification. The same 0.6B suite failed the long-draft discard with both the old
+and updated prompts. New configurations choose 1.7B; older configurations retain
+their previous model and the UI names the smaller model's known limitation.
+
+The existing native recognition fixture also passed before the Unicode update in 3.475
+seconds total. This checks native ASR, not microphone capture or word accuracy.
+
+LiveDictationInstrumentedTest passed on the same Android 9 CPU emulator in
+52.984 seconds. It fed the pinned public audio through real streaming Zipformer,
+offered 16 changing hypotheses to the actual cleanup worker, then supplied
+"Never mind, just say OK" as part of the final hypothesis. Real Qwen3 1.7B returned
+OK and FieldDraft preserved the surrounding text. The correction was supplied as
+text, not recognized from that WAV, and the field was an in-memory fixture.
+The internal timing was 10.563 seconds through recognition and 52.594 seconds
+through cleanup, including model verification and startup. Only the final cleaned
+publish landed during this faster-than-real-time audio feed. This verifies the
+native integration and final drain, not responsive live previews or phone latency.
+The emulator again used a temporary 8 GB configuration.
+These speech/LLM native runs preceded the boundary and review follow-up updates.
+The later changes have focused worker and platform checks; those inference suites
+were not repeated.
+
+Device checks exercised dashboard navigation, model roles, search, cleanup-model
+selection and its enabled state after relaunch. Light and
+dark portraits and enlarged text were captured and inspected. System navigation
+icons now have readable contrast. Hardware microphone/overlay insertion, microphone
+capture under ASR/cleanup load, landscape, TalkBack, Android 15+ insets, phone GPU
+quality, battery and thermal behavior remain unverified. No phone was connected.
+Measured primary text/button token contrasts range from 5.84:1 to 15.79:1.
+This token check does not establish complete WCAG or TalkBack conformance.
+
+Fable at high effort implemented the UI pass. Opus at high effort found the hint,
+geometry and selection bugs and reviewed the live worker and model selection.
+The stale multi-chunk work finding was fixed and tested. Supplementary advice
+about stale results was accepted; suggestions to normalize user text or treat
+spoken corrections as literal text were rejected against the required behavior.
+Regional restrictions blocked Inkling; Grok returned 402 for exhausted access;
+two Gemma routes failed again after retry. Those routes provide no review approval.
+New Fable and Opus high-effort attempts for write failures and the integrated test
+hit the Claude five-hour limit, with a reported reset at 14:50 local time.
+The initial follow-up used self-review and execution checks while that quota held.
+
+## Opus review follow-up, 15 November 2026
+
+After the reset, one Opus 5.5 high-effort source review completed. No additional
+reviewer or supplementary pool ran. It identified two accepted defects:
+
+* P1: Android TextView returns false for an already satisfied selection after
+  SET_TEXT. The shared setter now refreshes and verifies the resulting text and
+  cursor before treating that no-op as success. Empty fields can omit selection
+  metadata; position zero is accepted only when the observed field is empty.
+  Unknown cursor metadata in a nonempty field, mismatched text and failed refresh
+  remain failures.
+* P2: a failed provisional semantic request terminated the worker and stopped
+  recording. The worker now skips failed nonfinal requests, including an older
+  failure arriving after Stop, and still reports failure of the sealed final.
+  Cancellation continues to propagate. Neither error path publishes stale text.
+
+The parent reproduced both findings with failing focused tests before the fixes.
+The corrected worker, final-error control, cancellation and field regressions pass.
+FieldInsertionInstrumentedTest passed on Android 9 in 3.109 seconds through actual
+accessibility actions against a native EditText fixture, covering append, clearing
+and restoration with a hint. It also exposed the empty-field selection omission
+that the initial Robolectric bridge missed. The fixture waits for a content event;
+it uses no sleep-based readiness check. This is not a microphone/overlay test.
+
+No second peer review was requested after the fixes. Empty final selection
+replacement retains its existing behavior; nonstandard editors that move the
+cursor elsewhere after SET_TEXT and full service cancellation/failure flows still
+need device coverage. Ownership checks were not relaxed for those unverified cases.
+
+## Dashboard iteration, 16 November 2026
+
+The repository gate passed 103 JVM/Robolectric tests without failures, errors or
+skips, lint with 0 errors and 18 warnings, and both debug APK builds. It took
+25 seconds with 87 tasks, 15 executed and 72 up to date. This is incremental
+verification time, not UI or inference latency. English and Czech resources have
+158 matching string keys.
+
+DashboardInstrumentedTest passed both cases on physical Huawei Android 10 in
+4.237 seconds and on Android 9 in 9.943 seconds with Czech UI, dark mode and
+font scale 1.75. It exercises practice navigation, explicit clearing, loss of
+unsaved practice text on Activity recreation, installed-only model counts and
+filter reset when changing roles. It uses stored model state without changing
+model selection or deleting weights.
+
+Comparable Huawei dashboard captures and the practice field with its software
+keyboard were inspected. Android 9 Czech portraits, dark mode, enlarged text and
+landscape catalog/practice layouts were also inspected. At font scale 1.75,
+the installed-only label originally broke inside a word. Its row now scrolls
+horizontally like the other filter rows. These checks do not establish complete
+TalkBack, extreme-font-size or Android 15+ inset coverage.
+
+FieldInsertionInstrumentedTest also passed on Huawei in 1.117 seconds. Competing
+UiAutomation from the device helper initially prevented registration; closing
+the helper allowed the unchanged native test to pass. Run this test without a
+competing UI automation session. No new speech-model inference or complete
+microphone-to-overlay-to-field test ran in this UI iteration.
+
+## Google Play internal release, 16 November 2026
+
+Release bundle assembly and release lint passed in 1 minute 9 seconds with
+59 tasks, 58 executed and one up to date. Release lint reports 0 errors and
+19 warnings. The bundle was built from the uncommitted working tree; HEAD alone
+does not reproduce it. The dedicated upload key uses 4096-bit RSA, current-user-only file
+permissions and a Windows-DPAPI-encrypted password outside the repository.
+Signing twice reused the same certificate, and strict verification against that
+key passed. Existing output and invalid bundle checks both failed as intended.
+
+The signed AAB is 55,052,360 bytes with SHA-256
+`75a6ceb74326c7dc04dde3862f38603026197d19bea663b5c818b7b65bb477d5`.
+The browser transfer exceeded its 50 MB limit, so two parts were transferred
+separately and reassembled in browser memory. The browser SHA-256 matched before
+the complete file was submitted. Google accepted version 1 (0.1.0), minimum API 28,
+target API 36 and both ABIs. Its estimated new-install download is 30.8 MB.
+
+The internal track reports the release as available to internal testers, published
+at 13:07 local time, with English and Czech release notes. Google has not reviewed
+it. The active channel selects only the dedicated one-user owner list. The owner's
+opt-in page confirms tester enrollment and offers the test-app download link.
+Following that link opened the unreviewed test listing with an enabled Install
+button. This is store availability for the owner, not a completed phone install.
+Deobfuscation mapping is absent because minification is off; native debug
+symbols were not uploaded. The latter limits native crash diagnosis.
+Production remains blocked by incomplete app setup and the required closed test
+with at least 12 opted-in testers for 14 days. Installing the Play-delivered build
+on the phone and complete microphone/overlay dictation remain unverified.
+
+## Hardware gates, 12 November 2026
 
 Connected HUAWEI YAL-L21 reports Android 10 and arm64. Observed memory before
 installation: 5,765,952 KiB total, 2,288,608 KiB available. Selia Speak installs
@@ -69,11 +234,12 @@ including 2,220,912 KiB graphics; this is neither a peak nor a RAM minimum.
 Install/select Zipformer English INT8 in the app, then download the public fixture:
 
 ```powershell
+New-Item -ItemType Directory -Force .reference/tmp
 curl.exe -fL -o .reference/tmp/asr-fixture.wav https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/test_wavs/0.wav
 adb -s DEVICE push .reference/tmp/asr-fixture.wav /data/local/tmp/selia-asr-fixture.wav
 adb -s DEVICE shell run-as com.majkeylab.seliaspeak cp /data/local/tmp/selia-asr-fixture.wav files/asr-fixture.wav
 adb -s DEVICE install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.RecognitionModelInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#installedZipformerProducesLiveAndFinalText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 Replace DEVICE with an adb device serial. Build both APKs first and install the
@@ -81,13 +247,5607 @@ debug app. The test validates the fixture SHA-256, actual native partials and fi
 text. It does not prove word accuracy or microphone capture. Neither public
 fixture nor model weights are committed.
 
+### Parakeet Czech and English on Huawei
+
+On the Huawei YAL-L21 (Android 10, arm64), the pinned catalog model downloaded
+670,576,784 bytes in 107.9 s through `ModelRepository`. A fresh native session
+verified the four files in 0.94 s and loaded in 3.36 s.
+
+| Public clip | Duration | Decode | Words vs. reference | Sampled app PSS after decode |
+| --- | ---: | ---: | --- | ---: |
+| Sherpa English example | 3.845 s | 0.783 s | Exact, ignoring case and punctuation | 810,546 KiB |
+| FLEURS Czech development example | 10.560 s | 2.061 s | Exact, ignoring case and punctuation | 949,237 KiB |
+
+The app sampled 59,071 KiB before load and 773,581 KiB after load. These are
+single-run measurements with one CPU inference thread. They measure native
+recognition of prerecorded speech and snapshots of memory. Device-wide peak
+memory, battery use, microphone-to-field latency and population accuracy need
+separate measurements.
+
+A second Huawei run with Wi-Fi and mobile data disabled reported no default
+network and passed both Zipformer and Parakeet fixture checks. Parakeet verified
+in 1.06 s, loaded in 3.15 s, and decoded in 0.79 s for English and 2.10 s for
+Czech. The Zipformer run reached its first partial 0.12 s after a 1.50 s load;
+the fixture feeds audio faster than real time.
+
+The November 28 debug candidate passed the three dashboard cases and both native
+editor cases on Huawei. These tests include preserving a 10,003-character practice
+draft after a rejected edit and preserving the suffix of a length-limited Android
+`EditText`. A separate acoustic run captured 5.12 s through the physical
+microphone from the phone's speaker. Parakeet decoded the expected phrase fragments
+in 0.87 s after load. The speaker must be audible; a run with media volume zero
+did not match the fixture. This test verifies microphone capture and recognition
+independently of the floating control.
+
+For the Czech input, use `dev/9393482181865594846.wav` from the [pinned FLEURS
+Czech dev archive](https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cs_cz/audio/dev.tar.gz).
+For English, use [the pinned sherpa example](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/test_wavs/en.wav).
+Convert both to 16 kHz mono 16-bit PCM WAV with FFmpeg (tested with 9.0.2):
+
+```powershell
+ffmpeg.exe -i INPUT.wav -map_metadata -1 -ac 1 -ar 16000 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact OUTPUT.wav
+```
+
+Copy the outputs to `files/parakeet-cs.wav` and `files/parakeet-en.wav` as
+above. Install Parakeet in the model library, or explicitly pass
+`-e downloadMissingModels true` to let the test install the model.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#parakeetTranscribesCzechAndEnglishAutomatically' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+To exercise the actual microphone without a person speaking, connect the phone
+by USB, keep the app's microphone permission granted and set audible media volume
+on its built-in speaker. Run the explicit acoustic test using the same pinned
+English fixture. It holds the captured audio in memory.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.AcousticLoopbackInstrumentedTest -e acousticLoopback true com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Local text cleanup on Huawei
+
+Both downloaded Qwen3 models passed the seven instrumented English and Czech
+cleanup cases offline on November 28. The cases include discard and replacement
+within one utterance, earlier draft discard, and literal commands. In a fresh
+process, the first edit includes model initialization:
+
+| Model | Integrity check | First edit with load | Subsequent edits | Test suite |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 0.6B | 0.61 s | 15.14 s | 4.53–4.83 s | 44.10 s |
+| Qwen3 1.7B | 1.49 s | 27.02 s | 12.23–13.12 s | 104.57 s |
+
+These are wall times for the instrumented text inputs on the same phone.
+They do not include ASR, overlay gestures or app-specific editor delays. Neither
+peak memory nor energy per dictation follows from these timings.
+
+### Physical keyboard and floating microphone
+
+On Huawei Android 10, with Wi-Fi and mobile data off, the normal app ran with
+its accessibility service bound and the existing Czech Gboard keyboard. A
+separate process played short public or synthetic audio on the built-in speaker.
+The app captured it from the real microphone. No instrumentation ran inside the
+app for these checks, and the test typed no transcript into the field.
+
+* Parakeet inserted the entire English public phrase into the empty practice
+  field after Stop.
+* With Qwen3 0.6B selected, the spoken cue “The meeting is at five. Never mind,
+  just say O K.” left only `okay` in the empty practice field.
+* With streaming Zipformer and Qwen3 0.6B, the same cue showed the provisional
+  text `THE MEETING IS AT FIVE NEVER` while recording was still active. After Stop,
+  only `O K` remained. An earlier run exposed an accepted Compose text action
+  whose immediate read still showed the old field. Waiting for actual write
+  acknowledgement resolved that race on Huawei.
+* Cancel was checked with `Keep:` already in the field. Zipformer appended a
+  visible preview to that text. Tapping Cancel restored exactly `Keep:` and
+  brought back the microphone button. Restoration now waits for the editor to
+  acknowledge the write before trying to move the caret.
+* A later Stop test preserved the existing `Keep:` prefix and left `Keep:O K`.
+  Undo restored `Keep:`. A separate run on the final debug APK hid Gboard during
+  a live preview and verified `Keep:` remained with the microphone controls gone.
+* With no recording active, the app used 128,324 KiB PSS in one practice screen
+  snapshot. The audio service showed no active recording client. This is a memory
+  snapshot, not a power measurement.
+
+### Offline model routing
+
+The Huawei ran the regular app with Gboard and no active network. The downloaded
+Whisper Tiny detector had two explicit routes, Czech to Parakeet and English to
+Zipformer. The Czech fixture includes about 2.26 seconds of leading silence.
+With the original fixed window the device selected the English route. Calibrating
+speaker playback required 10 dB of gain on the Czech fixture, whose digital peak
+is −13.3 dBFS. The digital fixture itself is unchanged for direct native tests.
+
+An intermediate build aligned the detector window to speech and retried
+unresolved routes at Stop. Two Czech microphone runs used the batch route and
+inserted Czech after Stop, with three and two word substitutions respectively in
+the 11-word phrase. Between them, an English run inserted the exact reference
+ignoring case and punctuation. An English replay with three seconds of trailing
+silence showed the text before Stop.
+
+With the Czech route removed, the intermediate build could still commit an
+English guess for the Czech clip. A later build checked the longer recording
+before committing. It stayed in recording until Stop and preserved the existing
+`Keep:` field without an insertion. English still produced a live preview, with
+extra words in one microphone run. Another Czech microphone run was rejected
+after rechecking the language. The opt-in Czech speaker test returned `ko` for
+one capture. Results through the speaker and microphone remain variable.
+
+On the same Huawei, the native route test passed Czech → English → Czech using
+the pinned digital WAVs and real detector with the configured model selector.
+That test exercises the model and route selection without playback or microphone
+effects. After installing the detector and copying both pinned WAVs:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#installedLanguageDetectorSwitchesBetweenCzechAndEnglishRoutes' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Across two matched pairs of microphone recordings, Tiny returned English or Korean
+for the Czech clip. Base returned Czech for those Czech clips. Both detected
+English in those pairs and classified both original digital WAVs correctly.
+Creating the native detector after integrity verification took 534–541 ms for
+Tiny and 826–834 ms for Base. Base is an optional detector with the same pinned
+files as the Base speech model. Existing detector choices are preserved. The
+[sherpa-onnx Kotlin API](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/kotlin-api/SpokenLanguageIdentification.kt)
+supports both exports. This paired result does not establish their population
+accuracy or energy cost.
+
+The app then installed the Base detector with no default network by reusing the
+already verified Base speech assets. On this Huawei the detector files were
+copies with separate inodes. With Base selected, the regular app produced an
+English live preview and committed the exact English reference. In the Czech
+replay it initially previewed English. The final language check replaced that
+preview with Czech text with four substitutions in the eleven-word phrase.
+Pass `-e detectorModel whisper-base-lid` to run the direct route or acoustic
+fixture test using the Base detector.
+
+The final build passed 120 JVM tests and debug lint with 0 errors and 18
+warnings. The selected Huawei suite with Base passed ten of eleven checks.
+The separate Czech speaker test returned Italian (`it`) in one capture, even
+though both captured clips in the paired comparison were identified correctly.
+
+#### Matched Czech and English detector comparison
+
+On the same Huawei with no default network, the two installed detectors ran
+against the same 24 pinned FLEURS test inputs. The test fed 4,096-sample PCM
+chunks through the production speech gate and checked the two installed routes
+through the production model selector. It compared the live prefix of about
+three seconds with the trimmed speech available at Stop, capped at ten seconds.
+
+| Detector | Correct prefix, Czech | Correct route at Stop, Czech | Correct route at Stop, English | Median prefix / longer inference |
+| --- | ---: | ---: | ---: | ---: |
+| Whisper Tiny | 5/12 | 7/12 | 12/12 | 326 / 588 ms |
+| Whisper Base | 5/12 | 9/12 | 12/12 | 650 / 1,099 ms |
+
+Both prefixes identified 12/12 English inputs. The longer context improved
+Czech routing for both detectors. Every remaining final error selected a third
+language without a configured route. The service refuses that result and
+restores its own preview if it still owns the field. These times measure native
+inference with a loaded detector. They exclude recording, integrity verification
+and initialization. The comparison uses only male clips from one read-speech
+corpus. Microphone conditions, accents and language coverage remain separate.
+
+To reproduce, use the [pinned FLEURS test
+split](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data).
+For each of `cs_cz` and `en_us`, use `test.tsv` and
+`audio/test.tar.gz`. Sort metadata rows by ascending SHA-256 of the ASCII WAV
+basename (column 2). Select the first 12 `MALE` rows with distinct sentence IDs
+in column 1. The Czech split at this revision has no female test rows. Extract
+the selected files from `test/`, convert them with the FFmpeg command above
+and prefix the output names with `cs-` or `en-`. Create `clips.tsv` without a
+header, with four tab-separated fields per row: language code, output filename,
+`MALE`, lowercase SHA-256 of the converted WAV. Install Tiny and Base language
+detectors alongside Zipformer and Parakeet. Push the fixture directory as
+`/data/local/tmp/selia-lid-corpus`, then copy it with `run-as` into
+`files/lid-corpus`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e languageCorpus true -e class cz.localvoice.app.LanguageCorpusInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakLid:I '*:S'
+```
+
+#### Optional Whisper Small detector and padding comparison
+
+The Small detector downloaded through the Huawei model browser. Its two weights
+and token file use the same pinned assets as the Whisper Small recognizer,
+totalling 375,485,327 bytes. The model browser also saved the Small selection
+offline and cleared it with Stop using. The next six native runs used the same
+24 recordings and manifest above on the Huawei with both networks off. Each configuration
+started a fresh instrumented process. The experiment compared the [runtime's
+default 1,000 padding frames](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/spoken-language-identification-whisper-impl.h)
+with 300 frames. All six configurations identified and routed 12/12 English clips.
+
+| Detector | Padding frames | Correct Czech prefix / route at Stop | Median prefix / longer inference | Process PSS after all clips |
+| --- | ---: | ---: | ---: | ---: |
+| Tiny | 1,000 | 5/12 / 7/12 | 325 / 589 ms | 413,616 KiB |
+| Tiny | 300 | 5/12 / 7/12 | 166 / 368 ms | 339,660 KiB |
+| Base | 1,000 | 5/12 / 9/12 | 650 / 1,097 ms | 572,913 KiB |
+| Base | 300 | 4/12 / 9/12 | 291 / 649 ms | 447,470 KiB |
+| Small | 1,000 | 6/12 / 10/12 | 2,109 / 3,418 ms | 1,121,108 KiB |
+| Small | 300 | 4/12 / 10/12 | 905 / 1,893 ms | 900,719 KiB |
+
+Small identified two Czech clips as Slovak in the final window, so neither
+was routed. With the standard padding, initialization took 555 ms for Tiny,
+913 ms for Base, and 2,175 ms for Small. PSS snapshots include the instrumented
+process and its fixture audio. They do not establish peak memory or a RAM
+requirement. Small is an optional detector. The app uses standard padding
+because reduced padding lost early Czech matches with Base and Small, and
+other languages were outside this comparison.
+
+Add `-e detectorModel whisper-small-lid` to the corpus test command to measure
+Small. Add `-e lidTailPadding 300` to compare reduced padding.
+
+The separate Czech → English → Czech test now opens the selected recognizer
+and checks the transcript after each route decision. On the offline Huawei,
+Tiny, Base, and Small each selected Parakeet → Zipformer → Parakeet. All nine
+transcripts matched the fixture references after normalizing punctuation and
+case. Total times were 14.844 s, 17.505 s, and 27.326 s respectively, including
+three detector loads, model verification, and all three transcriptions.
+This exercises native switching on known audio. The Small comparison has no
+physical microphone or keyboard field evidence.
+
+In a follow-up Huawei run, the normal app used Small with Czech → Parakeet and
+English → Zipformer, and Android reported no default network. The accessibility
+service initially remained in `Binding services` after an app relaunch. Reinstalling
+the same debug APK and opening its activity restored the binding and the microphone
+above Gboard. The empty focused practice screen measured 98,639 KiB PSS and
+430 ms of accumulated app CPU over a 9.189 s idle observation. That is one process
+sample with the keyboard and service active.
+
+Tapping the floating microphone changed it to Stop. Cancel showed its confirmation
+and restored the empty field and microphone. The USB target then disappeared from
+ADB and Windows before the first recorded speech trial. The standalone test player
+had earlier verified built-in speaker playback, with the media stream muted at that
+point. That attempt ended before a Small acoustic transcript.
+
+After Huawei reconnected, the app completed separate Czech and English trials
+through the built-in speaker, hardware microphone, floating recording control,
+and Gboard practice field with no default network. The Czech trial used a 10 dB
+playback gain. Small initially routed this clip to live English recognition.
+After Stop, the final language check replaced the English preview with Czech
+from Parakeet. The final Czech transcript had six word edits over 11 reference
+words. The separate English route used Zipformer and missed one word out of 17.
+These are two acoustic loopback trials with the speaker volume at 10/15.
+
+Two process snapshots in the Czech trial measured 800,009 KiB PSS during final
+processing and 121,781 KiB after the microphone button returned. These are
+snapshots, not peak or battery measurements. USB power was present. The speech
+tests used the build before the icon update.
+
+For the integrated native test, also install Qwen3 1.7B and run:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.LiveDictationInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The x86_64 CPU runtime requires sufficient available memory; the QA AVD used 8 GB.
+
+Character-boundary checks and the separate timing sample need no downloaded model:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.SemanticTextInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Native field insertion and restoration also need no downloaded model:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.FieldInsertionInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Dashboard navigation and installed-model filtering need no model download:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.DashboardInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Icons and large text on Huawei
+
+Checked the dashboard, catalog and practice field on the Huawei YAL-L21
+with Android 10. The floating button changed from microphone to Stop during
+recording, and Cancel returned the empty practice field to its ready state.
+At 150% font size, a two-column model action row broke the Selected label
+across lines. The updated layout stacks the two actions when space is tight.
+Verified both complete labels and their model names in the accessibility tree.
+
+The final build passed 121 JVM tests, four dashboard tests and two native
+editor tests on the Huawei. Both debug APKs assembled and debug lint reported
+0 errors and 18 warnings. The phone's font size and accessibility setting
+were restored after testing.
+
+### Battery gauge and process CPU
+
+Huawei Android 10, debug build, Wi-Fi and mobile data off. The opt-in
+instrumentation held the same foreground screen at a fixed brightness. Both
+rounds used 20-second windows, sampled the battery gauge every 500 ms and
+reversed the two recognition stages in the second round. Verification and native
+initialization are included. The speech stages reused the same 3.845-second
+English fixture. Zipformer accepted it at real-time pace and Parakeet decoded
+after a wait equal to the audio duration. The microphone and speaker were not
+used in these windows.
+
+| Workload | Process CPU in 20 s | Work elapsed | Mean net battery current reported by Android |
+| --- | ---: | ---: | ---: |
+| Idle dashboard | 0.11–0.27 s | No model work | −17 to −1 µA |
+| Zipformer | 2.76–2.84 s | 5.60–5.65 s | −19 to −18 µA |
+| Parakeet | 4.90–4.96 s | 8.53–8.80 s | −87 to −71 µA |
+| Qwen3 0.6B cleanup | 9.53–9.66 s | 12.64–13.18 s | −250 to −213 µA |
+
+USB was connected throughout, and the Android battery status was `NOT_CHARGING`.
+The charge counter went from 865,000 to 868,000 µAh while the sampled current
+was negative. These data do not give a reliable discharge estimate off USB or
+energy per dictation. The process CPU times describe the measured workloads
+without inferring mAh from CPU activity. A Perfetto power-rail probe returned
+`Disconnected from the Perfetto traced service` and captured no data.
+See [Android battery properties](https://developer.android.com/reference/android/os/BatteryManager#BATTERY_PROPERTY_CURRENT_NOW).
+
+AudioCapture now stops converting microphone chunks to preview floats once the
+preview worker finishes or its queue overflows. The source PCM is still captured
+for Stop. A recorder-shadow test checks that Stop receives both chunks even
+after preview delivery is disabled. At 16 kHz the change skips up to 64,000
+bytes of preview sample payload per second in that state. The test received
+two preview chunks when the gate was bypassed and one with the gate active.
+The complete build passed 121 JVM tests and debug lint with 0 errors and
+18 warnings. Both debug APKs assembled successfully. Four dashboard cases and
+two native editor cases also passed on the installed Huawei build.
+
+With the three models and the pinned English fixture installed as above:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e powerBenchmark true -e class cz.localvoice.app.DictationPowerInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakPower:I '*:S'
+```
+
+For a physical discharge run, start the same instrumentation in the background
+by omitting `-w` and adding `-e powerBatteryOnly true`. Disconnect the physical
+USB cable within 60 seconds. Reconnect after the run to collect the logs.
+Use the [unplugged run validity rules](#validating-an-unplugged-measurement-run)
+when reading the stages. Snapshots include the remaining-energy property in
+nWh when the device provides it. With USB still attached, Huawei reported
+`NOT_CHARGING` and no value for that property. The test rejected the plugged
+state after 60 seconds and recorded zero measurement stages. The unplugged
+run still needs physical access to the phone.
+
+### Accessibility text events during pause
+
+The Huawei test read Selia's event subscription from Android before and
+after pausing dictation. The original build kept both the text-change and
+text-selection event bits after pause. The revised build removed both,
+kept the service connected and hid the microphone while the editor and
+keyboard were still open. Resuming dictation restored both bits and the
+floating microphone. A burst of editor changes still allowed recording
+to start. When the focused test editor changed to password mode during
+recording, the microphone controls disappeared. Returning to ordinary
+input restored the ready control.
+
+The debug APK SHA-256 was
+`55eddd3ef83e33e9169799d455fe44379ccef4b5c1cc1d0b83fc40c8d982b2d2`.
+The phone had no default network during the test. The test
+restored the starting app preferences and phone settings. It verifies
+the reported subscription and visible controls. Callback counts, CPU use
+and discharge remain unmeasured for this change. Android still uses the
+configured 100 ms timeout for notifications of the same type.
+[Android accessibility service configuration](https://developer.android.com/reference/android/accessibilityservice/AccessibilityServiceInfo#notificationTimeout)
+
+On a later USB run, the same test verified the password transition while
+the microphone was ready and again after a touchscreen tap started recording.
+In both cases Android reported a focused password editor and an open keyboard
+while the overlay was hidden. Restoring ordinary input brought the microphone
+back. The app preference files matched their pre-test hashes. The debug APK
+SHA-256 was `3cfc96fc8df5a2fcdff8c97f0d4c9d6c66c891e9a9cd2d41bb2b4c54db5e3c1a`.
+
+The next change stops requesting selection events when the microphone is
+ready and original transcript recovery is closed. The previous build
+failed the ready-state check because it still requested those events.
+On the Huawei YAL-L21, Android reported this editor event mask on the
+updated APK `b563279bcd48814f4aeedfff7cc9efaa7b3e229b143d0c673abf67f5fe14a427`.
+
+| Dictation state | Text changes | Selection changes |
+| --- | --- | --- |
+| Ready | Yes | No |
+| Paused | No | No |
+| Recording | Yes | Yes |
+
+Moving the caret in the same field during recording cancelled the session
+and kept the existing text and new caret. The service then returned to
+the ready mask. Switching the editor to password input hid the overlay
+both when ready and during recording. This run checks subscriptions and
+editor behavior. CPU usage and battery discharge still need measurement.
+
+Selection events also stay enabled during Stop processing and while
+**Use original transcript** is visible. On the same updated APK, the
+isolated recovery test restored the original transcript. Undo then
+restored the editor's original text and selection. Moving the caret
+after cleanup hid recovery and Undo while preserving the cleaned text.
+An earlier combined run missed
+one expected cleanup result and could not observe the focused password
+editor. Both isolated tests passed on the final build.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e idleTextRefreshCheck true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#pausedDictationUnsubscribesFromTextAndResumingRestoresTheMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Speech onset CPU and allocations
+
+The language prefix now carries frame energy and position across microphone
+chunks. It copies the retained audio once when returning the prefix. A test
+with a 700 ms speech threshold previously lost the padded onset. It now matches
+the onset found by scanning the full recording. A separate test checks that a
+very large threshold still rejects a recording with insufficient speech.
+
+The Huawei YAL-L21 with Android 10 ran both implementations in separate ART
+processes, in the order old, new, new, old. Each run used 15 warmups and 15 timed
+calls to `readLanguagePrefix` per input. Inputs used 16 kHz audio in 4,096-sample
+chunks, with quiet noise followed by 15 speech-level chunks. Kotlin `Random(327)`
+generated eight quiet chunks at peak amplitude 0.002 and 15 speech-level chunks
+at peak amplitude 0.06. The quiet chunks repeat up to the requested duration.
+Thread CPU was recorded after the channel was filled. Both implementations
+returned matching prefix checksums.
+
+| Leading quiet audio | Old median CPU per run | New median CPU per run |
+| --- | ---: | ---: |
+| 0 s | 0.35–0.36 ms | 0.33–0.35 ms |
+| 30 s | 11.04–12.26 ms | 1.80–1.91 ms |
+| 300 s | 108.34–110.67 ms | 14.99–15.02 ms |
+
+The same 30-second case allocated 6,203,936 bytes per call before the change and
+210,568 bytes after it in a warmed Windows JVM. The two implementations also
+returned matching range and prefix checksums for 64 deterministic inputs with
+varying chunk sizes and speech onsets. This benchmark covers speech gating of
+buffered audio. Battery discharge, microphone capture and model inference are
+outside these measurements.
+
+The final build passed 123 JVM tests and debug lint with 0 errors and 18
+warnings. On the Huawei, Tiny, Base and Small each routed the pinned Czech,
+English and Czech fixtures to Parakeet, Zipformer and Parakeet. All nine
+transcripts matched their references after punctuation and case normalization.
+Four dashboard and two native editor tests passed on the same build.
+
+### Final decoding from the captured audio range
+
+Final batch recognition now passes the original PCM array and the selected
+speech range. It makes bounded decoder input copies instead of allocating a
+second array for the entire trimmed speech. This also applies to prepared
+Orukeet and catalog model trials. At 16 kHz, removing the trim copy avoids
+up to nearly 57.6 MB of float samples when most of a 900-second recording
+is speech. A short trimmed clip can still fit in one decoder copy. The
+57.6 MB figure is the size of the removed array. Capture conversion still
+holds PCM16 chunks and the normalized float array during Stop.
+
+On Huawei YAL-L21 with no default network, the debug APK, SHA-256
+`3be31792a8a72b6ded5c7fadb0c709a6834e16cc242c9d189ceff33bfc225fa5`, returned
+identical text and language when given a cropped array or the corresponding
+range in the original. The matched inputs started 137 samples into the
+capture. Orukeet, Parakeet TDT v2 and Whisper Base each processed 507,454
+samples. Zipformer processed 61,522 samples. The measurement used pinned
+digital fixtures and alternated which representation ran first by model.
+Heap peak and battery discharge require separate measurements.
+
+In two preparation-only runs on the same Huawei, both arms received the
+same preallocated 900-second capture and selected 14,399,690 samples. Each
+run used the order copy, range, range, copy. The ART allocation counter
+reported 57,602,048 to 57,668,256 bytes for the copies. It recorded zero
+bytes of measurable increase for all four ranges. Preparation took 26.51
+to 63.71 ms for a copy and 5 to 8 μs for a range. These are input
+preparation measurements after capture and exclude the original array and
+model loading. Android reports approximate cumulative allocation and can
+omit small allocations from individual samples.
+[Android runtime statistics](https://developer.android.com/reference/android/os/Debug#getRuntimeStat(java.lang.String))
+
+Two native runs used two trials per representation per model and preserved
+exact recognition results throughout. Loaded Orukeet on the 31.7-second
+fixture returned about 4.12 to 4.17 MB of managed allocations with the
+copy and 2.06 to 2.07 MB with the range in usable intervals. Loaded Zipformer
+on the 3.85-second fixture returned 548,864 bytes with the copy and 299,008
+to 315,392 bytes with the range. The ART counter fell during some native
+intervals. The probe flags them as `decreased` and excludes them from
+allocation estimates. Whisper counts also varied widely between copies.
+These are cumulative managed allocations during the timed operation. They
+do not measure live heap, native inference memory or discharge.
+
+The same APK passed all five Huawei speaker-to-microphone checks for saved
+model selections and VoxLingua routing with no default network. Orukeet and
+Zipformer both made zero word edits after manual selection. The routed Czech,
+English and Czech recordings made one, zero and two edits in 4.94 s, 2.43 s
+and 5.20 s from entry into final recognition. Both saved settings files
+matched their pre-test hashes afterward.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e captureSpanCheck true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#decodesCaptureSpanLikeACroppedCopy' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e captureSpanCheck true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#measuresPreparingFinalAudioAtTheCaptureLimit' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Routed Stop and English formatting
+
+On the Huawei, a short speaker-to-microphone trial on the older build started
+its preview detector after the user tapped Stop. On the updated build, a short
+trial started the detector once using the trimmed final recording, then inserted
+English into the practice field. Both used Whisper Small and the Zipformer
+English route. The acoustic captures differed in length, so the trials do not
+establish a latency improvement.
+
+A longer trial rechecked 160,000 samples out of a trimmed 247,680 and kept the
+completed streaming transcript. It avoided allocating the extra 990,720-byte
+full trimmed copy on that path. The capture and bounded detection context were
+still present. Stage logs recorded counts and timestamps only and were removed
+from the final APK.
+
+English Zipformer loads the bundled INT8 Edge-Punct-Casing model on its first
+formattable hypothesis. It reuses the result when the raw hypothesis is unchanged
+and releases the formatter with the stream. The assets came from the [official
+sherpa-onnx release](https://k2-fsa.github.io/sherpa/onnx/punctuation/pretrained_models.html#sherpa-onnx-online-punct-en-2024-08-06).
+Verified SHA-256 values for `model.int8.onnx` and `bpe.vocab` respectively were
+`9d611f445fe4a46186080fe161be6059d87d72eb88d3a8cb00c1a06e83a6067e` and
+`e118b7ad88c54db562517df49e1cffd4836d166c34fb190fd311d7f34eb238f5`.
+The same native streaming regression test failed on the older APK's all-uppercase
+preview and passed with lowercase preview words and punctuation in the final
+transcript on the new APK. The final check also required punctuation in a live
+hypothesis and matched the complete final word sequence to the fixture reference.
+
+The regular app also captured a synthetic English correction through the
+Huawei speaker and microphone, with Gboard open and no active default network.
+The first build used English Zipformer directly and Qwen3 1.7B. It showed the
+meeting draft while still recording, then inserted `O K` after Stop. The later
+build used Qwen3 0.6B, checked for supersession before native generation and
+included an example of a split acronym in the cleanup prompt. It showed the
+meeting draft, then `OK` while the recording control still showed Finish.
+The committed field after Stop also contained `OK`.
+
+In the second acoustic trial the first nonempty field snapshot arrived about
+7 seconds after triggering playback. The complete raw correction was observed
+at 29 seconds and `OK` at 35 seconds. These timestamps come from sampled UI
+snapshots, which sometimes took more than 5 seconds. The two trials also used
+different cleanup models. They prove live insertion and correction on this
+case, and leave interactive latency unverified. The phone remained on USB.
+
+An integration run on the 1.7B model initially returned `O K` from a controlled
+final hypothesis. Moving the split acronym example to a conversation example
+gave `OK` with both 0.6B and 1.7B in the next native tests. Those tests feed real
+Zipformer hypotheses and then supply the corrected final hypothesis as text.
+Both models also passed all seven direct English and Czech correction and
+literal-dictation cases after the prompt change. Those selected tests took
+41.227 seconds with 0.6B and 115.486 seconds with 1.7B, including verification
+and model initialization. The phone's language routes, cleanup selection,
+network, media volume and accessibility settings were restored after the
+acoustic trials.
+
+### Cleanup when stopping a recording
+
+Stop now prevents queued previews from starting or publishing while the recognizer
+produces its final transcript. An edit already underway can still supply the
+result if the final transcript and language match. The new JVM regression fails
+without the guard and passes with it.
+
+The final debug build passed 124 JVM tests, both APK builds, and debug lint
+with 0 errors and 18 warnings. On the USB-powered Huawei, both Qwen models
+returned `OK` in the pinned Zipformer integration test and preserved the
+surrounding field text. The instrumented runs took 17.401 s with Qwen3 0.6B
+and 41.467 s with 1.7B. The separate Zipformer live and final formatting
+regression passed in 2.948 s.
+
+Two alternatives were rejected on the same phone. LiteRT-LM template cloning
+took 21.781 s for the second 0.6B edit, after which the test process reported
+1,999,910 KiB PSS and later exited before the suite completed. With a 400 ms
+preview wait, the pinned integration test made one cleanup attempt instead
+of two. The interval from final recognition to finished cleanup went from
+10.956 to 14.722 s with 0.6B and from 36.848 to 38.291 s with 1.7B.
+These are single runs of each configuration using the same prerecorded
+input. They provide neither a microphone-to-field latency distribution nor
+a battery-discharge measurement.
+
+### Quiet speech and held-out routing
+
+The held-out group uses the next 12 distinct male sentence IDs for each
+language after the first 12 in the FLEURS selection above. Keep the same
+SHA-256 order and exclude sentence IDs already selected. Add the three
+[pinned Parakeet sample clips](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tree/ed5d745623472f97cfc2e6c2916ee248798fc5a8/test_wavs)
+in German, Spanish and French as `de-1.wav`, `es-1.wav`, and `fr-1.wav`.
+Use the same PCM conversion and digest format with `CONTROL` in column three
+for those clips. Copy this manifest and its WAVs into
+`files/lid-corpus-holdout` and pass `-e lidHoldout true`. The three controls
+have no configured route.
+
+On Huawei before the quiet speech fix, the final detector comparison passed
+26 clips to the models. The gate rejected one quiet English clip before
+inference. All models routed the other 11 English clips correctly and refused
+each of the three unconfigured controls. We ran each condition once with
+`-e lidFinalOnly true` and the same 10-second maximum input context.
+
+| Detector | Median final detection, default / 300 frames | Czech routed correctly, default / 300 frames |
+| --- | ---: | ---: |
+| Tiny | 593 / 377 ms | 7/12 / 8/12 |
+| Base | 1,114 / 660 ms | 10/12 / 10/12 |
+| Small | 3,445 / 1,948 ms | 10/12 / 10/12 |
+
+On this group, Base and Small each returned identical detector labels under
+both settings. Tiny recovered one Czech route but also changed an existing
+refusal into an incorrect English route. The app keeps the default padding.
+These times cover inference with a loaded model on USB power.
+
+The corrected gate accepts the quiet English clip. On the final Huawei APK,
+Tiny, Base and Small all routed 12/12 English clips and refused the three
+unconfigured controls. Czech routing remained 7/12 with Tiny and 10/12 with
+Base and Small. The missed Czech clips produced no configured route.
+Base exercised the preview and final routing windows. Tiny and Small used the
+final-only test. The quiet case reached Zipformer with all three detectors.
+It kept the opening and closing words and made six normalized word edits
+against the reference, compared with nine on the full untrimmed input.
+The recognizer processed 8.84 of 10.98 seconds of audio in that case.
+
+To rerun the focused check with the holdout files in place:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e lidHoldout true -e detectorModel whisper-base-lid -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#quietEnglishReachesItsConfiguredRecognizer' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The JVM regressions check matching quiet onset in preview and final audio,
+the routing window without the extra tail, and the rejection of a 60 ms
+burst followed by quiet background noise. The final build passed all 126 JVM
+tests, both debug APK builds, and debug lint with 0 errors and 18 warnings.
+The Huawei speaker was muted for this round, so the quiet check used the
+digital fixture. The phone remained connected to USB.
+
+### Detector verification and process CPU
+
+On the Huawei, the opt-in power suite repeated its two 20-second rounds on
+the same screen. It measured 0.141–0.257 s of process CPU at dashboard idle,
+3.073–3.161 s for Zipformer, 4.744–4.885 s for Parakeet, and 9.157–13.303 s
+for Qwen3 0.6B. The active phases included a model integrity check and
+initialization. The phone reported USB charging throughout. Shell access to
+the Battery and USB counters was denied, and the power-stats HAL reported
+that its interface was unavailable or inaccessible. The Android gauge
+reported net battery current and no remaining-energy counter.
+
+The first language check now verifies and leases the detector files. The
+lease prevents app-managed changes before the second check. Both checks
+close their own native detector. The focused repository test verifies that
+removal is blocked between two engine leases, and that a later verification
+rejects same-size corruption after the lease ends.
+
+The paired routing test uses the first three seconds of the pinned English
+Parakeet waveform, followed by two concatenated copies of the waveform
+for the second language check. It opens two native detectors per run.
+The order was baseline, lease, lease, baseline for each installed detector.
+All runs chose the same configured English Zipformer route.
+
+| Detector | Integrity check time, twice / once | Total process CPU, twice / once |
+| --- | ---: | ---: |
+| Tiny | 305 / 135 ms | 2,398 / 2,135 ms |
+| Base | 435 / 201 ms | 4,022 / 3,727 ms |
+| Small | 973 / 456 ms | 10,888 / 10,175 ms |
+
+Each column reports a two-run mean. Total CPU includes both language checks,
+model loads and file verification. The test exercises native routing on
+prerecorded audio and supplies no battery-discharge measurement.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e powerRouteBenchmark true -e detectorModel whisper-small-lid -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#compareRepeatedDetectorVerificationOnSameAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakRoutePower:I '*:S'
+```
+
+On the final Huawei debug APK, Tiny, Base and Small repeated the pinned
+Czech → English → Czech switch. Each chose Parakeet → Zipformer → Parakeet,
+and all nine transcripts matched after case and punctuation normalization.
+The independent source review found no confirmed defect in the verification
+handoff, mutation guard, or lease release on Stop and Cancel. It did not
+drive the keyboard overlay. The final build passed 127 JVM tests, debug and
+release lint, and both debug APK and release bundle assembly.
+
+### Keyboard caret changes on Huawei
+
+The first test attempted to instrument Selia Speak directly. It timed out
+with the accessibility component listed as enabled and binding, with no
+bound service. Reinstalling the same signed debug APK restored the binding.
+The comparison used a separate permission-free Android fixture and kept the
+real Selia Speak service running. The fixture showed a synthetic EditText
+with Gboard open and the blue microphone visible.
+
+Two archived builds differed only in whether the service handled selection
+events while no dictation was active. Each run delivered three rounds of
+40 caret changes spaced 150 ms apart, with two-second gaps between rounds.
+The fixture checked every selection position. The test read the Selia Speak
+process's user and system CPU ticks before sending the run and after its
+completion. It checked that the same process and bound service remained.
+The workload took about 21.56 seconds. Android reported 100 CPU ticks per
+second.
+
+| Run order | Build | Selia Speak process CPU |
+| --- | --- | ---: |
+| 1 | Baseline | 2,600 ms |
+| 2 | Idle event filter | 310 ms |
+| 3 | Idle event filter | 250 ms |
+| 4 | Baseline | 2,510 ms |
+
+On the filter build, tapping the physical floating control showed Stop.
+Moving the caret then returned it to the ready microphone. In the synthetic
+password field the microphone hid, and it returned on normal field focus.
+Closing Gboard also hid the microphone. These are process CPU measurements
+under a scripted keyboard workload on USB power.
+
+### Orukeet download and native Czech and English transcription
+
+On the Huawei YAL-L21 (Android 10), the production repository downloaded and
+verified Orukeet v0.1.0 INT8 (671,476,984 bytes). With stock Parakeet installed,
+the download and repository checks took 102.22 s over the phone's network.
+A separate integrity check took 0.92 s and model initialization took 2.94 s.
+After loading, the two pinned Parakeet fixtures above matched their English
+and Czech references with zero word edits after case and punctuation
+normalization. The 3.85 s English clip decoded in 0.70 s and the 10.56 s Czech
+clip in 1.88 s. PSS was 758 MiB after load and 935 MiB after Czech decoding.
+These measurements used digital files with the phone connected by USB.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetModel true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetDownloadsAndTranscribesCzechAndEnglishAutomatically' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakQA:I '*:S'
+```
+
+### Comparable Czech and English model measurements
+
+The same Huawei downloaded and verified the 682 MB Nemotron 3.5 560 ms INT8
+and the 661 MB English Parakeet TDT v2 INT8 through the production repository.
+Nemotron emitted provisional text before `finish()` in Czech and English with
+both explicit and automatic language settings. In all four cases the streaming
+result matched the result from the after-Stop path. In each Czech case the
+short reference had two word edits in 11 words, and each English case matched
+all 17 words, ignoring case and punctuation. Parakeet v2 also matched all 17
+English words. These checks feed files directly to the recognizer.
+
+With Wi-Fi and mobile data off and no default network, Whisper Base routed
+the trimmed Czech → English → Czech clips to Orukeet → Nemotron → Orukeet.
+Both Czech results had one word edit, `mimorádné` for `mimořádné`. The
+English result matched exactly after case and punctuation normalization.
+
+The Huawei benchmark used 12 clips per language from the [pinned FLEURS test
+split](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data).
+It used the first 12 male recordings with distinct sentence IDs for `cs_cz`
+and `en_us`, sorted by SHA-256 of the WAV basename. The 24 clips contain
+276.54 s of audio, 190 Czech reference words and 260 English reference words.
+Both references and output were normalized to NFC, lowercased, and split at
+characters outside Unicode letters, marks and numbers. Identical numbers in
+different written forms count as word errors.
+
+| Model | Czech WER | English WER | Decode seconds per 30 s audio, Czech / English |
+| --- | ---: | ---: | ---: |
+| Orukeet v0.1.0 INT8 | 21.05% (D) | 14.62% (C) | 5.28 / 5.31 s |
+| Parakeet TDT 0.6B v3 INT8 | 26.84% (D) | 11.92% (C) | 5.81 / 5.83 s |
+| Zipformer English INT8 | Unsupported | 31.92% (E) | Unsupported / 3.37 s |
+| Whisper Base INT8 | 82.63% (F) | 8.85% (B) | 11.69 / 7.13 s |
+| Nemotron 3.5 Streaming 560 ms INT8 | 33.16% (E) | 14.23% (C) | 14.88 / 14.82 s |
+| Parakeet TDT 0.6B v2 INT8 | Unsupported | 4.62% (A) | Unsupported / 5.83 s |
+
+Each recognizer ran in a fresh process with the model already downloaded. The
+test supplied a language hint where supported and decoded each whole WAV in
+the production recognizer. Decode times exclude integrity checks, loading,
+recording, and any optional text cleanup. Streaming received audio faster than
+real time. Nemotron initialization took 2.17–2.60 s, with post-load process
+PSS of 822–852 MiB. These snapshots exclude simultaneous text cleanup and
+are not peak memory. The phone was connected via USB. This small read-speech sample
+does not establish typical dictation accuracy or generalize to other devices.
+
+The Nemotron row uses the repeat after the final-chunk fix, with the same
+24 WAVs and manifest hash. Word errors stayed at 63 of 190 Czech reference
+words and 37 of 260 English reference words. The previous sample took
+14.18 s for Czech and 14.13 s for English per 30 s of audio. The repeat ran on
+the same Huawei while connected to USB and measured one decode per clip.
+
+Place the bitexact 16 kHz PCM WAVs under `files/asr-benchmark` with `cases.tsv`
+containing tab-separated language, WAV filename, converted WAV SHA-256,
+normalized reference word count, and reference text. Use Czech rows first,
+then English, in selection order. The evaluated `cases.tsv` SHA-256 was
+`8aa48e7c884c7c95da94d43c054b0e462a621498c3a4837fdf745157ea8dcca2`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e asrBenchmark true -e benchmarkModels MODEL_ID -e benchmarkCases cs:12,en:12 -e werGradeBands 5,10,20,30,50 -e class cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakAsrBench:I '*:S'
+```
+
+#### Orukeet decoder search on Huawei
+
+The offline, USB-powered Huawei ran Orukeet's native greedy search and
+modified beam search with two and four active paths. The pilot used the
+pinned Czech and English WAVs used by the Parakeet smoke tests, once at
+full gain and once at one-eighth gain. It decoded all four inputs in two
+passes with the search modes in reverse order on the second pass. Search
+mode selection comes from the [pinned sherpa NeMo decoder](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/offline-recognizer-transducer-nemo-impl.h).
+
+| Search | Word edits across 8 decodes | Native decode wall time | Process CPU time |
+| --- | ---: | ---: | ---: |
+| Greedy | 2 | 5.82 s | 12.15 s |
+| Beam, two paths | 0 | 6.14 s | 13.10 s |
+| Beam, four paths | 0 | 6.77 s | 14.95 s |
+
+Both beam widths fixed `mimorřádné` to `mimořádné` in both quiet Czech
+decodes. Full-gain Czech retained the expected `naplánováno na úterý` and
+the normalized English transcript was identical in every run. These are
+two utterances fed directly to the decoder. The durations cover native
+decoding with weights loaded. Microphone capture, production segmentation,
+editor insertion and battery discharge were outside this pilot.
+
+The follow-up used the same 24 FLEURS test files and manifest described
+above. It compared greedy and two-path beam search at both gains, with
+the order reversed on the second pass. All 192 decodes completed and each
+condition returned the same normalized transcript on both passes.
+
+| Language and gain | Greedy word edits | Beam word edits |
+| --- | ---: | ---: |
+| Czech, full | 40 of 190 (21.05%) | 35 of 190 (18.42%) |
+| Czech, one-eighth | 74 of 190 (38.95%) | 72 of 190 (37.89%) |
+| English, full | 38 of 260 (14.62%) | 37 of 260 (14.23%) |
+| English, one-eighth | 64 of 260 (24.62%) | 69 of 260 (26.54%) |
+
+Quality counts each utterance once per gain and search mode. Decode timing
+includes both passes. Summed wall time was 109.55 s with greedy and 116.15 s
+with beam. Process CPU time rose from 225.86 to 245.53 s. Greedy remains the
+app default because beam increased word errors on the attenuated English
+set and used about 9% more CPU across this sample.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetDecodeSearch true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#measureOrukeetGreedyAndBeamOnPinnedAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e orukeetDecodeSearch true -e benchmarkCases 'cs:12,en:12' -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#measureOrukeetGreedyAndBeamOnPinnedAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Nemotron and simultaneous text cleanup on Huawei
+
+The integrated native test replayed the same pinned English WAV five times,
+33.125 s total, at the device sample rate. It ran in a fresh process for each
+setting. It verified that the final edit stayed inside the synthetic editor's
+dictated range and preserved the before and after text. The recognizer received
+PCM directly. The final correction, “Never mind, just say O K,” was supplied as
+text to the cleanup model. Both cleanup models returned `OK` after Stop.
+
+| Cleanup | Build | Edits published before Stop | Final cleanup wait | Process CPU | Highest sampled PSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Off | Baseline controls | 0 | 0.002–0.003 s | 22.72–22.91 s | 816–824 MiB |
+| Qwen3 0.6B | Baseline | 0 | 7.84 s | 34.59 s | 999 MiB |
+| Qwen3 0.6B | Unchanged-prefix reuse | 2–3 | 4.97–5.44 s | 35.93–36.79 s | 1,133–1,278 MiB |
+| Qwen3 1.7B | Baseline | 0 | 23.97 s | 48.83 s | 1,561 MiB |
+| Qwen3 1.7B | Unchanged-prefix reuse | 0 | 24.80 s | 49.30 s | 1,420 MiB |
+
+The source fixture produced 54 changing ASR hypotheses in every run. Before
+the change, the cleanup worker started eight provisional Qwen3 0.6B passes
+and three Qwen3 1.7B passes during recording. None reached the draft while
+recording. The new worker can apply a completed edit to an exact
+unchanged prefix while preserving the newer words. The final edit still uses
+the whole transcript. Small-model live updates improved in these runs. Large
+model live publication remained unobserved for this recording length.
+
+The baseline order was Off, 0.6B, 1.7B, Off. The candidate order was 0.6B, 1.7B,
+0.6B. PSS came from periodic `/proc/<pid>/smaps_rollup` readings across the
+whole run, including final cleanup. This is sampled process memory. These runs
+were on USB power and include model verification and loading in process CPU.
+The results do not measure battery discharge or keyboard-to-field latency.
+
+Install Nemotron and the selected cleanup model, and stage the pinned English
+fixture as `files/asr-fixture.wav` using the instructions above. Use `off`,
+`qwen3-06b-editing`, or `qwen3-17b-editing` for `CLEANUP`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.LiveDictationInstrumentedTest -e streamingModel nemotron-3-5-streaming-560ms-int8 -e pacedReplay true -e semanticModel CLEANUP com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakQA:I '*:S'
+```
+
+### Huawei execution guard for Nemotron and Qwen3 1.7B
+
+A later ABBA repeat used the same 33.125 s English PCM input on Huawei YAL-L21
+with 5,904,334,848 bytes of RAM reported to Android. In both runs with both
+engines active, Android recorded `am_proc_died` before the replay ended and
+instrumentation reported `Process crashed`. The logs supplied no Java or native
+cause for those two deaths. The earlier simultaneous runs sometimes completed.
+In both controls with cleanup deferred until after recognition, the final
+response matched `OK` ignoring terminal punctuation. Final cleanup took
+27.451–27.721 s after recognizer release, including 1 ms of queue time. The
+whole test used 38.243–38.247 s of process CPU. The two controls ran between
+the two process deaths.
+
+The guard defers only this pair on devices reporting less than 6 GiB of RAM.
+This threshold covers the observed device class. It does not establish a
+certified minimum on other phones. Raw dictation continues. The final-route
+branch joins a conflicting live worker before opening Nemotron. Cancelling a
+session holds the restart gate until the old cleanup releases its engine.
+
+With the guard selected automatically, the direct Nemotron run and the run
+routed through Whisper Base both completed on Huawei. Each submitted 54 raw
+updates to the in-memory draft before Stop. Neither started a provisional
+Qwen3 1.7B edit. The single final edit matched `OK` ignoring terminal
+punctuation. The simulated Stop-to-result times were 45.949 s for direct
+selection and 28.325 s for routed selection. Both used USB power. A focused JVM
+test holds a cancelled worker's resource release to check that draining waits.
+The replay selects its routed model before streaming. A real microphone route
+change at Stop and a rapid keyboard restart remain unmeasured on this build.
+With Qwen3 0.6B, the same build kept cleanup live and published two preview
+edits. Its simulated Stop-to-result time was 5.339 s.
+The final debug APK then passed the six dashboard cases, two field insertion
+cases and one routed fallback replay on Huawei. The replay again wrote 54
+raw updates, started its only edit after recognition, and finished 43.725 s
+after the simulated Stop.
+
+In a separate test, LiteRT-LM 0.19.0 on the same GPU delivered a cancellation
+callback 119 ms after `cancelProcess()` was called during generation. The next
+conversation returned `OK` ignoring terminal punctuation. This test exercises
+the asynchronous driver call in isolation. Production Qwen generation now uses
+the callback path. Cancel suppresses publication right away and holds the native
+conversation until its terminal callback. Synchronous model load and speech
+decoding still have to return before their resources release.
+
+The same probe exercised the production callback bridge on Huawei with Qwen3
+1.7B and an identical synthetic prompt in two fresh conversations on the loaded
+GPU engine. The run with a 128-token cap took 15.803 s and used 6.937 s of
+process CPU. Cancellation at the first text chunk took 2.344 s in total, used
+0.300 s of process CPU and joined 112 ms after the cancellation request. A run
+cancelled immediately after submission joined in 121 ms without a text chunk.
+Both bridge runs received LiteRT's cancellation callback before returning.
+A new conversation then returned `OK` ignoring terminal punctuation.
+Both Qwen3 sizes also passed seven English and Czech editing cases each on the
+same production build. The Huawei replay routed the public English clip through
+Whisper Base into Nemotron, applied 54 raw preview updates, then made one
+Qwen3 1.7B edit after Stop. The final `OK` preserved the surrounding draft.
+Simulated Stop to final text took 27.592 s in that run. The JVM suite checks
+that a cancelled GPU initialization skips the CPU fallback and that successive
+service instances remain blocked while earlier native work is still draining.
+
+This single matched comparison measures generation after engine load on USB
+power. It does not exercise a physical keyboard gesture, interruption of model
+loading or battery discharge.
+
+Use the preceding replay command without `finalOnly` to exercise the production
+guard. Add `-e routeReplay true` to dispatch the public English clip through
+the installed Whisper Base language detector into the configured Nemotron route.
+The direct raw-API cancellation probe is opt-in:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#nativeAsyncCancelTerminatesBeforeTheNextConversation' -e nativeCancelProbe true -e semanticModel qwen3-17b-editing com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Language change at Stop on Huawei
+
+The instrumented test uses the two pinned local fixtures described above. It
+puts the first 2.5 seconds of `asr-fixture.wav` at 30% amplitude, pads that
+opening to four seconds, and appends the speech-gated `parakeet-cs.wav`.
+Whisper Base chose English from the preview prefix and Czech when given the
+longer window at Stop. Zipformer produced the English preview. The production
+final-routing path finished closing the loaded Qwen3 1.7B worker before it
+opened Nemotron with the Czech prompt.
+
+In the first successful handoff, Nemotron returned `rozhodnutí sou` at the end
+of the recording. Feeding the same trimmed PCM with 560 ms more digital silence
+completed `rozhodnutí soudu`. The production change adds that extra block only
+when finishing Nemotron. With the change, the replay checked the complete
+Czech phrase, preserved the surrounding field text, and ran a fresh Qwen
+cleanup that produced `OK` after a supplied Czech correction.
+
+In a separate repeat on the same build, the prefix was 3.200 s of a
+10.080 s fixture. Stop to recognized text took 10.732 s, including the new
+language check, worker teardown and recognizer load. Stop to the cleaned
+result took 37.228 s. Huawei was connected by USB.
+
+The test feeds PCM directly and applies updates to an in-memory editor. The
+correction is added as a controlled input after recognition. The test covers
+real models and the production handoff, without exercising the microphone,
+actual keyboard gestures or battery discharge.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#finalLanguageChangeReplacesTheEnglishPreviewAfterReleasingLiveCleanup' -e finalRouteChange true com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Changing the final route in a real editor on Huawei
+
+The floating microphone recorded the same joined English and Czech fixtures
+through the Huawei speaker and physical microphone with Gboard open and no
+default network. The test used media volume 10 of 15 and boosted the Czech
+portion by 10 dB. Whisper Base selected English for the live preview, then Czech
+at Stop. Cleanup was off. Debug route markers confirmed Zipformer produced the
+live preview and identified the final recognizer. The markers are absent from
+the release build and contain model and language IDs only.
+
+With Czech assigned to Orukeet, both runs preserved the beginning and ending
+of the Czech clause. The scored repeat matched all 11 Czech reference words.
+The preview appeared 7.89 to 8.38 s after starting, and Stop to insertion took
+6.68 to 7.68 s. Both runs restored the original text and caret with **Undo**.
+With Czech assigned to Nemotron, the final model selection and editor update
+also occurred. The strict text check failed because the Czech opening was
+missing in the scored runs. The last repeat kept `rozhodnutí soudu` and took
+10.11 s from Stop to insertion. Undo still restored the original field.
+
+The same debug APK, SHA-256
+`afd8659420f91669b930957e3a5d817293d34178fcdc9912b78d2ae8506db14c`, was
+used for both models. App preference hashes matched after the runs. This
+tests changing the model for the whole recording at Stop. The inputs join two
+separate speakers, and the test does not score the English opening in the final
+result or measure unplugged battery use.
+
+Stage the pinned `files/asr-fixture.wav` and `files/parakeet-cs.wav`. Install
+Zipformer, Whisper Base language detection, Orukeet and Moonshine Tiny. Use
+the same Huawei service setup as the other overlay tests, enabling the
+service after the `routed_overlay stage=waiting_for_service` marker. Add
+`-e handoffCzechModel nemotron-3-5-streaming-560ms-int8` and install Nemotron
+to reproduce the alternative.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakRouting:D SeliaSpeakQA:I '*:S'
+```
+
+#### Switching in both directions in the same editor
+
+On Huawei YAL-L21, two controlled replays used the real accessibility
+overlay, Android editor, and keyboard with no active default network.
+The debug relay replaced the microphone samples with pinned PCM as the
+capture delivered its chunks. Both tests required a model marker for
+the live preview and a different model marker for the final write.
+
+| Preview to final | Stop to insertion | Observed result |
+| --- | ---: | --- |
+| Zipformer to Orukeet | 5.601 s | The first three English words appeared in the preview and once at the start of the final text. The final Czech clause had one edit in 11 words and retained its ending. |
+| Orukeet to Zipformer | 4.001 s | The Czech preview appeared after 10.538 s. The final output included both complete English passages, preceded by 11 extra words from processing the Czech opening with Zipformer. |
+
+In the second direction, the routing log showed VoxLingua choosing
+English while Orukeet was still open. Replaying the exact final audio
+and decode bounds through an independently opened Zipformer reproduced
+every normalized word in the editor. On the same samples and bounds,
+Orukeet in automatic language mode retained the Czech opening
+`kácení bylo naplánováno na úterý` and both complete English passages.
+The direct replay checks those passages and leaves any intervening
+text unscored. Both editor tests restored the original text and caret
+with Undo. The device stayed on USB.
+
+The app APK SHA-256 was
+`a1347656d551cf28e7137b153d57a95cb0ad5bd348fcfe0e8995f02cee13eff7`.
+Stage the pinned `files/asr-fixture.wav`, `files/parakeet-cs.wav`, and
+`files/parakeet-en.wav` and use the same accessibility setup as above.
+The reverse fixture takes the first 5.6 seconds of the Czech WAV at
++10 dB, leaves one second of silence, and plays the English WAV twice
+with a half-second gap.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e routedPcmReplay true -e handoffDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e reverseRouteHandoffOverlay true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalEnglishRouteReplacesTheOrukeetPreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Optional fallback when the language checks disagree
+
+The language disagreement setting is independent of fallback for an
+unmatched language. With live preview and a ready streaming route, it
+can choose the installed fallback in automatic mode when two checks
+find different assigned languages that the fallback supports. Both
+assigned models must still be ready. Older settings and new installs
+start with the option off.
+
+On Huawei YAL-L21, the same reverse handoff replay and app APK
+(`0035dd17bf3c10be15ab305a927483ba91d4f41ac5b99d7deacb2f626dbc8fec`)
+used Orukeet as the selected fallback in both runs. Only the disagreement
+option changed. Both runs were on USB with no default network.
+
+| Option | Final model | Stop to editor | Result |
+| --- | --- | ---: | --- |
+| Off | Zipformer, English | 4.134 s | Both English passages were complete. Processing the Czech start with Zipformer added 11 words. |
+| On | Orukeet, automatic | 2.329 s | The Czech opening `kácení bylo naplánováno na úterý` and both full English passages reached the editor. |
+
+Both editor results matched a fresh decode of the exact final samples
+and bounds. Undo restored the original text and caret. The opposite
+direction also picked the automatic Orukeet fallback on the same
+build. Its final Czech clause had one word edit in 11, and the opening
+English anchor and Czech ending survived. Stop to insertion took
+5.576 s. These checks score fixture passages and editor behavior.
+They leave intervening words and mixed language accuracy on other
+recordings unscored.
+
+A separate dashboard run passed in 24.820 s. It verified that both
+fallback switches survive activity recreation. The JVM test covers
+missing assigned models, an unavailable streaming route or fallback,
+unsupported languages, and changing only the new switch to off with a
+missing route. Add `-e handoffLanguageChangeFallback true` to either
+controlled editor command above to exercise the option.
+
+On the same Huawei YAL-L21 and app APK, two additional runs played the
+same fixture through the built-in speaker at media volume 10/15. Android
+reported an active voice-recognition capture from the built-in microphone
+and no default network in both runs. Each run captured its own PCM. The
+floating microphone wrote an Orukeet Czech preview into an Android editor
+while recording, and VoxLingua detected English at Stop.
+
+| Option | Final model | Record to preview | Stop to editor | Result |
+| --- | --- | ---: | ---: | --- |
+| Off | Zipformer, English | 10.278 s | 4.001 s | Both English passages were complete. Zipformer inserted eight extra words before them. |
+| On | Orukeet, automatic | 10.751 s | 2.298 s | The Czech opening and both complete English passages reached the editor. |
+
+Both editor results matched a fresh decode of that run's microphone
+samples and bounds. The off run also replayed its same microphone samples
+with automatic Orukeet and recovered the Czech opening and both English
+passages. Undo restored the original editor text and caret in both runs.
+Both instrumentation invocations passed. The test logs timing and match
+counts. The two Stop times are individual observations on USB power.
+
+Run the reverse handoff command above without `-e routedPcmReplay true`
+to reproduce the acoustic path. For the second run, add
+`-e handoffLanguageChangeFallback true`. This fixture measures the
+specified passages and leaves spontaneous bilingual speech and battery
+discharge unverified.
+
+#### Selecting one model for Czech and English
+
+The dashboard test starts with separate Czech and English routes. It cancels
+the bilingual setup once, then confirms it and recreates the activity. The
+saved configuration selects automatic Orukeet with routing off and retains
+the existing routes, detector, and paused state. The test restores the original
+configuration afterward.
+
+On Huawei YAL-L21, the same test played the pinned English and Czech fixtures
+in one recording with 1.3 seconds between them. Android reported an active
+built-in microphone and no default network. Recognition loaded the settings
+saved by the UI, selected Orukeet without a separate detector, and transcribed
+both passages with one word edit in 28. The test uses speaker playback on USB
+power and leaves spontaneous language changes unmeasured.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e bilingualSetup true -e class 'cz.localvoice.app.DashboardInstrumentedTest#bilingualSetupDrivesOneRecordingAndKeepsSavedRoutes' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Time to the first routed Orukeet preview
+
+One more acoustic run with the option on measured 10.557 s from the
+microphone tap to Czech text in the editor. Collecting the prefix took
+5.983 s including leading audio. VoxLingua verification and detection
+took 0.468 s. Verifying Orukeet took 0.741 s and opening it took 2.779 s.
+The final bilingual passage checks and Undo passed again. Stop to
+insertion took 2.285 s. This was a speaker-to-microphone run on Huawei
+YAL-L21 with USB attached and no default network.
+
+On the same phone, the [24 pinned FLEURS clips](#longer-routing-windows-on-huawei)
+compared the current prefix with the first two seconds of that same
+input. The manifest SHA-256 was
+`2c0bcbc0b9431bebd16653c05364cd3e516850557b253c8943279babaea67200`.
+VoxLingua correctly labeled 9 of 12 Czech clips with the current prefix
+and 5 of 12 with two seconds. Four Czech clips lost their provisional
+route. English scored 10 of 12 in each condition, with one clip gained
+and one lost. Keep the current prefix. This comparison used digital
+replay of read speech and makes no claim about spontaneous recordings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e languageCorpus true -e lidCompareShortPrefix true -e detectorModel voxlingua107-ecapa-int8-lid -e routeCzechModel orukeet-v0-1-0-int8 -e class cz.localvoice.app.LanguageCorpusInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Preserving a quiet opening when switching to Orukeet
+
+A stricter run checked the first three English words before and after Stop.
+On debug APK `0885380d3709a60309574ee35926d723873c65bc4da520084e723706d5e2b629`,
+Zipformer omitted the first two words in the last preview. The switch to
+Orukeet recovered the second word and inserted all 11 Czech words correctly.
+The final English check failed because the first word was still missing.
+Undo restored the original text and caret.
+
+A paired replay used the digital fixture and three recordings made on the
+same Huawei. Each group kept the same endpoint and used the same verified
+Orukeet model. The usual range discarded 0.64 s of the digital fixture and
+1.60 to 1.62 s of each microphone recording. Extending each range to sample
+zero restored all three English words on all four inputs. Doubling the
+samples' amplitude within the usual range restored the opening on zero of
+four inputs. All 12 decodes matched the Czech clause.
+
+When Stop changes the model from a completed streaming result to Orukeet,
+the final decoder now receives up to two extra seconds before the gated start.
+The final detector selects the model using its normal routing window.
+The updated build
+(`6b703959f59067daedfdbe8ac663817bb7b6a6b908f75dac34a57863db414785`)
+showed a Zipformer preview and selected Orukeet after Stop. The committed
+English anchor appeared once at the start, all 11 Czech words matched, and
+Undo restored the original field and caret in both runs. Stop to commit
+took 6.55 and 6.72 s. Both pre-Stop previews missed the English anchor.
+The phone played both public fixtures through its speaker with no active
+network and stayed on USB.
+
+The same candidate passed the separate English, Czech, English overlay
+sequence. The final models were Zipformer, Orukeet and Zipformer. All
+45 reference words matched, and each Undo restored the original text and
+caret. Stop to commit took 0.65, 4.69 and 0.58 s. Both preference files
+matched their original hashes after the tests.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetHandoffOpening true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesOrukeetHandoffOpeningOnTheSameMicrophoneSamples' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Preserving the opening after preview overflow
+
+The instrumented regression runs the pinned joined fixture on Huawei YAL-L21.
+It forces the preview overflow signal after Zipformer emits an English partial.
+The previous debug APK (`732d356ec8a5f9d504a4a89d96854d31e955888da570f81a17c7e348081fd4db`)
+still selected Orukeet at Stop, but the final transcript omitted the six
+English words at the start. The corrected APK
+(`f65f7e5c94d8f66d2c63ab32f8cddda53905ebe46a431f53a1c3aa38d8cde7ae`)
+produced the same complete normalized transcript with and without overflow.
+Final language detection used the original routing window in both cases.
+The test feeds PCM directly and controls the overflow signal.
+
+The separate floating-microphone test played the same joined English and
+Czech fixture through the Huawei speaker at volume 10 of 15, with its
+usual Czech gain. With Whisper Base, Zipformer served both preview and
+final text. The preview missed the English opening and the final route
+stayed English. Adding `-e handoffDetector voxlingua107-ecapa-int8-lid`
+to the overlay command produced a Zipformer preview and an Orukeet final
+result. The three-word English anchor appeared once at the start of both.
+The Czech clause had one word edit and failed the final-word check.
+The confirmed editor write arrived 5.54 s after Stop. Both tests restored
+the editor and caret with Undo. They ran on USB with no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e failedRoutedPreview true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#failedRoutedPreviewStillAllowsFinalModelSwitch' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Replaying the Czech ending of a bilingual recording
+
+With the same debug app, three new Huawei speaker-to-microphone recordings
+switched from Zipformer to Orukeet through VoxLingua. The editor matched all
+17 normalized words in each recording, including the six-word English opening.
+Undo restored the text and caret in all three. Stop to confirmed insertion took
+5.48 to 5.85 seconds. The test retained each capture in memory and replayed the
+exact batch input and end variants on that same PCM.
+
+| Replay input | Word edits over 51 reference words | Correct Czech last word | Correct three-word English opening |
+| --- | ---: | ---: | ---: |
+| Orukeet, exact batch input | 0 | 3/3 | 3/3 |
+| Orukeet, keep the 400 to 420 ms recorded tail | 2 | 1/3 | 3/3 |
+| Orukeet, add equally long digital silence | 1 | 2/3 | 3/3 |
+| Parakeet v3, exact batch input | 19 | 2/3 | 0/3 |
+
+In all three captures the batch input started at sample zero. Replaying from
+an earlier start therefore gave the same input, and keeping the recorded tail
+was also the full-capture case. Exact replay matched the editor in all three.
+The earlier editor error did not recur. The paired trials show that extending
+the endpoint can change a correct ending into an error. The phone ran on USB
+with no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e handoffDetector voxlingua107-ecapa-int8-lid -e routedCzechEndingAudit true -e routedCzechReplayModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Preserving the opening in the live preview
+
+The routed streaming recognizer now also receives up to two seconds of
+captured audio before the language window. JVM tests compare the exact
+sample sequences for both windows and check that the first unread chunk
+is still available. The tests include a quiet opening after long silence
+and chunks that straddle frame boundaries.
+
+On the same Huawei, the old APK above failed the tightened overlay test
+on the English opening before Stop. The final text and Undo passed. With
+APK `929e36cdeb036a2ecc6c35280d788718a599fcf57660f29e3b85d547f1b6c5be`,
+Zipformer included the three checked English words once at the start of
+the live preview in both runs. Orukeet retained that opening after Stop
+and matched all 11 Czech words. Undo restored the text and caret.
+The strict assertion passed on the repeat.
+
+The first visible preview arrived at 8.30 s on the old APK and at 8.37
+and 8.42 s on the updated APK, measured from the start tap. Stop to
+commit took 6.69 s on the old APK and 6.86 and 6.99 s on the updated one.
+These are individual speaker-to-microphone runs on USB with no default
+network. The same `routeHandoffOverlay` command above reproduces the check.
+
+The separate English, Czech, English control selected Zipformer, Orukeet
+and Zipformer on both APKs. Both English recordings matched all 17 reference
+words on each APK. Czech had one word edit out of 11 on each. The old APK
+passed the last-word check and the updated one missed it. Earlier
+[routed recordings](#czech-and-english-routing-through-the-floating-microphone)
+also showed this Czech ending error. These were separate captures, so the
+frequency of the error remains unmeasured. Preference hashes matched
+before and after the runs.
+
+#### Isolating the missed Czech opening in Nemotron
+
+Three offline runs used the same joined fixture, the Czech language hint,
+and the production Nemotron decoder on the USB-powered Huawei. Each run
+decoded the digital fixture and two captures from the phone's speaker.
+Within each capture, the joined and Czech-only decodes used the same samples
+from the pause through the gated end. The last two runs also attenuated those
+samples by 10 dB for a third decode with identical bounds.
+
+| Final run | Joined input | Czech section | Czech section at −10 dB |
+| --- | ---: | ---: | ---: |
+| Digital fixture | 3 | 3 | 2 |
+| Microphone 1 | 4 | 4 | 3 |
+| Microphone 2 | 3 | 3 | 3 |
+
+The table reports the minimum word edits between the 11 Czech reference words
+and any suffix of the transcript.
+All nine decodes kept `rozhodnutí soudu`. Only the quieter digital input
+returned `kácení bylo`. Removing the English opening recovered zero Czech
+openings. The error also occurred before editor insertion on the digital
+input. These results cover one phrase. The volume adjustment was applied to
+the recorded samples, after the effects of the speaker and microphone.
+Microphone samples stayed in memory and the test logged counts and phrase
+matches.
+
+Stage the same two pinned fixtures, install Nemotron, grant microphone access,
+and use audible built-in speaker playback. The test requires no change to
+saved dictation settings or accessibility access.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e nemotronHandoffAudit true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesNemotronHandoffWithTheSameCzechAudioAlone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakQA:I '*:S'
+```
+
+#### Czech corpus with and without an English opening
+
+On Huawei YAL-L21 over USB and with no default network, the test replayed
+the same twelve Czech FLEURS test sentences used in the catalog comparison.
+It appended each speech-gated clip to the pinned English opening and pause
+from the handoff test. The direct decode used the identical Czech samples
+and end boundary. The Czech-only manifest SHA-256 was
+`1bf90b934b0948cde4ae6b6e1f124f316d50c1ee717e5dfc9a8eb7e019694698`.
+
+| Detector | Prefix | Final Czech | Final English | Final unconfigured label for Czech + English |
+| --- | --- | ---: | ---: | ---: |
+| Whisper Base | English | 6/12 | 2/12 | 4/12 |
+| VoxLingua107 INT8 | English | 10/12 | 2/12 | 0/12 |
+
+Both detectors received the production routing windows for their model.
+The table records labels for this constructed workload, with Czech as the
+intended final route.
+
+| Nemotron input | Word edits against 190 Czech reference words | First two Czech words present | Total loaded decode time |
+| --- | ---: | ---: | ---: |
+| Direct, Czech hint | 73 | 1/12 | 51.62 s |
+| Joined, Czech hint | 71 | 1/12 | 70.06 s |
+| Direct, Automatic | 73 | 1/12 | 51.78 s |
+| Joined, Automatic | 71 | 1/12 | 70.31 s |
+
+The score takes the minimum edits over transcript suffixes. The first-two-
+words check requires the exact reference pair somewhere in the output. The
+same clip supplied that pair in all four arms. With a Czech hint, adding
+English increased edits on four clips, reduced them on four, and tied on four.
+These results show Czech recognition errors in both direct and joined audio.
+Full recording and editor checks use the separate dashboard and overlay tests.
+
+Stage the pinned `files/asr-fixture.wav` and only the Czech half of the ASR
+benchmark under `files/asr-benchmark`. Install Nemotron, Whisper Base language
+detection, and VoxLingua.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e nemotronCzechCorpus true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesNemotronCzechWithAndWithoutAnEnglishOpening' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakAsrBench:I '*:S'
+```
+
+#### Detector choice for the Czech + English preset
+
+With both detectors installed and neither selected, the same dashboard
+test saved Whisper Base on the baseline APK and VoxLingua on the updated
+APK. The preset showed the selected detector before it saved the routes.
+The device test kept the default speech model and the existing German route.
+JVM coverage checks incompatible route languages and rejects a stale choice
+when the detector is removed or a different compatible choice is saved.
+
+On the updated Huawei APK with no default network, the phone's speaker
+and microphone supplied Czech, English and Czech to the persisted VoxLingua
+routes. The selected models were Orukeet, Zipformer and Orukeet. Word edits
+were 1/11, 0/17 and 0/11. The final recognition path took 4.85, 2.43 and 4.77 s.
+These measurements start after recording and the speech gate. The test reads
+saved settings and runs recognition without the floating editor.
+
+The same updated APK (`830edb3296e448da7a22d908cb97604e7ecbf940c3e2123ef815aeb22773b2f7`)
+kept an explicitly selected Whisper Base detector through the preset and
+activity recreation. Prerecorded Czech, English and Czech selected the same
+three recognizers with 1/11, 0/17 and 1/11 edits. Both runs restored the
+original preference files byte for byte.
+
+Use completed onboarding, the pinned Czech and English fixtures, and installed
+Orukeet, Zipformer, and VoxLingua. Keep the floating microphone service disabled.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e savedRoutingMicrophone true -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Qwen cleanup latency phases on Huawei
+
+An opt-in probe runs four fixed Czech and English edits on the LiteRT-LM
+GPU backend with the production conversation settings and parser. It measures
+model verification and initialization once per process, then conversation
+creation, time to the first text callback, and time until generation returns.
+It also records process CPU time. The first text callback is native JSON output.
+The probe uses the app's normal model cache and bypasses CPU fallback.
+It compares the applied result with its expected text, allowing a final period.
+
+The first comparison used one run per model and prompt, with the phone on USB.
+The first Qwen3 1.7B run spent 1.47 s verifying the model and 12.65 s
+initializing the engine. Qwen3 0.6B took 0.58 s and 9.24 s respectively.
+In a repeat with the same 1.7B settings, initialization took 23.39 s.
+Creating a 1.7B conversation took 5–51 ms. The first text arrived after a
+median of 11.64 s across the four edits, compared with 4.48 s for Qwen3 0.6B.
+A rewritten prompt cut the 1.7B median to 8.55 s. Both attempts
+with that shorter prompt on 0.6B left the original Monday sentence in place
+and appended the correction to Friday.
+
+Removing only the two duplicate examples kept the expected result in all four
+edits on both models. The median time to first text was effectively unchanged
+at 11.69 s on 1.7B and 4.48 s on 0.6B. Another experiment cloned a prefilled
+conversation on 1.7B. Its first edit took longer and Android reported that the
+test process died during the run. The cause was unavailable in the captured
+logs. The app keeps the original prompt and opens a fresh conversation for
+each edit.
+
+The final probe passed all four cases on both models, including uppercase
+`OK` for the Czech reset. A separate Qwen3 1.7B run on the same build received
+the native cancellation callback before returning. The bridge joined after
+117 ms when cancelled after first text and after 148 ms at submission.
+
+A later Qwen3 1.7B control on Huawei ran all four fresh conversations and
+passed three assertions. It left the spoken discard instruction in the
+result for the long draft. Two attempts that kept a prefilled conversation
+resident during the fresh trials ended before the first timing row. In the
+revised probe, all fresh conversations close before prefill. That run finished
+four fresh edits, prefilled 949 tokens in 136 ms, and timed the first cloned
+edit before Android reported process death during the remaining trials.
+First text on the same Czech edit took 12.10 s fresh and 13.46 s cloned.
+The run ended before checking output parity, and the device logs gave no
+cause for the process death. Add `-e cleanupPrefillProbe true` to reproduce
+the separate fresh and clone groups.
+[LiteRT-LM 0.19.0 conversation implementation](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.0/runtime/conversation/conversation.cc#L929-L959)
+
+These small controlled inputs exercise text cleanup. The measurement covers
+neither keyboard insertion nor battery discharge.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresGpuCleanupPhases' -e cleanupPhaseProbe true -e semanticModel qwen3-17b-editing com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+#### GPU cache when switching cleanup models
+
+Qwen3 1.7B and 0.6B both install a file named `model.litertlm`.
+LiteRT-LM 0.19.0 looks for a cache identified by the model file's metadata.
+On a miss it removes stale files in that directory by model basename and
+cache suffix. A shared cache directory can therefore lose a model's compiled
+program and weights when the other model starts. The updated engine puts
+each model's compiled files in its own Android cache directory.
+[LiteRT-LM 0.19.0 cache lookup and cleanup](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.0/runtime/executor/executor_settings_base.cc#L396-L482)
+
+The probe starts with an empty app-owned test cache for each build and runs
+Qwen3 1.7B, 0.6B, 1.7B and 0.6B in separate processes. It checks the installed
+model before timing initialization and runs the same Czech reset after each
+open. The result compares the exact generated text by SHA-256 and checks
+whether the model change removed or rewrote the other model's GPU cache files.
+The two builds use the same instrumentation APK and production cleanup engine.
+
+On Huawei YAL-L21 with no default network and USB attached, every switch
+with the shared cache removed the other model's two GPU cache files.
+The updated build retained all four files with the same sizes and modification
+times on both return visits. The two model caches totaled 1,166,990,544 bytes.
+Each table cell contains one observation per build.
+
+| Model and measurement | Shared cache | Per-model cache |
+| --- | ---: | ---: |
+| Qwen3 1.7B first initialization | 28.264 s | 27.938 s |
+| Qwen3 1.7B initialization after switching back | 22.295 s | 12.502 s |
+| Qwen3 1.7B initialization through edit after switching back | 35.694 s | 26.048 s |
+| Qwen3 0.6B first initialization | 9.438 s | 9.208 s |
+| Qwen3 0.6B initialization after switching back | 9.279 s | 6.083 s |
+| Qwen3 0.6B initialization through edit after switching back | 17.413 s | 14.291 s |
+
+Both builds produced the same exact text per model in all eight runs.
+Qwen3 1.7B returned `OK`. Qwen3 0.6B left the spoken reset in the draft.
+File verification ran before the timer. These measurements cover the native
+cleanup path on supplied text. Editor insertion and battery use were outside
+the probe. Teardown restored both original APKs, radios and preferences.
+
+Baseline debug APK SHA-256
+`4b674458f0152db7c08778ded8d3bf9e251f42e533415c8f71a7fff4c3eff297`.
+Updated debug APK SHA-256
+`48d43a9877168450697e9639f92cedf1b6b8d0e1906126ba6d88c515e9a67a3c`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cleanupSwitchCache isolated -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresCleanupModelSwitchInitialization' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+Repeat with model IDs `qwen3-06b-editing`, `qwen3-17b-editing` and
+`qwen3-06b-editing` in that order, keeping the same test cache between
+invocations. Use `cleanupSwitchCache shared` on the baseline APK.
+Android may evict either cache. After an upgrade, each model rebuilds its
+cache in the new directory on first use. Legacy cache files are still
+reclaimable by Android.
+
+#### Recovering an echoed whole-draft replacement
+
+On Huawei YAL-L21 with USB power and no default network, Qwen3 1.7B returned
+`replace_draft` with the entire Czech spoken instruction, including the
+words asking to discard the draft. The request contained the bounded tail
+of a long draft. A fresh conversation with the same utterance and an empty
+draft returned `replace_draft` with exactly `hotovo`. Native generation took
+23.53 s with the tail and 12.79 s without it.
+
+The first fix retried once when a whole-draft replacement echoed the full
+spoken input and there was an existing draft. That retry required another
+whole-draft replacement with different, nonblank text. An unconfirmed final
+edit follows the existing editor rollback and explicit Copy flow.
+
+On the revised debug APK (SHA-256
+`21c6d0bab5cbcffd9727e2426a7f262692277eba4bbe21ade4919a4d4ba13230`),
+the installed Qwen3 1.7B passed all eight edit cases. The Czech
+long-draft case returned exactly `hotovo` in 35.72 s through
+`SemanticEngine.editDraft`. These tests supplied text directly to the
+editing engine.
+
+Qwen3 0.6B failed the first English correction assertion and stopped its
+suite. A separate direct GPU run with the same draft and utterance
+returned `append` with `The meeting is at six.`, retaining the prior
+sentence about five. The new retry checks only whole-draft replacements.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#installedLocalModelAppliesCorrectionsAndRespectsLiteralCommands' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Distinguishing a correction from additional dictation
+
+On the USB-powered Huawei YAL-L21 with no default network, eight fixed Czech
+and English text requests used a nonempty existing draft. Four requests
+corrected a time or day, two added a separate sentence, and two dictated
+literal words resembling a correction. The test required the expected edit
+operation and text, with exact wording for quoted text. Qwen3 0.6B ran
+each prompt variant against the production prompt on the same GPU engine.
+Case order alternated which prompt ran first. Wall time covers opening,
+generating and closing the conversation with the model already loaded.
+
+| Qwen3 0.6B prompt | Correct edits | Median edit time |
+| --- | ---: | ---: |
+| Production across the three paired runs | 5 of 8 per run | 5.42 to 6.00 s |
+| Move the existing correction example to the end | 4 of 8 | 5.38 s |
+| Add correction and append examples | 4 of 8 | 7.51 s |
+| Shorter instructions with the same contrast examples | 2 of 8 | 3.99 s |
+
+Production preserved all four append and literal controls and corrected one
+of the four time or day changes in each run. None of the variants corrected
+the reported meeting time case. The extra examples fixed the English date
+change and changed the casing and punctuation of a Czech literal. The
+shorter variant rejected a valid Czech addition. A separate decision-only
+prompt labeled all eight requests as corrections, including the four append
+and literal controls. Its 2.87 s median measures classification alone.
+The test changes apply only to instrumentation.
+
+Qwen3 1.7B with the production prompt matched 6 of 8 cases at a median
+of 13.83 s. It handled all four corrections, the English addition and
+the English literal. For the Czech addition about a film it returned
+`replace_tail` with only the new sentence. For the Czech literal it
+returned `replace_tail` with a modified time for the existing meeting.
+The application combines this operation with the unseen portion of the
+draft. In both short fixtures the entire prior draft was visible, so
+applying the response would replace it. The probe measured the raw
+responses against fixed text inputs.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e semanticModel qwen3-06b-editing -e tailCorrectionComparison recent -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesTailCorrectionWithIntentionalAppend' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+Use `contrast`, `focused`, or `decision` in place of `recent` to repeat
+the other probes. Use `production` with `-e semanticModel qwen3-17b-editing`
+for the larger model. Read the `matched` field in each row to evaluate the
+operation and text.
+
+#### Protecting existing text during additions and quotations
+
+The Huawei ran the same eight requests on Qwen3 1.7B with the `preserve`
+prompt. That variant adds an instruction to preserve the previous text and
+two Czech examples with a nonempty draft, one for an addition and one for
+quoted words. It matched 6 of 8 cases at a median of 17.55 s by returning
+`append` for both of the original Czech failures. It classified the genuine
+Czech time correction as an addition and the English quotation as a
+whole-draft replacement.
+
+The `balanced` variant adds a Czech example of a short correction and says
+that a correction can omit the subject. It matched 6 of 8 cases at a median
+of 21.29 s. All four real corrections and both additions matched. It
+classified the English quotation as a whole-draft replacement and the
+Czech quotation as a tail replacement. The separate `decision` prompt on
+Qwen3 1.7B labeled all eight inputs as corrections, including the four
+additions and quotations. Its median classification time was 7.74 s.
+These results cover model responses to fixed texts on USB power with no
+default network.
+
+The `paired_literal` variant uses the `balanced` instructions and gives
+the English quotation example an existing draft to preserve. It matched
+all eight cases at a median of 20.23 s (19.17 to 36.89 s). The original
+Qwen3 1.7B prompt matched six in a separate run with a median of 13.83 s.
+These are text-to-edit timings with the model loaded. They exclude audio
+capture and field insertion.
+
+A separate six-case set exercises automatic Czech, exact `/stop` in both
+languages, an English addition with the same time, and a Czech addition to
+a draft that exceeds the visible tail. `paired_literal` matched three of
+six with a median of 23.41 s. Both literal commands and the English addition
+matched. Automatic Czech duplicated an existing sentence on append. Production
+also matched three of six, with a median of 13.28 s. It handled that addition
+but classified the English literal `/stop` as `replace_draft`; the text was
+correct and applying that operation would erase the existing draft. Both
+prompts returned only a fragment for the automatic Czech correction and
+selected `replace_tail` for the long Czech addition. Applying these responses
+would remove earlier text from the visible tail. The candidate introduced a
+new duplication and the application keeps the current production prompt.
+
+Use `preserve`, `balanced`, or `paired_literal` as `tailCorrectionComparison`
+with `-e semanticModel qwen3-17b-editing` to repeat these runs. Add
+`-e tailCorrectionHoldout true` to use the six new cases with either
+`production` or `paired_literal`.
+
+#### Checking destructive edits before applying them
+
+The native `SemanticEngine.editDraft` test reproduced the literal `/stop`
+failure with an installed Qwen3 1.7B on the USB-powered Huawei and no default
+network. The method returned only `/stop` after 12.66 s. The expected result
+was `Please keep the current draft. /stop`.
+
+When there is an existing draft and the model proposes a whole-draft
+replacement, the engine now checks the same utterance in a fresh conversation
+with an empty draft. An append result preserves the preceding draft when both
+responses agree on nonblank text distinct from the utterance. An agreed reset
+keeps the original presentation, with one optional terminal period allowed
+when comparing the two results. An echoed reset still requires a nonblank
+replacement from the fresh conversation. Other disagreements or whitespace-only
+replacements use the existing rollback and explicit Copy flow. Both responses
+can still agree on the wrong scope of a reset, such as a restart within a single
+utterance. The check also leaves the separate `replace_tail` operation unchanged.
+
+The final debug APK (SHA-256
+`4b278b043cfd49ba844f11e04a74ad745c9cfd96566e0fbdcd18b7e17bae2c9f`)
+passed all nine native edit cases on Huawei with Qwen3 1.7B. The literal
+`/stop` preserved the prior sentence and took 25.35 s. The long English and
+Czech reset cases took 42.61 and 67.67 s and returned `OK` and `hotovo`.
+The same suite covers one time correction, one in-utterance restart and one
+literal-command control per language. These are text-to-edit timings from
+a single run. Microphone capture, field insertion and battery discharge
+are outside this measurement.
+
+#### Comparing a shorter reset confirmation
+
+On the USB-powered Huawei with no default network, the same loaded Qwen3 1.7B
+compared the current prompt with a shorter prompt about the scope of a reset.
+Each pair used the same synthetic text and an empty draft. Prompt order
+alternated between cases. Times include opening, generating and closing a
+fresh conversation.
+
+| Prompt | Correct operation and text | Median |
+| --- | ---: | ---: |
+| Current | 4 of 7 | 13.23 s |
+| Shorter | 3 of 7 | 7.37 s |
+
+Both prompts handled the two genuine resets with replacements and the English
+literal `/stop`. The shorter prompt classified the Czech literal `/stop` as
+`replace_draft`. It used the unsupported operation name `replace` for the
+English restart limited to the current utterance. Both prompts missed the
+Czech scoped restart and returned text for the clear-only request. The app
+keeps the current confirmation prompt.
+
+The same two scoped restarts also ran through the current prompt with older,
+unrelated invoice text in the draft. In both languages, the model returned
+`replace_tail` containing only text about the new delivery. Applying either
+response would lose the invoice sentence. The existing confirmation checks
+only `replace_draft`, so it would not run in these cases. This probe inspects
+raw responses and supplies text directly to the model.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e draftConfirmationScope true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesWholeDraftConfirmationScope' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+Read the `draft_confirmation` rows for model results. JUnit completion checks
+that the probe ran.
+
+#### Comparing edits with an exact target
+
+The paired Huawei probe used the installed Qwen3 1.7B with USB power and no
+default network. Both arms applied the model responses through
+`SemanticDraft.edit`, including the existing whole-draft confirmation.
+The experimental prompt requested an exact, unique `source` substring for
+changes to older text. The probe rejected missing or repeated sources and
+preserved everything outside a matched substring. It alternated prompt order
+between cases on the same loaded engine.
+
+| Prompt | Correct final draft | Median edit time |
+| --- | ---: | ---: |
+| Current | 4 of 8 | 15.37 s |
+| Exact substring | 3 of 8 | 23.71 s |
+
+Both scoped restarts reproduced the loss of the older invoice sentence under
+the current prompt. The experimental replies targeted words found only in the
+new utterance, so both were rejected. An actual English time correction changed
+only `five` to `six`, preserving the earlier sentence about the laptop. The
+Czech time correction tried to target the new word `šest`. The experimental
+prompt also regressed the Czech literal `/stop` and the Czech long-draft reset.
+Those failures rule out adopting this variant.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e targetedDraftEdits true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesTargetedDraftEdits' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+Read the `targeted_edit` rows for accuracy. The inputs are synthetic texts,
+and the times cover draft editing through the model. JUnit completion checks
+that the probe ran.
+
+#### Checking proposed tail replacements
+
+Two more probes ran the same Qwen3 1.7B on Huawei YAL-L21 with USB connected
+and no default network. Both used the production prompt first and ran a
+separate check only when it proposed replacing a nonempty draft tail. The
+first check could approve the replacement or return an addition. The second
+could return an addition or target an exact, unique phrase in the prior
+draft. Only that phrase would be changed.
+
+| Case | Production | Approval check | Exact phrase check |
+| --- | --- | --- | --- |
+| English restart within the new utterance | Dropped the invoice sentence | Correct | Rejected an inexact target for the invoice sentence |
+| Czech restart within the new utterance | Dropped the invoice sentence | Dropped the invoice sentence | Rejected a target present only in the new utterance |
+| English correction of a prior meeting time | Dropped the laptop sentence | Dropped the laptop sentence | Correct |
+| Czech correction of a prior meeting time | Dropped the preparation sentence | Dropped the preparation sentence | Correct |
+
+For these four cases, median edit time with an initialized engine was 13.92 s
+in production, 22.69 s with approval, and 28.77 s with the exact phrase check.
+Each figure summarizes four distinct inputs in a single run of that path.
+The two literal `/stop` controls matched exactly in the production and
+approval paths. The approval path also returned the requested replacement
+for both whole-draft reset controls. These runs evaluated the checks in isolation.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e tailReplacementGuard true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesTargetedDraftEdits' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+adb -s DEVICE shell am instrument -w -e tailReplacementGuard span -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesTargetedDraftEdits' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+Read `matched` and `result` in the logged rows. The exact phrase probe runs
+only the four cases above and reports a rejected edit with an empty result.
+These probes use supplied text and do not exercise editor insertion.
+
+#### Distinguishing a new sentence from an earlier correction
+
+The next local recovery check saw only the current utterance. It could recover
+a new passage when the proposed replacement agreed with the speaker's final
+wording. On the same offline Huawei with Qwen3 1.7B, the prototype matched all
+four results above. The two scoped restarts took 34.86 s and 38.46 s with an
+initialized engine. The two exact prior corrections took 26.12 s and 27.37 s.
+After restoring the previous app build, the retained probe again matched all
+four results. The restarts took 66.39 s and 51.56 s, and the prior corrections
+took 26.16 s and 27.30 s.
+
+An integration through `SemanticEngine.editDraft` reproduced those four
+results and both short time corrections. Its first implementation kept the
+old meeting time alongside the corrected time in a compound utterance. A
+follow-up matched six of nine exact results. It rejected the compound
+utterance with the new sentence last, omitted the new sentence when it came
+first, and duplicated `Monday.` in a single-word correction. The candidate
+was removed from the app's editing path. The runs used supplied text, no
+default network, and a USB-powered Huawei YAL-L21. They did not test
+microphone capture, editor insertion, or power draw.
+
+The compound probe inspected the model's first response with the same draft
+and both utterance orders. With the addition last, the first response
+replaced the tail with only the passport sentence. With the addition first,
+it returned only the corrected meeting time. The exact phrase check could
+recover the preceding laptop sentence in the second case, but the passport
+instruction was already missing from the proposal. The first case's
+inexact source phrase was rejected. Neither order produced the complete
+expected draft. A later check that depends on the primary proposal cannot
+recover information that proposal does not contain.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e tailReplacementGuard recover -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesTargetedDraftEdits' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+adb -s DEVICE shell am instrument -w -e tailReplacementGuard compound -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesTargetedDraftEdits' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+#### Separate correction and addition in one response
+
+With Qwen3 1.7B on the same offline Huawei, the probe requested a source
+phrase, its replacement, and a separate addition directly from the original
+utterance. It matched two of eight expected drafts exactly. Both compound
+English cases preserved the requested content, with one missing period. Both
+compound Czech cases lost the new sentence and kept the old date. The exact
+source check rejected two self-corrections where the target existed only in
+the current utterance. The literal `/stop` was preserved.
+
+Providing individual sentences and explaining which requests belong in the
+addition produced three exact matches. The Czech case with the additional
+sentence first then passed. One English correction targeted the new time in
+place of the original time, and the other Czech case repeated the correction
+in place of the addition. A separate trial requested one role per sentence.
+Its four-field response exceeded the parser's three-field limit, so it had no
+valid applied-result score. Raw responses still showed wrong prior targets
+and reversed edit and copy roles. Dictation keeps the existing editing path.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e separateDraftActions true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresSeparateCorrectionAndAddition' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+adb -s DEVICE shell am instrument -w -e separateDraftActions true -e separateDraftPassages true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresSeparateCorrectionAndAddition' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+### Cancelling obsolete live cleanup at Stop
+
+The paired probe on Huawei YAL-L21 used the same Qwen3 1.7B weights and GPU
+configuration with USB power and no default network. It submitted a changed
+final transcript after the first output from a controlled long preview. It
+checks the native terminal outcome, the order of both edits and publication
+of only the final `OK`.
+
+| Measurement | Previous APK | Cancel obsolete preview |
+| --- | ---: | ---: |
+| Native preview termination after final submission | 13.838 s | 0.120 s |
+| Process CPU from final submission to preview termination | 6.946 s | 0.036 s |
+| Final edit queue time | 13.851 s | 0.134 s |
+| Final submission to cleaned text | 26.503 s | 12.791 s |
+
+The original run finished the obsolete preview normally and failed the
+cancellation assertion. The candidate received the native cancellation
+callback and passed. These are one run per APK from the existing queue
+through LiteRT-LM. The controlled preview is a long generation prompt. The
+timings cover neither microphone capture nor insertion through accessibility.
+Process CPU is measured for the whole app during the indicated interval.
+The candidate APK SHA-256 was
+`c3eb9f7c79f175f2228e271af55c47be3fe196ddda54f4b2e1e5830d9ebe72e2`.
+
+On that APK the separate native bridge regression passed cancellation after
+the first streamed text and immediately after submission. In a 33.125-second
+Zipformer replay with Qwen3 1.7B, the final correction produced `O K` in both
+builds. The strict `OK` check still fails for this combination.
+
+The candidate passed the same paced PCM replay with Nemotron and Qwen3 0.6B.
+The in-memory editor received 54 raw updates and three cleanup publications.
+The result was `OK` with the surrounding text and caret preserved. The
+simulated Stop to final text took 7.611 s. This test supplies the final spoken
+correction as text after ASR.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e staleCleanupProbe true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#finalCleanupCancelsAnObsoleteNativePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Orukeet latency and language switching on Huawei
+
+The 671,476,984-byte Orukeet INT8 model ran on the Huawei YAL-L21, Android 10,
+using the same pinned English and Czech clips as the automatic recognition test.
+One SHA-256 check took 0.864 s during the thread comparison. The verified
+session reopened six native recognizers without starting another SHA-256 check.
+The repository tests separately cover cancellation after lease acquisition and
+rejection of a damaged file at the next verification.
+
+The thread comparison loaded one recognizer at a time in order 1, 2, 4, 4, 2, 1.
+Figures are the median of two runs at each setting. The phone was powered by USB.
+
+| Threads | English decode | Czech decode | English process CPU | Czech process CPU |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 696 ms | 1,897 ms | 700 ms | 1,903 ms |
+| 2 | 405 ms | 1,073 ms | 841 ms | 2,222 ms |
+| 4 | 334 ms | 877 ms | 1,462 ms | 3,845 ms |
+
+The production path uses two threads on devices with at least two available
+processors. Both 3.845 s English and 10.560 s Czech outputs matched their word
+references at all three settings. Full output was identical between thread
+settings. One synthetic clip joins the two recordings with a 400 ms gap. That
+clip had 11 word edits out of 28 reference words at every setting. Running the
+two languages in separate utterances has stronger evidence than switching
+within one utterance.
+
+On the final build, Orukeet in automatic mode loaded in 2.80 s, then decoded
+the complete English and Czech clips in 0.40 s and 1.09 s respectively. Using
+Whisper Base first, the production final-routing code selected installed Orukeet
+for Czech, English and Czech in three consecutive tests. Recognition took
+6.38 s, 5.84 s and 6.28 s from entry to final routing. The trimmed Czech
+clip differed by one word in both repetitions. The English clip matched.
+These durations exclude recording, keyboard insertion and optional text cleanup.
+Process CPU is not a battery measurement.
+
+In the English acoustic test, the phone played the public clip through its
+speaker. Orukeet recognized the expected phrase fragments in 5.220 s of audio
+from the real microphone. Decoding took 0.482 s after opening the model. Media
+volume was restored to its previous value. This test bypasses the floating
+microphone control and keyboard insertion.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetCpuThreadComparison' -e orukeetThreadProbe true com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#installedLanguageDetectorSwitchesBetweenCzechAndEnglishRoutes' -e detectorModel whisper-base-lid -e routeCzechModel orukeet-v0-1-0-int8 -e routeEnglishModel orukeet-v0-1-0-int8 com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' -e acousticLoopback true -e acousticModel orukeet-v0-1-0-int8 com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Orukeet switches languages across a pause
+
+On Huawei YAL-L21 (Android 10, USB powered), both versions used the same
+installed Orukeet INT8 weights and two CPU threads. The test replayed the
+same audio in order baseline, candidate, candidate, baseline. The candidate
+opens another decoder stream at a quiet pause once each side contains enough
+audible activity. The decoder retains its 20-second range limit.
+
+| Mixed fixture | Reference words | Word edits before → after | Median decode before → after |
+| --- | ---: | ---: | ---: |
+| English → Czech | 28 | 11 → 1 | 1,483 → 1,503 ms |
+| Czech → English | 28 | 5 → 1 | 1,499 → 1,432 ms |
+| Different English → Czech clips | 35 | 1 → 0 | 1,652 → 1,692 ms |
+
+All four English-only and Czech-only controls kept zero word edits. The
+mixed fixtures join separate recordings with a gap and represent a
+between-clause switch. Continuous code-switching inside a sentence remains
+unverified.
+
+On 24 additional FLEURS clips, 23 normalized transcripts were identical
+between versions. Czech went from 40 to 39 word edits in 190 reference
+words, and English stayed at 38 in 260. Total decode was 27.68 s before and
+27.63 s after, for 276.54 s of audio. Both versions used almost the same
+process CPU on the sample. The manifest hash for this paired run is
+`60ce2973c98ddefe51a527e815f5d4a3f1899750468e4c27adebc8dc07e97b69`.
+These are controlled USB-powered measurements.
+
+In the speaker-to-microphone test the English phrase survived, but the exact
+Czech ending failed on all three acoustic runs. One paired capture produced
+one segment with zero of 11 distinct Czech reference words in either
+version. Another produced two segments and retained 10 of 11 with the
+candidate versus zero with the baseline on the same recorded audio. Decoding
+that capture without the normal speech trim retained five. This leaves
+reliable mixed-language microphone capture open. The test kept audio in RAM
+and restored the prior media volume.
+
+Use the three existing fixtures `parakeet-en.wav`, `parakeet-cs.wav`, and
+`asr-fixture.wav` described above. Convert
+`dev/11623716445377240888.wav` from the same pinned Czech dev archive with the
+existing FFmpeg command, then copy it to `files/orukeet-extra-cs.wav`.
+The A/B fixture test checks all four hashes. For the FLEURS comparison, run
+the existing 24-case benchmark twice with Orukeet. Add
+`-e orukeetUnsplit true` for the baseline.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetQuietPausesPreserveBothLanguages' -e orukeetPauseProbe true com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' -e acousticLoopback true -e acousticMixed true -e acousticModel orukeet-v0-1-0-int8 com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Orukeet retains a pause through brief noise
+
+A 900 ms pause window may contain up to two active 20 ms frames with 300 ms
+of quiet on each side. The regression test covers a 40 ms disturbance, a
+60 ms disturbance, a disturbance near speech, and a clean 880 ms pause. The
+40 ms case failed with the previous classifier.
+An acoustic run exposed an extra split inside the Czech clause when the
+fallback competed with a qualifying uninterrupted pause. The candidate is
+now used only when the normal pause scan finds no break. A unit case checks
+the precedence when a recording has both kinds of pause.
+
+On the Huawei, a controlled 20 ms tone in the middle of a one-second pause
+between the trimmed public English and Czech clips caused the strict
+classifier to use one decoder stream. That run had 11 word edits. With
+click tolerance enabled, the same input used two streams and matched all
+28 reference words. The original clean pause checks, automatic Czech and
+English recognition, and Czech → English → Czech routing also passed.
+
+The speaker-to-microphone fixture exposed an early candidate that added a
+third segment and retained only five distinct Czech reference words where the
+strict two-segment run retained ten on the same capture. With clean pauses
+given precedence, the final candidate and strict classifier both used two
+segments and retained ten of 11 on the same new capture. The exact Czech
+ending still failed. The phone stayed USB powered, and the test restored media
+volume after playback.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetSwitchesLanguagesEvenWithAClickInThePause' -e orukeetPauseProbe true com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' -e acousticLoopback true -e acousticClick true -e acousticMixed true -e acousticModel orukeet-v0-1-0-int8 com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Floating microphone with Orukeet and language routing on Huawei
+
+The Huawei YAL-L21 (Android 10) ran the debug APK with SHA-256
+`89724b2a62030bceffb8f9a67688c69602faf82cea9b95c265cc04349dcc5ad9`.
+Android showed the real accessibility service as bound. A temporary separate
+app presented two native `EditText` fields with Gboard. The microphone
+captured the public English and Czech clips described above through the
+phone's speaker at media volume 10 of 15. Czech playback used a 10 dB gain.
+Text cleanup was off. Each run started with `Keep: ` in the focused field
+and `Leave this alone.` in the other field.
+
+| Configuration | English | Czech |
+| --- | --- | --- |
+| Manual Zipformer English | Partial text appeared while recording. Stop retained the insertion, and Undo restored the original field text. | Outside this model's language support. |
+| Orukeet v0.1.0 INT8, automatic language | The field received all 17 reference words after Stop. Android reported no default network. | The field received the full sentence after Stop, with one substitution, `mimorádné` for `mimořádné`. |
+| Whisper Base detector with English → Zipformer and Czech → Orukeet, no default network | All 17 reference words appeared before Stop and remained after Stop. | The field kept its original text until Stop, then received the sentence with one substitution, `mimotřádné` for `mimořádné`. |
+
+The prefix and the second field stayed intact throughout. Both routed utterances
+ran with the routes enabled and Orukeet selected as the default speech model.
+Afterward, Wi-Fi and media volume were restored, the temporary routes and
+detector selection were removed, Zipformer was reselected, and Android reported
+the floating microphone service disabled and unbound. The editor app was removed.
+These are single-utterance acoustic checks while attached to USB. Battery
+discharge, precise interactive latency and language changes within the same
+recording were outside this run.
+
+### Contextual edits in a separate app while recording
+
+The offline Huawei YAL-L21 (Android 10) used Gboard and the floating
+microphone over two native text fields in a separate package. The test
+waits for the raw English transcript at the caret, then requires
+`cancel the appointment` while the Finish recording button is still
+visible. Finish must keep the correction. Undo must restore `Before After`
+and caret offset 7 without changing the second field.
+
+With Zipformer English and Qwen3 1.7B, a paced PCM test reached the raw
+text in 6.26 s and the correction in 50.89 s from the microphone tap.
+Finish and Undo passed. On the same build with speaker playback through
+the phone microphone, the raw text appeared in 6.30 s, but additional
+words appeared while recording and the expected correction was absent
+at the test deadline.
+
+Raw and corrected writes now share the editor lock. A correction that waits
+for an active write is resolved against the latest transcript before it can
+reach the field. The unit test covers a compatible extension, a conflicting
+hypothesis and Stop. On the changed debug APK at SHA-256
+`8774cf904082972d5c6dff0c5127299944333e42da56b5adf71fef6a3c1f97b5`,
+the paced PCM check reached raw text in 6.28 s and the correction in 31.26 s.
+Two speaker-to-microphone repeats reached raw text in 6.33 s and 6.30 s and
+the correction in 30.68 s and 30.91 s, respectively. Finish and Undo passed
+in the separate instrumentation package in all three runs. This sample
+cannot establish that the earlier extra words are fixed or isolate the effect
+of the lock on latency.
+
+An experimental Orukeet and Qwen3 0.6B pairing also inserted raw text before
+Finish. The direct exact-words input and the routed exact-words input both
+missed the expected edit. In the routed restart check, the field changed
+while recording, but the edit kept the meeting time the speaker asked to
+discard.
+
+The external-editor check now launches a fixture activity from the separate
+instrumentation APK. Enable the accessibility service and microphone
+permission and install Zipformer English and Qwen3 1.7B before running it.
+Stage `files/raw-english-restart.wav`. The 16 kHz, mono, signed 16-bit fixture
+was generated on Windows using Microsoft David Desktop at rate -1 with the
+sentence “Write exactly the words cancel the appointment.” Its SHA-256 is
+`c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab`.
+This is a workflow check using an instruction similar to the model's examples.
+Both device paths ran on USB and had no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e externalLiveCleanup true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#revisesAnExternalEditorBeforeStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `routedPcmReplay` to play the same file through the phone speaker into
+its microphone. The opt-in test temporarily selects the two models and
+restores the original saved configuration afterward.
+
+#### Contextual editing from Orukeet phrases
+
+Orukeet sends cumulative phrase previews to the same local editing worker
+as streaming recognizers. This includes direct dictation and phrase previews
+after a language route is selected. Below 6 GiB of RAM, Orukeet displays
+raw phrases during recording when paired with Qwen3 1.7B. Qwen starts
+editing once final recognition releases Orukeet.
+
+On the Huawei YAL-L21 with 5.5 GiB RAM, the external editor test used paced
+PCM and Gboard with the phone on USB and no default network. In the first
+prototype, Orukeet and Qwen3 1.7B ran together. The raw phrase appeared
+at 6.297 s, the process reached 3,449,907 KiB sampled PSS, and the test
+logged a Gboard restart before it could complete. The log does not identify
+the cause of that restart.
+
+With the memory guard in place, the same pairing showed the raw phrase at
+6.294 s. Qwen initialized and edited after Stop. The field held exactly
+the expected words after commit. Undo restored the original text and caret,
+and the unrelated field was still intact. The highest sampled PSS was
+3,096,090 KiB. This run used debug APK SHA-256
+`8a71774fb09d79c36c633dc92345127ca15f93d283da442fa31d7d431a0cd182`.
+With Qwen3 0.6B, the original test phrase appeared at 6.322 s and the
+editing model completed an edit about 20 s after the tap, but the
+expected wording did not appear before Stop.
+
+On the same final debug APK, the Zipformer English and Qwen3 1.7B
+control reached raw text at 6.366 s and the expected edit at 32.041 s.
+That edit appeared before Stop in the external field. Commit and Undo passed.
+
+Add `-e externalSpeechModel orukeet-v0-1-0-int8` to the external editor
+command above. For the memory-guarded pairing, add
+`-e externalCleanupAfterStop true`. The app uses the installed model
+selected by `-e semanticModel` during the test and restores the original
+setting in teardown.
+
+For the spoken discard check, add `-e externalScratchDraft true` and stage
+`files/raw-english-scratch.wav`. Generate the same WAV format and Windows
+voice as above with “The report is due tomorrow. Scratch that. Only write
+ready.” Its SHA-256 is
+`f8c5a7885abfb5daa6b4d2fc04c6634a69c84e5dd7452af32d78bddd4da5bfa7`.
+The check looks for the earlier statement in the editor, then requires
+`ready` as the entire dictated text before Stop and after commit. With
+Orukeet and Qwen3 0.6B, the earlier statement was visible at 9.144 s.
+The editing model finished at about 19.3 s, but the expected replacement
+did not appear before the test deadline.
+
+#### Time and memory for the first live edit
+
+The Huawei replayed the same paced PCM in the same external editor with
+Zipformer English and Qwen3 1.7B. Each completed run began in a fresh app
+process with the existing GPU cache. Both arms showed raw text, applied the
+expected edit before Finish, and restored the original field and caret with
+Undo. The prototype started cleanup verification when the energy gate saw
+speech onset and handed all original blocks to Zipformer.
+
+| From the microphone tap or within the named phase | Current, two runs | Prepare at speech onset, two runs |
+| --- | ---: | ---: |
+| Start cleanup verification | 2.66 s | 1.35–1.41 s |
+| Verify cleanup model | 1.14–1.15 s | 1.23–1.24 s |
+| Initialize the engine | 13.55–13.73 s | 13.41–13.54 s |
+| First successful edit, after initialization | 13.86–13.98 s | 13.69–13.70 s |
+| Complete raw phrase in the editor | 6.26–6.27 s | 6.28–6.37 s |
+| Corrected phrase in the editor | 31.54–31.66 s | 29.93–30.02 s |
+| Highest sampled process PSS | 2.90–2.99 GiB | 3.14 GiB |
+
+One additional attempt ended before recording when Android failed to bind
+the accessibility service. These rows exclude that attempt. Android
+`dumpsys meminfo -s` sampled PSS every few seconds with the phone on USB.
+The short gain and higher observed memory peak ruled out adopting the
+early preparation prototype. These runs do not measure battery discharge.
+
+With the same paced PCM and Qwen3 0.6B, the first model edit finished
+16.67 s after the tap and sampled PSS reached 2.53 GiB. The expected
+text never appeared in the editor before the test deadline, so this is
+an inference timing and a failed workflow check. Qwen3 1.7B remains
+the default cleanup model.
+
+With the prototype removed, the debug APK at SHA-256
+`34ba153de397cc8cf14d93e7cc342749c7d8d2f9a98d1c7f25514b9b3ec145e2`
+also passed the speaker-to-microphone check with Qwen3 1.7B. The raw phrase
+appeared at 6.66 s and the correction at 31.47 s. Engine initialization
+took 13.14 s and the edit took 14.01 s. The sampled process PSS reached
+3.03 GiB. Finish and Undo passed in the same external editor.
+
+Add `-e externalCleanupTiming true` to the external-editor command above
+to log `live_cleanup_prepare` and `live_cleanup_edit` under `SeliaSpeakQA`.
+The phase records contain timings only. The test can also select an installed
+cleanup model with `-e semanticModel MODEL_ID`.
+
+### Preparing Orukeet during recording
+
+On the same Huawei YAL-L21 with USB power, an opt-in instrumentation test fed
+the pinned English and Czech clips at real-time pace. Each clip ran twice
+per mode in alternating order. The baseline verified and opened Orukeet
+after Stop. The candidate started both after the speech gate detected an
+onset. Both modes decoded the same final trimmed samples.
+
+| Clip | Recording | Stop to result, baseline | Stop to result, preparation |
+| --- | ---: | ---: | ---: |
+| English | 3.85 s | 4.36 s | 0.58 s |
+| Czech | 10.56 s | 4.38 s | 0.72 s |
+
+Times are the medians of two runs per mode. The transcript and language
+result matched exactly across both modes for each clip. The Czech model
+finished loading about 4.2 s before Stop. The English model finished loading
+98 to 215 ms after Stop. Cancellation while waiting for final audio released
+the native recognizer slot, and the test reopened the same model. The process
+PSS snapshot immediately after cancellation stayed near 795,000 KiB. Native
+slot release alone does not show that Android has reclaimed resident pages.
+
+On the installed debug APK (SHA-256
+`42cac8afb7d270eb2d9d87016ff7ec88f1eb283aa15ed347285a8f98baf9a7b5`),
+the floating microphone captured the English clip from the phone's speaker.
+Stop inserted all 17 reference words and
+preserved the second editor's text. Before playback, process PSS was
+109,381 KiB. It rose to 814,265 KiB while recording with the model loaded
+and dropped to 159,168 KiB after the insertion. A second recording was
+cancelled with the model loaded at 815,590 KiB. Both fields kept their
+previous text and selection. Process PSS fell to 462,034 KiB during
+teardown and later to 118,399 KiB in the same process. These are individual
+snapshots from `dumpsys meminfo -s`.
+
+This change applies when Orukeet is selected directly in automatic language
+mode. On the same build, the Whisper Base routing test selected Orukeet for
+Czech, Zipformer for English, then Orukeet for Czech again. That run took
+6.35 s, 3.96 s and 6.27 s respectively from final recognition entry.
+The preparation replay measures
+recognition latency and excludes the microphone and editor. It does not
+measure battery discharge.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetPreparationProbe true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetPreparationMovesWorkBeforeStopAndReleasesOnCancel' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+### Direct Orukeet phrase previews on Huawei
+
+The same Huawei YAL-L21 used Gboard and a separate Android editor with
+`Before After` and the caret between the words. The phone played the pinned
+public WAVs through its speaker at volume 10 of 15. Czech playback used a
+10 dB gain. Orukeet ran directly in automatic mode with live preview on and
+language routing and text cleanup off. The phone had no default network and
+remained connected via USB. The previous APK kept the field intact after
+English playback and inserted the English text after Stop.
+
+The candidate APK at SHA-256
+`3f609fe5b26bc406d280edd2774a6f384588014c1fdb40968d7e6abf06c4de5b`
+showed English text 4.98 and 7.21 s after playback began on two runs. The
+Czech-only run showed text after 9.32 s, before its clip finished. Cancel
+restored `Before After` and caret offset 7. Stop and Undo on the first
+English run also restored the original text and caret.
+
+In one recording, the English preview appeared after 4.97 s. Czech text
+joined it 9.42 s after the Czech clip began. The red Stop control was still
+visible with both languages in the editor. The final transcript preserved
+the surrounding text and both languages, with an extra `s` before `soudu`.
+After a prolonged wait before Stop, one committed English transcript
+contained additional words. The capture was not retained, so the source
+of the extra words remains unknown.
+The packaged instrumentation test also passed on the same APK and phone.
+It observed all three previews while recording, committed the English and
+mixed transcripts, and restored the original text and caret after Undo or
+Cancel. In its mixed case, Stop to acknowledged final text took 2.06 s.
+These speaker-playback observations do not establish error rates, processing
+latency across phones, or power use on battery.
+
+On the same APK, the dashboard replay passed with pinned file input and
+with physical microphone input. With VoxLingua enabled, separate Czech,
+English, and Czech recordings selected Orukeet, Zipformer, and Orukeet in
+that order. The microphone transcripts had two, zero, and one word edits.
+The test also selected Orukeet and Zipformer directly from the model library
+and restored the original settings after both runs.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetOverlayPreview true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#previewsEnglishAndCzechThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Orukeet recovery after a long quiet hold
+
+On the same offline Huawei on USB, the speaker played the pinned English
+clip and stopped. The microphone continued recording for 12 and 20 seconds.
+The full and trimmed inputs each returned all 17 reference words, ignoring
+case and punctuation. The extra words from the earlier editor run did not
+reappear. This replay exercises microphone capture and direct recognition.
+
+The same WAV followed by 20 seconds of seeded low-frequency noise exposed
+a redundant recovery decode. Both builds produced the same 17 words.
+Orukeet now checks proposed recovery audio for two consecutive 32 ms Silero
+windows scoring at least 0.50. It checks the original samples first and uses
+a separate higher-gain pass for weak speech. The primary decode is unchanged.
+
+| Same digital input | Previous APK | Silero check | Recovery disabled on both |
+| --- | ---: | ---: | ---: |
+| Ordinary speech trim | 3.836 s | 2.867 s | 2.511 s and 2.482 s |
+| Full input | 3.786 s | 2.771 s | 2.372 s and 2.375 s |
+
+These are individual timings with Orukeet loaded. One attenuated 875 ms
+English ending passed the speech check. The existing no-gap Czech to English
+fixture still recovered the omitted English clause, reducing errors from 18
+to 5 on each paired run. The quiet-speech regression retained the Czech ending,
+the English continuation after noise, and the short continuation. After it
+trimmed the noise, VoxLingua received the same input as in the clean control.
+The candidate APK SHA-256 was
+`594de0455422c51fc58b3a0b129aff51b2ea57009b4e1505565fa146d1e6e8c5`.
+Editor insertion latency and battery discharge were outside this replay.
+
+Both no-gap speaker loopbacks passed on this APK. Each pair used the same
+microphone capture with recovery disabled and enabled. Czech to English
+improved from 11 to 0 word edits and decoded in 1.607 s with recovery.
+English to Czech improved from 11 to 1 and decoded in 1.724 s. Both retained
+the expected Czech phrase. See the omitted-opening test below for the
+playback levels and runner.
+
+Five public environmental sounds also left all 17 words intact across all
+30 decode variants on each build. The runner added each sound after ten
+seconds of silence and scaled it to a peak of 0.20. Use vacuum, typing,
+rain, washing machine, and clock WAVs
+`1-100210-A-36`, `1-137-A-32`, `1-17367-A-10`, `1-21896-A-35`, and
+`1-21934-A-38` from the [pinned ESC-50 audio](https://github.com/karolpiczak/ESC-50/tree/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio).
+Place the resampled WAVs in `files/orukeet-tail-noise` and use the
+hash-checked corpus flag. Put the pinned English clip in `files/parakeet-en.wav`
+for either invocation.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetQuietHold true -e orukeetQuietHoldAfterPlayback true -e orukeetQuietHoldSeconds 20 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesOrukeetAfterLongQuietHold' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+ffmpeg -i SOURCE.wav -ac 1 -ar 16000 -map_metadata -1 -fflags +bitexact -flags:a +bitexact -c:a pcm_s16le OUTPUT.wav
+adb -s DEVICE shell am instrument -w -e orukeetQuietHold true -e orukeetQuietHoldNoiseCorpus true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesOrukeetAfterLongQuietHold' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Recovery when Orukeet preparation fails
+
+The Android 9 Robolectric service test starts dictation and invalidates the
+installed marker before delivering speech. The old service kept recording
+without reporting the failure. The fixed service displays the model
+verification error, stops the recorder and preserves the editor contents.
+The test holds the old reader open, confirms that a retry waits for release,
+then opens a new recording after the release. The test uses a controlled
+audio source and never modifies the Huawei model files.
+
+The same debug build passed 147 JVM tests and both native replays on Huawei
+with USB attached. The prepared Orukeet run returned the final transcript
+553–571 ms after Stop in English and 745–787 ms after Stop in Czech. The
+routed replay selected Orukeet, Zipformer and Orukeet for Czech, English
+and Czech. It completed in 6,093, 3,621 and 5,968 ms from final recognition
+entry, with one, zero and one word edits. The device replays used the pinned
+audio files and covered successful recognition and native release.
+
+### Preparing a routed Orukeet model
+
+On Huawei YAL-L21 with USB attached, the test played the pinned Czech
+fixture twice with a 250 ms gap, feeding 4,096 samples at a time. The same
+21.37-second input ran twice per condition in alternating order. The
+preparation path used the production gate and routing worker. The gate
+confirmed the 10-second routing window at 13.31 s, after later speech made
+the whole window safe to retain.
+
+| Condition | Stop to transcript | Process CPU over the whole replay |
+| --- | ---: | ---: |
+| Verify, detect and load after Stop | 7.43–7.47 s | 10.30–10.44 s |
+| Verify, detect and load before Stop | 1.96 s in both runs | 10.74–10.77 s |
+
+Whisper Base selected Czech and Orukeet returned the same transcript in all
+four runs. Changing one sample in the final window discarded the prepared
+result, and the test then reopened Orukeet to verify release of the native
+slot. This is a replay of one recording. It covers the gate and routing
+worker, and excludes the microphone, the editor and battery discharge.
+
+The same build passed 148 JVM tests and the two device editor checks. The
+separate Czech → English → Czech routing replay selected Orukeet, Zipformer
+and Orukeet, with one, zero and one word edits.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetRoutedWindowProbe true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#routedOrukeetCanPrepareOnceTheFinalLanguageWindowIsAvailable' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+#### Preparing Orukeet when all routes use batch models
+
+On Huawei YAL-L21, the floating microphone recorded the pinned Czech fixture
+twice per dictation with a 250 ms gap, at media volume 10 of 15. The settings
+used an empty selection, live preview enabled, a single Czech route to Orukeet,
+VoxLingua, and cleanup off. Both builds left the editor untouched before Stop
+and restored the original text and caret with Undo.
+
+The baseline APK `f65f7e5c94d8f66d2c63ab32f8cddda53905ebe46a431f53a1c3aa38d8cde7ae`
+began detection at Stop. Its retained Stop-to-insertion sample was 6.08 s,
+with two word edits in 22 words. Stop through Undo restoration took 6.38 and
+6.21 s across the two captures. On APK
+`3cfc96fc8df5a2fcdff8c97f0d4c9d6c66c891e9a9cd2d41bb2b4c54db5e3c1a`,
+Orukeet opened about 4.4 and 4.6 s before Stop. Insertion took 2.317 and 2.304 s,
+with two and one word edits. The second recording had an incorrect final word.
+Stop through Undo restoration took 2.413 and 2.424 s. One measurement while
+the prepared recognizer was open showed 809,723 KiB of process PSS. The
+captures were separate recordings of the same playback on USB with no default
+network.
+
+A separate mixed-route replay held the native detector slot to make VoxLingua
+temporarily unavailable during preparation. The previous build failed the test
+by requesting the final audio while handling that preparation failure. With the
+fix, preparation returns while the slot is still busy. Once the slot is free,
+Stop makes a fresh decision and selects Orukeet. Successful preparation on the
+identical PCM and routing window returns the same model, language, and
+transcript as that Stop path. The regression passed on Huawei YAL-L21 with
+no default network. It uses a controlled slot conflict and digital PCM.
+
+The same debug APK (`9c30270f7f9e9afa3f10cf5d00d6bfb11bad040506ed9288bc4e13eafee6396c`)
+passed the [reverse editor handoff](#optional-fallback-when-the-language-checks-disagree)
+with fallback off. Android confirmed the built-in microphone was active.
+Orukeet wrote the Czech preview at 10.526 s. After Stop, Zipformer wrote
+both English passages in 3.980 s, with nine extra words before them.
+A fresh decode of the same captured samples matched the editor. Undo
+restored the original text and caret. The phone was on USB with no default
+network, and this recording exercised the normal path without slot contention.
+Two shorter Czech recordings with only the batch route also passed on that
+APK. Both verified Orukeet before Stop and restored the editor with Undo.
+Insertion took 4.684 and 4.454 s after Stop. Each transcript had one word
+edit in 11, including a last-word error in the first run.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e batchRoutePreparation true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#transcribesLongCzechDictationWithOnlyABatchRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e batchRoutePreparation true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#routedPreparationRetriesWhenTheDetectorBecomesAvailableAtStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Unavailable streaming route
+
+The Huawei YAL-L21 kept its Czech route to Orukeet and English route to
+Zipformer. The test temporarily hid Zipformer's installation marker.
+The baseline dashboard still described live transcription, and the floating
+microphone opened Orukeet for a live preview. The updated dashboard showed
+transcription after Stop and marked the English model as unavailable after
+activity recreation. The updated service prepared Orukeet, kept the editor
+unchanged while recording, then committed Czech text. The controlled PCM replay
+had one edit in 22 reference words. Undo restored the original text and caret.
+With the same fixture played through the built-in speaker and recorded through
+the microphone, all 22 words matched and insertion took 2.474 s after Stop.
+An earlier acoustic attempt stopped before capture because the Start control
+was unavailable. The passing run started after reinstalling the same debug
+APK with the existing app data.
+
+With the Zipformer marker restored, the controlled PCM test showed live Czech
+text from Orukeet and live English text from Zipformer. The committed Czech
+result had one word edit, and the English result had zero. Undo restored the
+text and caret for both recordings, and Cancel restored them after a Czech
+preview.
+
+The current dashboard test checks that Orukeet still previews phrases
+with the Zipformer marker hidden. The batch-only replay now explicitly
+turns Live Preview off. See [Orukeet with batch routes](#orukeet-with-batch-routes).
+
+```powershell
+adb -s DEVICE shell am instrument -w -e unavailableStreamingRoute true -e class 'cz.localvoice.app.DashboardInstrumentedTest#describesOrukeetTimingWhenTheStreamingRouteIsUnavailable' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e batchRoutePreparation true -e unavailableStreamingRoute true -e routedOrukeetPreview true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#transcribesLongCzechDictationWithOnlyABatchRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `-e routedPcmReplay true` for speaker playback and microphone capture.
+The phone was USB-powered with no default network. Test teardown verified the
+original APKs, settings and Zipformer readiness marker by SHA-256.
+The baseline debug APK hash was
+`b7dffacee59acb9254eae6e2cec01d4842f25a9a9d076506acbc7369d585e720`.
+The updated debug APK hash was
+`317061c44fa24c012984268682da62bc3cc6cfdc2a54d56694b3c1208c606867`.
+
+#### Batch route cancellation
+
+The cancellation test waited for the native Orukeet preparation marker, then
+tapped Cancel with the original editor text and caret intact. The Ready control
+returned in 286 ms with the same text and selection. A single Start tap began
+the next recording. A new preparation marker and a successful Orukeet decode
+confirmed that the native slot was reusable. The second recording took 2.447 s
+from Stop to insertion. It had two word edits in 22 reference words, and its
+last word differed from the reference. Undo restored the editor. The Huawei ran on USB without a
+default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e batchRouteCancel true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#cancelReleasesThePreparedBatchRouteAndRestartsDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Short routed Czech recordings
+
+The physical Huawei compared two builds with VoxLingua, a single Czech route
+to Orukeet, live preview on, cleanup off and no default network. Each recorded
+the pinned Czech fixture twice using the built-in speaker and microphone.
+On the baseline, Stop to committed text took 5.243 and 5.030 s, with one and
+zero word edits out of 11. The updated build verified the Orukeet files
+before both Stops. Insertion took 4.508 and 4.510 s, with one word edit per
+recording. One changed the final word. Both builds selected Czech and
+Orukeet, kept the editor untouched until Stop and restored its text and
+caret with Undo. The recordings use the same playback source and separate
+microphone captures. The phone was on USB.
+
+The baseline debug APK SHA-256 was
+`3cfc96fc8df5a2fcdff8c97f0d4c9d6c66c891e9a9cd2d41bb2b4c54db5e3c1a`.
+The updated debug APK SHA-256 was
+`01aa909c7a9e0622db2438556d2a080f16b343983d93e59c34aa98fe3bf6a2d2`.
+On the updated build the long batch cancellation test also passed.
+After Cancel, the editor and microphone control were ready in 364 ms.
+The next recording prepared Orukeet and committed in 2.317 s after Stop,
+with two word edits in 22 words and the expected last word.
+The mixed-route control used Zipformer for English, Orukeet for Czech and
+Zipformer for English. Both English transcripts matched all 17 words.
+Czech had one word edit in 11 words and the expected last word.
+Stage the pinned `files/parakeet-cs.wav`. Add `-e shortBatchBaseline true`
+when measuring a build without the early verification marker.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e shortBatchRoute true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#verifiesTheOnlyBatchRouteDuringShortDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+On Huawei YAL-L21 with USB attached and no active network, Whisper Base chose
+Czech at both the initial and final language checks. The test replayed the first
+eight seconds of the same clip at recording speed, twice per condition.
+
+| Orukeet file verification | Stop to transcript | Process CPU over the whole replay |
+| --- | ---: | ---: |
+| After Stop | 5.773–5.775 s | 9.774–9.781 s |
+| During recording | 5.116–5.121 s | 9.521–9.636 s |
+
+Each run verified Orukeet once and produced the same transcript. The earlier
+file check finished 1.88–1.97 s before Stop. The final language decision still
+ran at Stop, before opening the recognizer. The timing applies to this clip
+and device. It excludes microphone capture, text insertion and power use.
+The same build also passed the long-window replay, including a candidate
+verification failure followed by a different final route. Three separate
+recordings selected Orukeet, Zipformer and Orukeet again, with one, zero and
+one word edits respectively.
+
+Use `dev/10156394800443028290.wav` from the [pinned Czech FLEURS dev
+archive](https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cs_cz/audio/dev.tar.gz).
+Use the same FFmpeg conversion as the Czech model fixture and place the result at
+`files/routed-warm-cs-10156394800443028290.wav`. The test checks its SHA-256.
+Install Whisper Base (language detection), Orukeet and Zipformer first.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedWarmProbe true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#routedOrukeetCanVerifyDuringShortRecordings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### VoxLingua and Orukeet timing on the same Czech clip
+
+On Huawei YAL-L21 with USB attached and no default network, VoxLingua
+selected Czech on the 10.561-second pinned `parakeet-cs.wav` clip. The test
+replayed it at recording speed, twice per condition. The selected model and
+transcript matched exactly across all four runs.
+
+| Orukeet file verification | Stop to transcript | Process CPU over the whole replay |
+| --- | ---: | ---: |
+| After Stop | 4.374–4.377 s | 6.180–6.207 s |
+| During recording | 3.829–3.869 s | 6.192–6.211 s |
+
+The final detector call took 0.513–0.562 s. Opening Orukeet took
+2.654–2.685 s. Decoding and closing it took 0.621–0.629 s. The model was
+verified once per session. These durations came from the same replay on
+debug APK SHA-256
+`c523cad18036708f4aaee43e3fc265ff1854507c7e2aeb47b679f8d6c29ebe0f`.
+They exclude the microphone, editor insertion, and battery discharge.
+
+On the first eight seconds of that same recording, VoxLingua selected
+Slovak in the final window. Strict Czech/English routing rejected it.
+With automatic fallback enabled and Orukeet selected as the direct model,
+the recovered result matched direct Orukeet exactly on the same samples.
+The diagnostic now exposes the detector's language in the rejection
+and distinguishes an unavailable configured model from an unmatched route.
+The replay verified the Slovak label in the rejection. The
+[floating microphone test](#unmatched-language-through-the-floating-microphone)
+separately observed the Android message from a recording.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedWarmProbe true -e routedWarmDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#routedOrukeetCanVerifyDuringShortRecordings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Routed Orukeet through the physical microphone
+
+The Huawei ran the debug APK with SHA-256
+`61ae631a6c256b494bb8c9a485ba80ee96beb46dd0cc4d93c696e3d98cbe0c57`.
+Whisper Base routed Czech to Orukeet and English to Zipformer. Live
+preview was enabled, and text cleanup was disabled. A permission-free
+test editor played the pinned Czech fixture through the phone speaker
+three times, with 10 dB gain and a 250 ms gap between copies. Its audio
+track reported 514,880 frames at 16 kHz. Media volume was 10 of 15.
+
+The normal floating microphone recorded with Gboard showing. The focused
+editor remained unchanged while listening. Process PSS was 90,364 KiB
+before recording, 830,269 KiB while listening before Stop and
+127,148 KiB after insertion. This supports early Orukeet loading. The
+process maps did not expose the model path, so no exact model-open
+timestamp was captured.
+
+Stop inserted 33 words, with three substitutions and no insertions or
+deletions. The second field remained intact. The editor retained the
+original prefix and suffix, but the inserted final period touched the
+following word. A separate `FieldInsertionInstrumentedTest` run passed
+both tests on the same Huawei with the fix installed. The real Android
+editor received `Before Hotovo. After` with the caret just after the
+period. The phone remained on USB and Wi-Fi during the acoustic run.
+
+### Whisper detector CPU threads on Huawei
+
+The three installed Whisper detectors each ran the two pinned clips with
+the routing gate's speech onset, using up to three seconds for the
+prefix and ten seconds for the final window. The order was 1, 2, 4, 4, 2,
+1 threads, with a fresh native detector per run and one integrity check per
+model. All thread settings returned the same four labels for each model.
+The final windows identified both languages correctly. For example, Whisper
+Base classified the short Czech prefix as Slovenian in all three modes,
+then identified Czech in the final window.
+
+| Detector | English final, 1 → 2 threads | Czech final, 1 → 2 threads | Czech final process CPU, 1 → 2 → 4 threads |
+| --- | ---: | ---: | ---: |
+| Tiny | 363 → 223 ms | 462 → 290 ms | 462 → 532 → 790 ms |
+| Base | 717 → 407 ms | 896 → 513 ms | 895 → 972 → 1,384 ms |
+| Small | 2,297 → 1,287 ms | 2,786 → 1,506 ms | 2,786 → 2,944 → 4,031 ms |
+
+These are two-run medians of native detection with an already open detector.
+The separate Base integrity check took 285 ms. Base initialization took a
+median of 849 ms with one thread and 813 ms with two. The app uses two
+threads when at least two processors are available. Four threads consistently
+used substantially more process CPU. All measurements were on USB power.
+
+The production default was then tested against the one-thread build on the
+24 pinned FLEURS clips selected above. The manifest SHA-256 was
+`2c0bcbc0b9431bebd16653c05364cd3e516850557b253c8943279babaea67200`.
+All 72 pairs of prefix label, final label and configured route matched. All
+three detectors routed 12 of 12 English clips. Czech remained at 7 of 12 for
+Tiny, 9 of 12 for Base and 10 of 12 for Small.
+
+The installed build also routed the two separate fixtures in order
+Czech → English → Czech, opening Orukeet → Zipformer → Orukeet with
+Whisper Base. The three times from final recognition entry were
+6.74, 4.00 and 6.28 s with one thread, and 6.13, 3.61 and 5.87 s with two.
+Each Czech result differed from its reference by one word, and English
+matched after case and punctuation normalization. This test uses digital
+audio and runs each case once in each build.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routingThreadProbe true -e detectorModel whisper-base-lid -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#compareDetectorThreadsOnSameAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakRoutePower:I '*:S'
+```
+
+### Orukeet power workload on Huawei
+
+The opt-in Orukeet mode ran two pairs of 20-second windows on the same
+dashboard at fixed brightness. Idle used 198–264 ms of process CPU per
+window. Orukeet used 4,856–4,941 ms, including integrity verification, native
+initialization and one transcription of the 3.845-second English fixture.
+The workload holds the recognizer during a clip-length wait and then
+transcribes prerecorded audio. Microphone capture, routing, field insertion
+and the timing of production preparation are outside this workload.
+
+All four stages had 40 gauge samples spanning about 19.6 seconds. Huawei
+reported USB connected and `NOT_CHARGING`, a 735,000 µAh charge counter that
+stayed the same throughout, and no remaining-energy value. This run
+establishes process CPU for the workload. Battery discharge remains
+unmeasured.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e powerBenchmark true -e powerOrukeet true -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#recordBatteryGaugeAndProcessCpuForRepresentativeWorkloads' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakPower:I '*:S'
+```
+
+For a physically unplugged run, use this same mode with
+`-e powerBatteryOnly true` and the disconnect/reconnect procedure above.
+
+### Longer routing windows on Huawei
+
+The final-only probe used the same 24 FLEURS clips and a separate held-out set
+of 24 clips. Routes were Czech to Orukeet and English to Zipformer. The
+held-out manifest also included the three pinned German, Spanish and French
+Parakeet clips plus six Slovak controls. The Slovak clips were the first six
+distinct sentences sorted by SHA-256 of the WAV basename in the pinned
+`sk_sk` development split, after filtering to at least 192,000 source
+samples. The test marked these rows as `CONTROL` and left the languages
+unconfigured. The manifest SHA-256 was
+`5f03b45a1c66eedd9dfbb9841446000a67906e3a26f09fd9cf40a7deba4faabf`.
+
+| Detector | Czech, first set | Czech, holdout | Unconfigured holdout rejected |
+| --- | ---: | ---: | ---: |
+| Tiny | 7/12 | 7/12 | 8/9 |
+| Base | 9/12 | 10/12 | 9/9 |
+| Small | 10/12 | 10/12 | 8/9 |
+
+All three detected and routed all 24 English clips across the two sets.
+Tiny and Small assigned the same Slovak control to Czech on the initial
+check. After an initial missing route, the experiment tried up to 20 seconds
+only when the trimmed recording contained more than the current 10-second
+window. The 17 second checks included ten Czech cases and seven Slovak
+controls. All still had no configured route. Each extra check took
+424–2,500 ms with an already loaded detector. The app keeps its 10-second
+final window. These are digital replays on USB power.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e languageCorpus true -e lidFinalOnly true -e lidExtendedSeconds 20 -e lidHoldout true -e lidSlovakControls true -e routeCzechModel orukeet-v0-1-0-int8 -e detectorModel whisper-base-lid -e class cz.localvoice.app.LanguageCorpusInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakLid:I '*:S'
+```
+
+Repeat with Tiny and Small or omit the two holdout flags for the first set.
+
+### Ranked language scores on Windows
+
+The portable sherpa-onnx 2.0.3 CPU runtime evaluated the first and held-out
+Czech and English sets above and the six Slovak controls. It used the same
+Whisper Base and Small model files, verified against the catalog hashes.
+The probe read all 99 scores from the
+[offline recognizer result](https://github.com/k2-fsa/sherpa-onnx/pull/4143)
+with `top_k_langs=99` and `max_tokens_per_second=0`. It checked the winning
+label against the standalone detector for each window. Compared with the
+Huawei labels, Base agreed on 51/54 clips and Small agreed on 54/54.
+
+| Model | Czech first set, top 1 | Czech holdout, top 1 | Czech misses with Czech ranked second | Additional correct routes in the probe |
+| --- | ---: | ---: | ---: | ---: |
+| Base | 10/12 | 9/12 | 0/5 | 0 |
+| Small | 10/12 | 10/12 | 4/4 | 1 |
+
+The experimental rule considered another language only when the winner had
+no configured route. It required the best configured candidate to score at
+least 0.15 and lie within 0.10 of the winner. All 24 English clips already
+routed correctly. The rule added no wrong routes on the six Slovak controls.
+Small already misrouted one Slovak clip to Czech as its first choice.
+Forcing a choice between Czech and English would also remove the refusal
+for the other out-of-route clips.
+
+This sample supports further testing of Small's scores. The app still uses
+the standalone Android detector's single label. The probe used the Windows
+offline recognition API and does not measure Android latency or power.
+
+### Orukeet Czech and English in one microphone recording
+
+The Huawei YAL-L21 ran the debug APK with SHA-256
+`c491e751012052f36bf591259eb6cba1dadf67a31a36d9541cd2732a3e0780d3`.
+Orukeet was selected directly in automatic language mode. Android reported
+no default network. A separate native test editor played public audio at
+media volume 10 of 15. The actual floating microphone recorded it into a
+focused `EditText` with Gboard visible.
+
+The isolated Czech control used the pinned 10.56-second FLEURS clip above
+with 10 dB of playback gain. The mixed fixture joined the pinned English
+clip and that Czech clip with 1.3 seconds of digital silence, for a total
+of 15.705 s. The mixed PCM WAV SHA-256 was
+`eb604a93972a40aae66baf4eec7fa58051fc2c03b3515a5c2779ef34274c0e2c`.
+
+| Recording | Words in reference | Normalized word edits |
+| --- | ---: | ---: |
+| Czech control | 11 | 0 |
+| English → Czech, run 1 | 28 | 1 |
+| English → Czech, run 2 | 28 | 1 |
+
+Each run preserved the original prefix until Stop and left the second field
+intact. Both mixed runs preserved all 17 English words and ended with
+`rozhodnutí soudu`. The only substitution was a misspelling of
+`mimořádné`. These are two repetitions of one speaker playback fixture
+with a deliberate pause. Continuous language changes without a pause and
+the physical handoff between two distinct recognition models remain outside
+this run.
+
+A separate trial played the Czech clip, cancelled the recording, then
+started again. The host automation returned from the second tap about
+3.2 s after returning from Cancel. At that point the field still contained
+its original prefix and the new recording was active. Playing Czech again
+and pressing Stop produced all 11 words with one substitution, `soud`
+for `soudu`. The second field remained intact. This exercises restart
+with the automation delay.
+
+### Orukeet language changes without an inserted pause
+
+Huawei replayed FLEURS clips `11809492102821246284.wav` (Czech,
+11 words) and `2074231104398719826.wav` (English, 18 words) from the
+same pinned test sets. After PCM conversion, the probe trimmed each clip
+to the first and last 20 ms frames at or above 0.005 RMS, with one extra
+frame at each edge. It replayed both orders with zero or 1,300 ms of
+inserted silence, plus the two isolated clips. The manifest SHA-256 was
+`07d712992687557091c1c09f2cded259d5522a63bb2fd0855effa571a3f6519b`.
+
+| Playback | Word edits / reference words |
+| --- | ---: |
+| Czech alone | 1/11 |
+| English alone | 4/18 |
+| Czech to English, no inserted pause | 18/29 |
+| English to Czech, no inserted pause | 6/29 |
+| Czech to English, 1,300 ms pause | 5/29 |
+| English to Czech, 1,300 ms pause | 5/29 |
+
+Without an inserted pause, the Czech-first replay dropped the English
+clause in both runs. The longer gap retained both clauses in both orders.
+The cropped English control already lost its final three words. The
+untrimmed English source had two edits instead of four. Adding digital
+silence to the cropped clip did not recover its ending.
+
+A separate replay reconstructed the normal speech-gate window in the fixture
+generator and compared it with 180, 300 and 520 ms of additional original
+audio. The English clip had 4, 4, 5 and 4 edits respectively. The Czech control had zero
+edits in every window. The base English decode took 631–633 ms and the
+longest took 685–693 ms. These results do not justify adding a longer
+fixed tail to each dictation.
+
+Both switch directions were decoded twice through `LocalRecognizer`
+with Orukeet's pause handling enabled. The mixed clips took
+1.22–1.34 s to decode, with the model already loaded. Verification took
+0.90–1.03 s and initialization took 2.80–2.84 s across the three runs.
+These timings cover prerecorded audio with USB connected. The mixed
+clips join separate speakers and do not establish accuracy during live
+code-switching within a sentence.
+
+### Recovering an omitted Orukeet suffix
+
+On Huawei YAL-L21 with USB power and no active network, Orukeet used the
+[pinned runtime's token times and durations](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/offline-recognizer-transducer-impl.h#L62-L70)
+to identify audio left after the last emitted token. The candidate tried one
+suffix per recording, with a 120 ms margin and at least 600 ms of nonquiet
+audio. Both versions used the same pause handling. Paired tests alternated run
+order while keeping one loaded engine.
+
+| Replay set | Cases | Reference words | Word edits before and after | Transcripts changed |
+| --- | ---: | ---: | ---: | ---: |
+| Initial single-language clips | 24 | 496 | 79 to 79 | 0 |
+| Initial Czech and English joins | 14 | 598 | 117 to 100 | 2 |
+| Held-out single-language clips | 24 | 485 | 63 to 63 | 0 |
+| Held-out Czech and English joins | 14 | 578 | 203 to 145 | 6 |
+| Held-out clips with added noise at the end | 2 | 55 | 10 to 10 | 0 |
+
+No replay had more word errors with recovery enabled. The eight replays
+with changed text took 0.28 to 0.83 s longer to decode. Combined process CPU
+for the mixed replays rose from 113.96 to 125.70 s. The added noise produced
+no extra text in the two tested clips and still increased decode time.
+These runs use prerecorded audio and a loaded model. They measure neither
+microphone-to-field latency nor battery use.
+
+The controls used the following male clips from the pinned FLEURS test split,
+with ascending basename SHA-256 order within each set and no shared sentences
+between the sets in the same language. The first Czech archive did not match
+its upstream hash and excluded some eligible files from selection. Reextracting
+the exact measured clips from the checksum-verified upstream archives reproduced
+both manifests byte for byte, including every WAV hash and word reference.
+The manifest SHA-256 values were
+`f4cae821d0e2ab2cee108fe6300780d55e4807135cfed423aa533cf7a6428804`
+and `fbe019546e4d18882cebaf3da29016d9d85bb3e124f739e2968696bcd815ac98`.
+
+```text
+Initial Czech
+13554727674844885849 11809492102821246284 10536307417697686214 1544660163287330398
+15302610517069551557 10711023240788463910 15929511839221767915 1112606162691901039
+15279740809336498560 14771877705683285336 10881072138919672622 15840311616237035465
+
+Initial English
+2074231104398719826 1722118868151836971 13070914954918539330 5381110210154713971
+5904418145588789259 16702780028313283623 11426556553252626005 11766033532714442721
+1003119935936341070 6351367445025505944 8613346643514615014 13542330409815692480
+
+Held-out Czech
+15967338749941539194 1091883522718107402 14590978652208460860 13235121381305817419
+16138035954406315958 16256536238872208520 15400682589196331483 1107437217543355531
+11336970616988680660 14958714590510576151 15438020825882821255 11528935900823465953
+
+Held-out English
+9622275213947999273 17476880836582943567 14836289886440749215 10471564175308895403
+9113447011736256545 10536763405165824117 7912552494860461835 5407053594615190090
+5910253289107526048 941860798944293989 14240553912561192306 8395660467583137383
+```
+
+The initial mixed pairs used the two clips from the previous section and
+the first and last remaining clips in each language. Holdout pairs used
+positions 1, 6 and 12 in each language. Both orders used zero or 200 ms of
+inserted silence. Each set also tested its first pair with 1,300 ms.
+
+For the regression test, convert the two pinned clips used in the previous
+section and copy them as
+`files/orukeet-tail-probe/cs-11809492102821246284.wav` and
+`files/orukeet-tail-probe/en-2074231104398719826.wav`. Install Orukeet.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetTailRecovery true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetRecoversAnOmittedClauseWithoutAnInsertedPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+On the final app build, both repetitions of the regression had 18 word
+edits with recovery off and five with recovery on. Three nearby tests also
+passed on Huawei without a network. They cover clean pauses, a click in a
+pause with recovery disabled, and Czech to English to Czech routing over
+three separate recordings.
+
+### Suffix-only retries after language routing refuses a clip
+
+Whisper Base on the Huawei reproduced the 24-clip set and the 33-clip
+holdout with the recorded manifest hashes. The first 10 seconds routed
+9/12 and 10/12 Czech clips. All 24 English clips chose Zipformer and all
+nine unconfigured controls in the holdout were refused.
+
+On an initially refused clip, the same loaded detector tried the final
+4, 6 and 8 seconds of gated audio when that window omitted a nonempty
+prefix. Four and six seconds recovered the same Czech clip from the
+first set. The holdout recovered no Czech clips. A 4-second window and a
+6-second window each incorrectly assigned a different Slovak clip to
+Czech. The app keeps the first-window routing rule.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e languageCorpus true -e lidFinalOnly true -e lidSuffixSeconds 4,6,8 -e lidHoldout true -e lidSlovakControls true -e routeCzechModel orukeet-v0-1-0-int8 -e detectorModel whisper-base-lid -e class cz.localvoice.app.LanguageCorpusInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakLid:I '*:S'
+```
+
+Omit the two holdout flags for the first set.
+
+### Deferred streaming load at speech onset
+
+A prototype waited for a speech onset before verifying and loading
+Nemotron. An isolated test editor on the Huawei opened the actual floating
+microphone without playing a clip. In a paired sample taken approximately
+eight seconds after the tap, process CPU was 8.00 s on the original build
+and 0.46 s on the prototype. Process PSS above its pre-tap sample was
+744.1 MiB and 2.1 MiB respectively. The phone remained on USB. These were
+process measurements, without a battery-discharge measurement.
+
+The same editor then played the pinned Czech recording through the phone
+speaker at volume 11 of 15 and with 10 dB gain. The first field update
+arrived 4.38 s after playback started on the original build and 7.07 and
+7.29 s in two prototype runs. Stop completed insertion and Undo restored
+the original field. The second field remained unchanged. One prototype
+run inserted extra words during the quiet period before Stop.
+
+The digital comparison used the same 16 kHz Czech PCM with two seconds
+of silence before the clip and one second after it. The two streams used
+the same loaded Nemotron with the Czech hint and the same 4,096-sample
+capture chunks. The prototype retained a bounded lead-in and decoded
+three word edits against two when streaming all samples from the start.
+The prototype was reverted due to the accuracy loss and later preview.
+No shipping power saving or Samsung timing is inferred from these runs.
+
+### Live PCM buffer reuse on Huawei
+
+The microphone callback now forwards the PCM16 block held by the recording.
+Direct streaming reuses its conversion buffer for blocks of the same size.
+Stop still reads every captured block in order.
+
+On Huawei, a synthetic workload of 3,515 blocks of 4,096 samples produced
+the same checksum with both conversion paths. Creating one `FloatArray`
+per block used 57,589,760 bytes of array payload across the run. Reusing the
+buffer used 16,384 bytes. These counts exclude array headers, the shared
+PCM16 capture blocks and native inference. They describe payload allocated
+over the run, separate from peak RAM or battery discharge.
+
+The prerecorded Czech clip matched at all 42 Nemotron partial reads and
+at Stop. The English clip matched at all 16 Zipformer partial reads and at
+Stop. A separate Czech, English, Czech replay selected Orukeet, Zipformer,
+then Orukeet with 1, 0 and 1 word edits. All three device tests passed on
+Android 10 over USB. This run used prerecorded PCM and synthetic samples.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e pcmRelayAllocation true -e pcmRelayReplay true -e routeCzechModel orukeet-v0-1-0-int8 -e detectorModel whisper-base-lid -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#measurePcmRelayBufferReuseWithoutInference,cz.localvoice.app.RecognitionModelInstrumentedTest#pcm16RelayMatchesFloatPreviewAndFinalOnTheSameSamples,cz.localvoice.app.RecognitionModelInstrumentedTest#installedLanguageDetectorSwitchesBetweenCzechAndEnglishRoutes' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+### Full model verification on Huawei
+
+Model verification now reads sequentially into a buffer of up to 128 KiB.
+The baseline used 8 KiB reads through a buffered wrapper. Both builds
+check the pinned size and hash each file to EOF before granting the lease.
+The buffer is scoped to one file check. Both builds in this comparison ran
+a full SHA-256 check on the first use of each model in a dictation.
+
+On Huawei Android 10 with USB attached, the same instrumentation APK
+ran baseline, candidate, candidate, then baseline. Each run warmed both
+installed models once and measured five full verifications per model.
+The following medians cover ten checks per build and model. Native model
+loading and inference are outside this measurement.
+
+| Installed model | Elapsed, baseline to candidate | Process CPU, baseline to candidate |
+| --- | ---: | ---: |
+| Orukeet INT8, 671,476,984 bytes | 838 to 553 ms | 846 to 559.5 ms |
+| Qwen3 1.7B, 977,184,032 bytes | 1,200 to 767 ms | 1,201.5 to 769.5 ms |
+
+The candidate passed the Czech, English, Czech routing replay with Orukeet,
+Zipformer, then Orukeet and 1, 0 and 1 word edits. The separate Qwen3 1.7B
+test passed all seven preset English and Czech corrections and literal
+dictation cases. On this run, its first edit including engine load took
+49.1 s after file verification. The six subsequent edits took 12.3–13.3 s.
+Battery discharge and Samsung timing were not measured.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e verifyBenchmark true -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#measureInstalledModelVerification' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+#### Reusing recent verification during dictation
+
+The first runtime check reads the pinned files and checks their SHA-256
+hashes. With a new lease, the process can reuse the check for 60 seconds
+when the installation marker and file versions still match. The version
+includes the device, inode, size, modification time and status change time.
+Files changed in the current clock second get a full check. The process
+keeps at most eight results. Explicit verification, model benchmarks and
+installation read and hash the files. A storage fault that leaves metadata
+unchanged may only be detected by the next full check.
+
+The timings below cover a verified lease for each model, including the
+marker and file checks. The benchmark warms both models once, then measures
+five repeat checks per model. It runs without loading a native engine.
+Huawei YAL-L21 on Android 10 ran both builds on USB power with no default
+network. Times are medians in milliseconds at the timers' 1 ms resolution.
+
+| Installed model | Elapsed, baseline to updated | Process CPU, baseline to updated |
+| --- | ---: | ---: |
+| Orukeet INT8, 671,476,984 bytes | 539 to 1 ms | 544 to 1 ms |
+| Qwen3 1.7B, 977,184,032 bytes | 766 to 1 ms | 774 to 1 ms |
+
+The integrity test reused unchanged files and then rewrote one file while
+preserving both its size and modification time. The provisional check
+rejected it and kept the installation marker. The definitive check rejected
+it and removed the marker. Another run replaced the file with a different
+inode of the same size and modification time. Both the runtime check and
+explicit verification rejected it.
+
+The updated build passed the pinned Czech, English, Czech replay with
+VoxLingua. It selected Orukeet, Zipformer, then Orukeet, with one, zero, and
+one word edits. The Orukeet trial also passed while a dictation held a lease
+for its files. The trial preserved the dictation settings. Device teardown
+verified the original APKs and preferences.
+
+Baseline debug APK SHA-256
+`317061c44fa24c012984268682da62bc3cc6cfdc2a54d56694b3c1208c606867`.
+Updated debug APK SHA-256
+`4b674458f0152db7c08778ded8d3bf9e251f42e533415c8f71a7fff4c3eff297`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e verifyBenchmark true -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#measureInstalledModelVerification' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#rejectsChangedFilesAfterARecentVerification' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Model trial with a prepared dictation lease
+
+On the Huawei, the trial first decoded the pinned English fixture in Orukeet.
+The test then used the real dictation file owner to verify and hold the same
+model before calling the production trial transcription again with identical
+PCM. On baseline APK
+`01aa909c7a9e0622db2438556d2a080f16b343983d93e59c34aa98fe3bf6a2d2`
+the second trial stopped at model verification. On updated APK
+`2d1512d0f27a1f55534aae43c7619350f577ab688748eacfc36c5f87168d126c`
+both trials returned identical text matching all 17 reference words.
+The test checked that saved dictation settings were equal before and after.
+It used prerecorded PCM, USB power and no default network.
+
+The repository regression verifies that a remaining reader blocks deletion
+and download, even after the first reader closes. Changing one file to
+different bytes of the same size is rejected by a new verification while
+another lease is active. A provisional check leaves the ready marker in
+place. A normal check removes it and releases its own read lease.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e tryModelReplay true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#modelTrialUsesItsOwnChoiceWithoutChangingDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Model availability checks during routing
+
+Route selection checks the files and ready marker for the chosen model.
+The previous selection scanned all 11 speech models before making the same
+choice. In these builds each dictation still ran a full SHA-256 check on
+first use.
+
+The installed debug APK, SHA-256
+`f6941c7a61fb447f053e1618c2b82ada77d5c45a5a2ee041e01ce972f183113b`,
+ran both selection paths on Huawei YAL-L21 (Android 10, USB connected).
+Each batch ran 100 cycles of three decisions: Czech to Orukeet, English to
+Zipformer, and an unmatched Slovak label to automatic Orukeet. Both paths
+agreed on all choices. The figures are medians of four warmed batches per
+path divided by 300 choices per batch.
+
+| Selection cost per choice | Previous catalog scan | Selected model only |
+| --- | ---: | ---: |
+| Elapsed time | 1.49 ms | 0.22 ms |
+| Process CPU time | 2.07 ms | 0.32 ms |
+
+The benchmark covers selection and file metadata checks. It does not
+measure hashing, inference, microphone-to-text latency, or battery discharge.
+
+The same build passed the saved-routing test with VoxLingua and no
+default network. The Huawei played both pinned fixtures through its speaker
+and recorded them through its microphone. Manual Czech and English each had
+zero word edits. The next three recordings routed Czech, English, and Czech
+to Orukeet, Zipformer, and Orukeet with 1/11, 0/17, and 1/11 word edits.
+Final recognition took 4.81 s, 2.44 s, and 4.69 s from entry into the
+final recognition path. The two settings files matched their pre-test hashes.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeReadinessProbe true -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#measuresModelReadinessDuringRouteSelection' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e savedRoutingMicrophone true -e savedRoutingDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+#### Czech and English routing through the floating microphone
+
+The opt-in overlay test runs English, Czech, then English through the
+speaker and physical microphone. It uses VoxLingua with Czech assigned to
+Orukeet and English to Zipformer. Moonshine Tiny English is the direct
+model. It supports only English and finishes after Stop. Automatic fallback
+is off. The test checks both English previews before Stop and all three final
+insertions in an Android editor with the keyboard open. Each Undo must restore
+the original text and caret.
+
+On the USB-powered Huawei YAL-L21 with no default network, the full sequence
+passed. Both English transcripts matched all 17 reference words and Czech
+matched all 11. The final English preview arrived 6.465 s after starting
+dictation, including the fixture's playback lead time. Stop to commit took
+0.537 s for the final English recording and 4.755 s for Czech. An earlier
+run inserted Czech with one word edit and failed the boundary-word check.
+These are separate recordings of two pinned speaker fixtures. Both settings
+files matched their original hashes afterward. The debug APK SHA-256 was
+`47599799017218392abb4d7f6001540bc9c9d0e5fbcbeaf31db7533fdf9d2c0a`.
+
+On the diagnostic build used below, both English recordings again matched
+all 17 words. Czech reached the editor in 4.797 s after Stop with two
+word edits, including the last word. The test failed its Czech accuracy
+check after all three recordings and Undo checks finished. Both settings
+files again matched their original hashes. A separate
+[paired audio test](#isolating-the-end-of-the-czech-speech-window) checked
+whether retaining the recorded suffix helps the last word.
+
+Stage both pinned `parakeet-en.wav` and `parakeet-cs.wav` files. Install the
+four models, accept the disclosure, and grant microphone permission.
+Use the built-in speaker at media volume 10 of 15. After the test reports
+`routed_overlay stage=waiting_for_service`, enable the accessibility service
+and keep the temporary editor open. On this Huawei, reinstalling the same
+debug APK cleared a stale accessibility binding after the first attempt.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Orukeet preview on a mixed language route
+
+With live preview enabled, Orukeet can show phrases if the early detector
+selects its route. The historical runs below also had a streaming route.
+An inconclusive prefix can show one preview if the existing 10-second
+window confirms Orukeet during recording. Stop still uses the final audio.
+Add `-e routedOrukeetPreview true` to the test above to check Czech text
+before Stop, restore the editor with Cancel, then check final insertion,
+Undo and the English route. Use `-e routedDetector whisper-base-lid` to
+exercise the same test with Whisper Base. The default detector is VoxLingua.
+
+On the USB-powered Huawei YAL-L21 without a default network, the previous
+APK `a4dbdaf62a1000225a6dd930c7b205ef0f447f1f8016ed6a9e95a98249beab1d`
+passed the English control and reached Orukeet preparation for Czech.
+The check for Czech preview text before Stop timed out. On a separate
+two-phrase Czech playback, that APK committed at 2.949 s after Stop with
+three word edits in 22 words and missed the last word.
+
+Experimental builds continued to show routing errors on the microphone
+fixtures. VoxLingua returned Faroese on the first three seconds of one
+Czech capture. A six-second retry returned Basque on that same capture
+and did not recover two English runs either. Android showed an active
+built-in microphone patch during the Czech capture. The extra retry was
+removed. In a separate Czech capture, Whisper Base selected English and
+opened Zipformer. These playback runs did not establish a successful Czech
+preview, its Cancel behavior, or a comparable Stop latency on the candidate.
+
+The candidate APK `7ee6afd41d0a26c008aedd2a90d35e529b22c7cff2163755178b4f86685bb3f1`
+passed the Huawei dashboard routing test in 26.208 s. That test checked
+the timing labels, saved the Czech and English routes, and ran native Czech,
+English and Czech dictation on the pinned digital inputs. The saved
+preference hashes matched afterward. This run used digital replay and
+the phone had an active default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Orukeet with batch routes
+
+The original test build
+`34ba153de397cc8cf14d93e7cc342749c7d8d2f9a98d1c7f25514b9b3ec145e2`
+proceeded to recording with Czech assigned to Orukeet and English to
+Parakeet TDT v3, then timed out waiting for Czech preview text. With an
+installed Orukeet route, Live Preview now enables phrase previews without
+a separate streaming model. An initial label for a batch model that has
+no preview leaves its route decision to Stop in this configuration.
+Orukeet can still prepare during longer recordings when Live Preview is
+off. With a selection in the editor, replacement still occurs after Stop.
+
+The test uses the two pinned fixtures above. It checks the visible Czech
+preview and Cancel, then commits Czech and English with their configured
+model and restores the original text and caret with Undo. The English
+field must remain unchanged before Stop.
+
+On debug APK
+`3edc3b8f8a6015659cb09700a93b90213b655b4642eb091d364f6f7d2ad05898`,
+the offline Huawei YAL-L21 showed Czech at 10.798 s on the Cancel
+recording and 9.847 s on the Stop recording. Czech used Orukeet with one
+word edit out of 11. English used Parakeet TDT v3 and matched all 17
+words. Stop to insertion took 1.759 s for Czech and 5.075 s for English.
+Cancel and both Undo checks passed with the original caret. This run
+fed pinned PCM at the real recording cadence with USB attached.
+The Zipformer control on the same APK also passed. It showed English
+before Stop at 6.271 s and committed in 0.527 s after Stop, with zero
+English edits and one Czech edit.
+The dashboard also passed after hiding the English Zipformer marker.
+It displayed the Czech phrase timing and kept the missing English model
+visible. The test restored the marker and configuration.
+With Live Preview off, a long Czech Cancel restored the editor in 282 ms.
+The next recording prepared Orukeet again and committed 2.397 s after Stop.
+Two short Czech recordings verified the files before Stop and committed
+in 4.529 and 4.486 s. The editor stayed unchanged during these recordings.
+The delayed final write test with preview off also passed through the
+physical microphone, including rollback before Copy.
+
+Speaker-to-microphone runs on an intermediate app and on the final APK
+selected both configured models. The early Czech labels were incorrect,
+and the 10-second route picked Czech and showed an Orukeet preview before
+Stop. The final build showed the preview at 15.599 s before Cancel and
+14.814 s before Stop. English had zero word edits on both builds. Czech
+had five and eight edits out of 11, respectively, and failed the accuracy
+check in both runs. Cancel and Undo restored the editor. The recordings
+used the built-in speaker and microphone with the phone on USB and no
+default network. These runs do not establish reliable acoustic accuracy.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedEnglishModel parakeet-tdt-v3-int8 -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `routedPcmReplay` to test the captured microphone signal using
+speaker playback. This covers separate Czech and English recordings.
+
+#### Paired routing windows on the same microphone capture
+
+The Huawei YAL-L21 played the pinned English and Czech fixtures three
+times each through its built-in speaker at media volume 10 of 15. The
+test held all six recordings in memory. Each detector received the same
+microphone input. The test replayed the actual capture chunk sizes through
+the production prefix reader. It also classified up to six seconds
+starting at the same sample, and the production final routing window for
+each detector. Two digital controls used the same playback gain and
+silence padding. Android showed the built-in microphone as an active
+input for `VOICE_RECOGNITION`. The device was on USB without a default
+network. The candidate APK SHA-256 was
+`7ee6afd41d0a26c008aedd2a90d35e529b22c7cff2163755178b4f86685bb3f1`.
+
+| Input | VoxLingua prefix / six seconds / final | Whisper Base prefix / six seconds / final | Orukeet word edits |
+| --- | --- | --- | ---: |
+| English digital | en / en / en | en / en / en | 0 of 17 |
+| Czech digital | cs / sk / cs | fi / cs / cs | 2 of 11 |
+| English microphone | 0/3 / 1/3 / 1/3 correct | 3/3 / 3/3 / 3/3 correct | 17, 17, 4 of 17 |
+| Czech microphone | 0/3 / 0/3 / 0/3 correct | 0/3 / 0/3 / 0/3 correct | 11, 11, 11 of 11 |
+
+Both speech ranges started at the first sample on all six microphone
+captures. The digital ranges started at 0.440 s for English and 2.640 s
+for Czech, including the speaker's leading padding. Czech RMS ranged
+from 0.199 to 0.309 across microphone captures and was 0.076 on the
+digital control. The test completed in 82.188 s. It verified the digital
+transcripts and recorded all 48 detector decisions. It does not require
+the microphone labels to match.
+
+A separate audible-loopback check played four seconds of digital silence.
+The microphone capture crossed the ordinary speech gate from sample zero.
+Its highest 20 ms RMS was 0.561 of full scale. The existing quiet-speech
+Silero check did not confirm speech, yet Orukeet returned six words on
+the ordinary path. Neither spoken control in that run matched a route,
+and the audible-English assertion failed. The evidence establishes
+degraded input during this speaker-to-microphone setup and an ordinary
+gate false positive relative to the supplied stimulus. It leaves the
+noise source and the result with a human speaker unresolved. Neither
+detector change nor a six-second window recovered Czech on these samples.
+
+The repeat with `quietAcousticAdmissionProbe=true` checked the existing
+Orukeet retry VAD against the same ordinary-gate span in each case.
+It accepted both digital speech controls, the microphone capture
+with silent playback and the microphone capture with click playback.
+The ordinary path returned three and five words on the two acoustic
+controls. This repeat had an active default network and used the already
+installed local models. The spoken captures recovered. VoxLingua selected
+Zipformer for English and Orukeet for Czech, with one word edit each.
+The Czech capture RMS was 0.035. The audible-English assertion passed
+and the run finished in 46.582 s. The retry VAD did not distinguish the
+controls in this setup, so this probe adds no speech-admission rule.
+
+The floating-microphone rerun timed out waiting for the Czech preview.
+VoxLingua labeled the first window Basque. A second run removed the
+initial interval identified by the digital energy gate from the Czech
+playback WAV and kept the rest of the phrase. VoxLingua labeled that
+microphone prefix Shona, and the preview assertion again timed out.
+The unmodified playback remains the default in the overlay test.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e pairedRoutingWindows true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesRoutingWindowsOnPairedMicrophoneAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#measuresQuietSpeechThroughTheHardwareMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0 -e quietAcousticAdmissionProbe true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#measuresQuietSpeechThroughTheHardwareMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedCzechTrimLead true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Routing windows shorter than one second
+
+The Huawei YAL-L21 played four excerpts from the two pinned Czech and
+English fixtures through its speaker at media volume 10 of 15. It
+captured each excerpt with `AudioRecord` and compared the recording
+with the digital playback samples. All eight inputs passed the energy
+gate and had final routing windows of 0.56 to 0.96 seconds. The phone
+was on USB with no active default network. The final test ran on APK
+`a1347656d551cf28e7137b153d57a95cb0ad5bd348fcfe0e8995f02cee13eff7`
+in 39.280 seconds.
+
+| Input sent to VoxLingua | Correct label in the final run |
+| --- | ---: |
+| Current final window | 0/8, all returned no label |
+| One second with real surrounding audio | 1/8 |
+| Up to 800 ms of real audio on each side | 1/8 |
+
+Both added-context variants misidentified every other input. Neither
+got a correct label in the initial run. The existing one-second minimum
+remains in place. Strict routing rejected all eight final windows.
+With automatic fallback enabled, the production recognizer selected
+Orukeet for all eight. It returned `ask` for the first English excerpt
+digitally and through the microphone. For the Czech digital excerpts,
+one output was unrelated English and one was empty. The Czech microphone
+results differed from their digital counterparts by two and three word
+edits. Those edit counts measure agreement between inputs. The excerpts
+can cut through words and do not provide a short-phrase accuracy score.
+Microphone transcripts were kept out of the logs.
+
+The Advanced settings help now explains how automatic fallback can try
+a short recording, and the message for an unknown language explains the
+option. The fallback still requires explicit opt-in. The dashboard test
+verified the help on-device, selected and enabled the fallback, recreated
+the activity, and checked the saved Czech, English, and Czech model
+selections with full digital fixtures. It passed in 24.855 seconds.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e pairedShortRouting true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesShortRoutingWithRecordedContext' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Routed live preview in a real editor with controlled PCM
+
+The Huawei YAL-L21 ran the production accessibility service, local models
+and a focused Android text field with Gboard. The test started the real
+`AudioRecord` reader and substituted pinned fixture samples at its read
+cadence, before the same chunks reached live preview and the final capture.
+The one-shot substitution runs only in debug. The release bytecode neither
+claims the callback in the service nor invokes it in the reader.
+
+With USB attached and no active default network, VoxLingua chose Orukeet
+for both Czech recordings and Zipformer for English. The test observed
+each preview while Stop was still available. Czech Cancel restored the
+original text and caret. Czech and English Stop committed the expected
+transcripts, and Undo restored the original text and caret in both cases.
+
+| Recording | Selected model | First editor preview after Start | Stop to committed text | Word edits |
+| --- | --- | ---: | ---: | ---: |
+| Czech, Cancel | Orukeet | 11.023 s | — | — |
+| Czech, Stop | Orukeet | 10.537 s | 4.529 s | 1 of 11 |
+| English, Stop | Zipformer | 6.254 s | 0.552 s | 0 of 17 |
+
+The test passed in 111.493 s, including setup. After enabling the
+accessibility service, opening the keyboard with a tap on the test editor
+was necessary on this run. The debug APK SHA-256 was
+`198b91a55120f3b64fbbc38c25636c71fba2695b9f97e83ac5f3ecd48517ef05`.
+These timings include the delivery cadence of the fixture. The test
+does not measure microphone audio quality or battery discharge.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Reusing Orukeet at Stop when the final route agrees
+
+The same Huawei replay compared the previous APK
+`198b91a55120f3b64fbbc38c25636c71fba2695b9f97e83ac5f3ecd48517ef05`,
+the first candidate
+`afc52b09821d202dc6a1611334a07188d02e85890287d335e153203b42c30e0f`,
+and the final APK
+`7dbf103df156f9de31775fe1fe83bb590793a9bcc986debba494266b55daae5d`.
+All runs used VoxLingua, Orukeet for Czech, Zipformer for English,
+live preview on, cleanup off, USB power, and no active default network.
+The new path sent the same final audio window to VoxLingua while
+Orukeet remained open. It decoded from the saved audio with that
+recognizer when the route stayed on Orukeet. The final build checks
+available memory before waiting for the capture and again before detection.
+
+| Recording | Previous Stop to committed text | First candidate / final build | Word edits in each run |
+| --- | ---: | ---: | ---: |
+| Czech | 4.538 s | 1.744 s / 1.763 s | 1 of 11 |
+| English | 0.560 s | 0.518 s / 0.557 s | 0 of 17 |
+
+All three measured runs passed live preview, Cancel, final insertion, and
+Undo. The final Czech preview arrived 10.490 s after Start. The highest
+sampled process RSS watermarks were 1,463,504 KiB, 1,265,644 KiB, and
+1,268,932 KiB respectively. One repeat without reinstalling timed out
+before the floating mic appeared. Android reported an unbound service,
+and reinstalling the final APK before the next run restored the binding.
+These runs use one device. Battery discharge and the low-memory branch
+remain unverified.
+
+A separate native test compared both final paths on identical inputs.
+The kept Orukeet route produced the same Czech result as a fresh native
+recognizer. With English input, the final language check chose Zipformer
+while Orukeet was still open. After Orukeet closed, Zipformer opened and
+matched the ordinary English result. The test required the forwarded
+language choice to avoid a second final detector call.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e voxLinguaCheck true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Reusing routed Orukeet with cleanup enabled
+
+The routed Orukeet preview publishes raw phrases. Qwen3 begins only after
+final recognition has released Orukeet. With Qwen3 1.7B selected, the
+updated path can keep Orukeet open through the final VoxLingua check and
+reuse it when the route agrees and the memory check passes.
+
+Huawei YAL-L21 exercised the floating microphone and Android editor. The
+debug relay supplied identical pinned Czech PCM twice per build. The
+configuration assigned Czech to Orukeet and English to Zipformer, with
+cleanup and live preview enabled. The phone stayed on USB with no default
+network.
+
+| Build | Stop to Use original transcript | Stop to original text committed |
+| --- | ---: | ---: |
+| Close and reopen Orukeet | 4.435 s / 4.509 s | 4.638 s / 4.714 s |
+| Keep Orukeet open | 1.782 s / 1.722 s | 1.983 s / 2.013 s |
+
+All four normalized transcript hashes matched, with one word edit in 11.
+Use original transcript kept the recognized text, and Undo restored the
+surrounding field text and caret. The updated build logged both final
+VoxLingua checks while Orukeet was open. The app APK hashes were
+`5748d317eb7b4c40b2fdd22e91ea2e30013cb05da61d0ede668eac85ede72df4`
+and `adf1ac514f24d6e4dd25c72588580dc45b9fc7fbc6779ac9030c1c9149884b77`.
+This timing covers access to the original transcript before completion
+of Qwen generation.
+
+The acoustic rerun used the built-in speaker and microphone at media
+volume 10 of 15. The original-transcript action appeared after 1.770 s,
+and Undo restored the text and caret. The strict Czech check failed with
+two word edits, including a wrong last word. A fresh Orukeet recognizer
+reproduced the editor transcript on the exact captured samples and
+production span. Starting 20 ms earlier recovered all 11 words on this
+capture. Parakeet TDT v3 also matched all 11 on the original span. The
+acoustic run measures one sentence on this setup.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedOrukeetCleanup true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Install Qwen3 1.7B alongside the models for the routed preview. Add
+`-e routedCleanupBaseline true` on the previous APK. For the acoustic
+audit, omit `-e routedPcmReplay true` and add
+`-e routedCzechEndingAudit true -e routedCzechReplayModel parakeet-tdt-v3-int8`.
+
+#### Choosing the original transcript before final recognition
+
+With text cleanup enabled, Stop now offers **Use original transcript** while
+recognition finishes. Choosing it early uses the final ASR result and skips
+the final cleanup edit. The service cancels any current cleanup work and
+continues applying the existing editor and Undo checks.
+
+On the Huawei YAL-L21, both builds routed the same debug PCM fixture through
+VoxLingua and Orukeet with Qwen3 1.7B cleanup selected. Both used the actual
+floating control and a focused Android editor. On the baseline the action
+first became available after final recognition. The candidate logged the
+tap before the final route result and skipped the final edit. Both committed
+the same normalized transcript with one word edit in 11 words. Undo restored
+the text and caret.
+
+| Measured from Stop | Baseline | Updated |
+| --- | ---: | ---: |
+| First observed original-transcript action | 1.846 s | 0.242 s |
+| Original text committed | 2.165 s | 1.819 s |
+
+These are single observations per build. The phone was on USB power with
+no default network. The replay covers the editor path using controlled
+PCM and does not measure microphone audio quality or battery discharge.
+Two additional runs on the updated build chose the original transcript
+after final recognition. Both committed the same normalized text and restored
+the field and caret with Undo. Teardown restored the APKs and settings and
+removed the temporary fixtures.
+The baseline debug APK SHA-256 was
+`48d43a9877168450697e9639f92cedf1b6b8d0e1906126ba6d88c515e9a67a3c`.
+The updated debug APK SHA-256 was
+`34efe840e0cce9fa80540f95b1b8199a43e2a725bc906d5e52e8bee4d84e2019`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedOrukeetCleanup true -e routedPcmReplay true -e routedEarlyOriginal true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Process CPU after an Orukeet preview
+
+On the USB-powered Huawei YAL-L21 with no default network, the in-app
+benchmark compared the final recognition paths in the same process.
+Both paths used the same pinned Czech PCM, verified model files, and a
+new Orukeet recognizer that had decoded the same provisional phrase.
+Timing started after that phrase and covered final routing, decoding,
+and native closure. The reopen path closed the preview recognizer,
+detected the language with VoxLingua, and opened Orukeet again. The
+reuse path checked the same audio with VoxLingua while keeping Orukeet.
+
+| Path | Elapsed time, median (range) | Process CPU time, median (range) |
+| --- | ---: | ---: |
+| Close and reopen | 4.142 s (4.069 to 4.178) | 5.384 s (5.250 to 5.444) |
+| Keep Orukeet open | 1.417 s (1.385 to 1.450) | 2.628 s (2.562 to 2.669) |
+
+One warm-up pair was excluded. Four measured pairs alternated the order
+of the two paths. All ten results picked Czech and returned the same
+transcript, with one word edit in 11. The run passed in 61.292 seconds
+on APK SHA-256
+`a1347656d551cf28e7137b153d57a95cb0ad5bd348fcfe0e8995f02cee13eff7`.
+Independent source review confirmed that both paths use the same final
+audio and timing boundaries. These times cover native finalization
+when sufficient memory was available. Microphone collection, the
+memory check, editor updates, and battery discharge are outside the
+measurement.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetReuseCpu true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#comparesProcessCpuWhenKeepingOrukeetForTheFinalRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_stop_cpu '
+```
+
+#### Unmatched language through the floating microphone
+
+With only English assigned to Zipformer and automatic fallback off, the
+Huawei recorded the pinned Czech clip through its speaker and microphone.
+Android delivered Selia Speak's localized message naming Czech. The
+focused editor kept its original text and caret, and the microphone
+returned to Ready. The following English recording showed a live preview,
+matched all 17 reference words after Stop, and could be undone. Both
+settings files matched their initial hashes after the test.
+
+The opt-in test passed twice on Huawei YAL-L21 with USB power and no default
+network. The second run captured the Czech label in the Android notification
+event and measured 0.562 s from Stop to the English insertion. This was the
+debug APK with SHA-256
+`c523cad18036708f4aaee43e3fc265ff1854507c7e2aeb47b679f8d6c29ebe0f`.
+Use the same fixtures, microphone permission, disclosure, media volume, and
+service setup as above. The negative case needs Moonshine Tiny English,
+Zipformer, and VoxLingua installed.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e unmatchedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#explainsAnUnmatchedRouteAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Busy language detector through the floating microphone
+
+The Huawei YAL-L21 played the pinned English sample through its speaker
+and recorded it with the floating microphone. The test held a repository
+lease on VoxLingua to make verification unavailable. For each of the two
+busy recordings, it observed the preview failure in the service process
+before touching Stop and confirmed that the editor and caret were still
+in their original state.
+
+Releasing the lease before Stop let final recognition select Zipformer
+and insert all 17 normalized reference words. Undo restored the original
+text and selection. Keeping the lease through Stop produced the localized
+detector error, preserved the editor and returned the microphone to Ready.
+The next recording showed a live preview and inserted all 17 words.
+The test passed over USB without a default network. Both preference files
+matched their original hashes.
+
+The updated shared-read build holds a real VoxLingua engine to occupy the
+process speech slot. Releasing it before Stop again yielded all 17 words.
+Keeping it open through Stop produced the detector error and kept the editor
+intact. The next recording inserted all 17 words with live preview available.
+The Czech and English routing check ran afterward in the same process.
+Both English transcripts matched all 17 reference words and the Czech recording
+had one word edit in 11. The harness waits for the previous editor window to
+close before the next test opens one.
+
+Use the same setup as the unmatched-language test. Stage the pinned
+`files/parakeet-en.wav` fixture and enable the service after the
+`routed_overlay stage=waiting_for_service` log entry.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e busyRoutedDetector true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#aBusyDetectorLeavesTheRecordingRunningUntilStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Alternative language detection on Huawei
+
+The same 24 FLEURS test clips and 33 held-out clips used the production
+speech gate and a final window capped at ten seconds. The optional
+`lidExportWindows` flag exported the exact float samples given to Whisper
+Base. A separate Android instrumentation APK replayed those windows through
+the INT8 [VoxLingua107 ECAPA export](https://huggingface.co/krut42/voice-lid-ecapa-voxlingua107/tree/f050aac33e6908a2da7a74f6dde9790b79b69673)
+with ONNX Runtime Android 1.27.0 and two CPU threads. The 26,602,386-byte
+graph matched the pinned SHA-256. The same two configured route labels were
+used for both detectors.
+
+| Detector | Czech, first set / holdout | English | Unconfigured clips refused | Median inference | Median process CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Whisper Base | 9/12 / 10/12 | 24/24 | 9/9 | 655 ms | 1,214 ms |
+| VoxLingua107 INT8 | 11/12 / 11/12 | 24/24 | 9/9 | 271 ms | 533 ms |
+
+VoxLingua107 identified all six Slovak clips correctly. It labeled the
+Spanish control as Galician, which still had no configured route. It missed
+two Czech clips. This covers loaded detector inference on the same samples
+over USB. Native loading, live prefix results, actual microphone routing and
+battery discharge require separate measurements.
+
+The isolated APK ran with the official ONNX Runtime library and its matching
+Java bridge. A separate packaging attempt using Selia's bundled sherpa
+library and the 1.23.2 Java bridge failed to resolve `OrtGetApiBase`.
+On arm64 the library exports the symbol at `VERS_1.27.1` and that bridge
+requires `VERS_1.23.2`.
+
+#### VoxLingua with Selia's bundled ONNX Runtime
+
+A standalone Android C probe compiled against the official 1.27.0 C API
+header and linked against the runtime in Selia's debug APK. Both arm64 and
+x86_64 builds require `OrtGetApiBase@VERS_1.27.1`. On the Huawei YAL-L21 the
+arm64 probe loaded the runtime from the installed app's native library
+directory. Its SHA-256 matched the APK copy, and the runtime reported 1.27.1
+and accepted C API version 27. The probe used one model session with two CPU
+threads and no active network. The C probe and model were staged separately
+from the app. No second runtime was needed on the phone.
+[Official Android 1.27.0 package](https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.27.0/)
+
+The probe ran each 16 kHz float32 input three times. All labels and scores
+repeated exactly. Setup and session creation took 267 to 268 ms in two
+process runs. The model and labels matched the pinned export hashes.
+
+| Input | Detected language | Czech / Slovak log probability | Inference in the second run |
+| --- | --- | ---: | ---: |
+| Czech fixture, normal trim from 2.14 s, 6.08 s long | Slovak | −0.781 / −0.613 | 177 to 204 ms |
+| Same fixture, first 10 s | Czech | −0.641 / −0.756 | 298 to 336 ms |
+| Same fixture, 800 ms of original audio added on both sides of the normal trim | Czech | −0.552 / −0.860 | 233 to 239 ms |
+| Same fixture, first 3 s from the normal trim | Czech | −0.607 / −2.037 | 85 to 87 ms |
+| Czech development clip `10168382795836113523.wav`, whole 9.12 s | Czech | −0.040 / −4.605 | 272 to 281 ms |
+| Pinned English fixture, whole 3.85 s | English | −32.335 / −25.190 | 110 to 115 ms |
+
+The first four rows vary context around one public recording. They do not
+measure whether changing the window would help Czech speakers generally or
+preserve refusal of unconfigured languages. A paired follow-up selected 12
+Czech and 12 Slovak male recordings from the pinned FLEURS development splits.
+It took the first distinct sentence IDs in filename SHA-256 order after
+filtering to 4–14 seconds. Both audio archives matched the pinned hashes.
+The compiled app `SpeechGate` produced the original final windows. The
+comparison added up to 800 ms of original audio on each side within the same
+10-second cap, or kept just the first three seconds of the original window.
+
+| Digital inputs | Window | Czech recognized | Slovak recognized | Slovak assigned to a Czech or English route |
+| --- | --- | ---: | ---: | ---: |
+| Original level | Final gate | 11/12 | 5/5 | 0/5 |
+| Original level | Final gate with context | 12/12 | 5/5 | 0/5 |
+| Original level | First 3 s of gate | 10/12 | 4/5 | 0/5 |
+| Peak normalized to 0.25 | Final gate | 11/12 | 12/12 | 0/12 |
+| Peak normalized to 0.25 | Final gate with context | 12/12 | 12/12 | 0/12 |
+| Peak normalized to 0.25 | First 3 s of gate | 10/12 | 11/12 | 0/12 |
+
+At original level the production gate rejected seven Slovak recordings before
+classification. Peak normalization passed all 24 clips, then applied the same
+window choices. The Czech median inference time increased from 257 to 297 ms
+at original level with the longer window. These are separate digital
+measurements of one detector, and the normalized measurements use the same
+speakers as the original-level measurements.
+
+A separate debug instrumentation APK also ran inside the installed Selia
+process on the Huawei. The APK contained its C JNI shim and no ONNX Runtime
+binary. In one process Zipformer transcribed the pinned English fixture
+before the shim opened VoxLingua. In another process VoxLingua ran first,
+Zipformer produced the same expected transcript, and VoxLingua opened a
+fresh session afterward. Both orders returned Czech for the padded Czech
+fixture and English for the English fixture. The shim counted one loaded
+ONNX Runtime instance, version 1.27.1. Android reported no active network
+before and after the two tests. All arm64 shim ELF load segments had 16 KiB
+alignment. This does not exercise shipping this shim in Selia's APK.
+
+Opus's source review noted that a correct first-three-second label can be
+replaced by an incorrect final label with the unpadded test window. Only
+the link step ran for x86_64, and the phone stayed on USB.
+
+#### VoxLingua in the Android model catalog
+
+VoxLingua107 INT8 is an optional detector under **Advanced settings**. The
+model repository downloads and verifies the ONNX graph and ordered labels.
+The Android build links the small JNI bridge to the exact ONNX Runtime that
+sherpa-onnx already ships. The debug APK and release bundle contain one ORT
+library per ABI. The debug shims are 7,976 bytes on arm64 and 8,216 bytes on
+x86_64 before ZIP compression. Both require `OrtGetApiBase@VERS_1.27.1`
+and have 16 KiB ELF load alignment. Both builds include the ONNX Runtime
+MIT notice. [Android 16 KiB alignment guidance](https://developer.android.com/guide/practices/page-sizes)
+
+For VoxLingua, final routing can add up to 800 ms of original audio on each
+side while preserving the 10-second cap. The cap also lets a prepared
+10-second route reuse the same final window. The speech recognizer still
+receives the normal speech-gated audio. A final window shorter than one
+second receives no extra context and returns no label, so the configured
+automatic fallback can apply. A live preview gets another language check
+only when at least one second of unpadded context was added. A regression
+case keeps the live result when only the added context would cross that threshold.
+
+On Huawei, the instrumented case downloaded the catalog pack, exercised
+a native open failure, accepted the one-second input boundary, rejected
+input above ten seconds, and routed Czech and English to Orukeet and
+Zipformer. The case passed again without a default network. After the
+detector closed, both speech recognizers opened and transcribed normally.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e voxLinguaCheck true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Use the pinned Czech and English WAV fixtures and installed Orukeet and
+Zipformer models. Add `-e downloadMissingModels true` for the initial model
+install over the network. The dashboard routing test accepts
+`-e savedRoutingDetector voxlingua107-ecapa-int8-lid` to select VoxLingua.
+
+On the same build and without a network, the dashboard persisted the chosen
+detector and Czech and English routes. Both the VoxLingua and Whisper Base
+cases routed Czech, English, Czech to Orukeet, Zipformer, Orukeet and produced
+one, zero, and one word edits. The saved preference file hash matched before
+and after the tests. Each detector ran one sequence with the pinned WAV
+samples. Elapsed time from the start of final recognition, including model
+verification, initialization, and transcription, was 4.33 to 4.42 s for
+Czech and 2.31 s for English with VoxLingua. Whisper Base took 5.66 to 5.81 s
+for Czech and 3.67 s for English. These are individual timings on USB power.
+
+The detector workload replay used the same English prefix and final PCM
+for both models with the network disconnected. In the two runs per model
+that kept the model verification lease across both detections, VoxLingua
+used 1.06 s of process CPU and 0.67 s elapsed. Whisper Base used 3.95 to
+3.99 s of process CPU and 2.83 s elapsed. These times include verification,
+two detector opens and both inferences. They measure process work on USB
+power. They do not establish battery discharge or savings during live speech.
+
+With `-e savedRoutingMicrophone true`, the dashboard replay recorded the
+public fixtures through the Huawei speaker and microphone at media volume
+10 of 15. Both runs routed Czech, English, Czech to Orukeet, Zipformer,
+Orukeet. The first run had one, zero, and one word edits. The run after
+the final-preview guard change had zero, zero, and two word edits, and
+took 4.79 to 4.82 s for Czech and 2.49 s for English from entry into final
+recognition. Android reported no default network and both runs restored
+the original settings. The replay exercises recording and final routing,
+with the floating service disabled. It does not exercise a person's voice,
+editor insertion, or battery discharge. x86_64 has build and ELF evidence only.
+
+#### Floating microphone routing and placement
+
+On the Huawei YAL-L21 (Android 10), the real accessibility service ran
+against two native editor fields with Gboard and no default network.
+The phone played the pinned English and Czech fixtures through its speaker
+at media volume 10 of 15, with 10 and 14 dB of gain respectively. Text cleanup
+was off. The timings below start at the Stop tap and end when Undo is
+available after insertion.
+
+| Configuration | Language | Text before Stop | Word edits | Stop to commit |
+| --- | --- | --- | ---: | ---: |
+| VoxLingua → Zipformer | English | Yes | 0 | 1.24 s |
+| VoxLingua → Orukeet | Czech | No | 1 | 4.77 s |
+| Nemotron, automatic | English | Yes | 0 | 1.87 s |
+| Nemotron, automatic | Czech | Yes | 3 | 1.04 s |
+
+Each case preserved the surrounding text and second field. Undo restored the
+original text and caret. At lower playback gain, the routed tests sometimes
+returned no usable language or no speech, preserving the field. At the higher
+gain no case appended a spurious `/stop` fragment. These are individual
+acoustic replays on USB power. They do not measure battery discharge, a
+person's voice, or word error rate across a corpus.
+
+Dragging the compact button in a real editor saved distinct portrait and
+landscape locations. Rotating back and forth restored both. Android reported
+a touch target of 144 physical pixels at a density of 3.0, or 48 dp.
+
+**Appearance → Place and resize microphone** opened Gboard automatically on
+the same Huawei in both orientations. Android reported the Selia placement
+field as the input target. In portrait the actual button could be dragged
+over Gboard's microphone control. Pulling the real resize handle changed
+its size from 70% to 115%. After moving the landscape button and returning
+to portrait, the portrait placement was restored. Android's audio log
+reported no new Selia recording during the tap, drag or resize.
+With rotation locked to portrait, closing the final landscape screen
+using **Done** restored the original rotation and hid Gboard.
+On a later build, the physical Huawei opened placement at `ROTATION_270`,
+switched to `ROTATION_0` with the system keyboard visible, then returned
+to `ROTATION_270` after **Done**. The test restored the phone's original
+system rotation settings. Android lets device manufacturers swap the
+default quarter-turn mapping.
+[Android display rotation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/wm/DisplayRotation.java#403)
+
+`DashboardInstrumentedTest#placementKeepsItsEditingOrientationAndReturnsToTheEntryRotationAfterRecreation`
+recreates the activity while the system keyboard is open. The opt-in run takes
+`-e placementRecreation true` and `-e placementEntryRotation 0` (portrait) or
+`3` (reverse landscape) on Huawei YAL-L21. Before the fix, one run lost the
+editing rotation and the other failed to restore the entry rotation. The fixed
+debug APK (SHA-256 `2cd0566a99df7ade76f00e362b6bf3f4d4d0c47a8f719193e2792f52a053d659`)
+passed both directions, `0 → 1 → 1 → 0` and `3 → 0 → 0 → 3`. The keyboard
+reopened after recreation and closed on **Done**. The activity restored its
+previous orientation policy and soft input mode. Both runs restored the phone's
+rotation settings and left the app preference files byte-identical.
+
+#### Focus lookup during live dictation
+
+In two diagnostic builds, one before and one after the focus change, the
+Huawei replayed the same 5.35 s English speaker fixture into the in-app
+practice field. Both runs used Zipformer, Gboard, media volume 10 of 15, and
+no default network. The previous lookup examined Gboard before the editor.
+One keyboard lookup took 1,987 ms, including the root and focus queries.
+Choreographer reported skips of 121, 92, and 35 frames during that replay.
+With lookups restricted to the input-focused editor window, the maximum
+of 52 measured queries was 17 ms and Choreographer issued no skip warning
+in the same replay. The last pre-Stop capture showed the full transcript,
+compared with the first word in the previous run.
+
+The debug APK without timing logs also put a live preview and final text
+at the caret in a separate Android app with two native text fields. Undo
+restored the first field and its caret, and the second field was unchanged.
+The Robolectric regression fails on the previous implementation because the
+microphone stays visible over an editable window after a noneditable dialog
+takes input focus. The comparison is a single replay per diagnostic build.
+It does not measure frame time distributions or battery discharge.
+
+#### Contextual text cleanup on Huawei
+
+The opt-in Qwen3 1.7B test supplies text directly to the production cleanup
+engine. The prior model instructions returned a single word from the
+reported Czech sentence and dropped words in two control sentences. The
+updated instructions kept those sentences complete, repaired `na úterí`
+to `na úterý`, corrected `in the mourning` to `in the morning` in context,
+and preserved the intentional literal `/stop`. The final prompt passed six
+of seven contextual cases. The strict Czech case still failed because
+`napalované` remained where the reference expects `naplánováno` or
+`naplánované`. The separate native correction test passed all seven checks,
+including replacing the utterance with `OK` and retaining only the requested
+words in Czech and English literal dictation.
+
+The runs used USB power. The revised 1.7B run took 27.8 s on the first
+case including model initialization and about 13 to 16 s on the measured
+warm cases. One snapshot during the 1.7B prompt trials showed 3.1 GiB of
+process PSS and Android reported critical memory pressure. A separate
+snapshot during the correction regression reported 3.1 GiB total, including
+2.9 GiB attributed to graphics. These are text-only measurements on the
+Huawei. They do not establish live contextual cleanup latency or battery use.
+
+A follow-up on the same Huawei replayed all seven contextual cases in
+Qwen3 1.7B with the same decoding settings. The original still passed six.
+Changing both the instructions and the Czech example repaired the verb but
+left `na úterí` and changed the valid CD sentence to `Archivní CD bylo
+naplavené v dílně`. Changing only the instructions reproduced the original
+miss. Changing only the example repaired the verb, preserved the CD
+sentence and generated the invalid form `na úterci`. The original
+instructions and APK were restored after the comparison.
+
+The later build at APK SHA-256
+`1467f959313f45a694ee416b2f80def69ac2da7281af4c3f02980abf754f994b`
+ran each of `cs_weekday` and `cs_literal_command` in a separate process
+with no default network. Qwen3 1.7B reproduced the verb miss in 43.43 s
+including model initialization, and returned `/stop` exactly when
+dictated as literal text. These checks supplied text directly to cleanup.
+
+On a fresh offline Huawei run, Qwen3 1.7B with the original examples again
+passed six of seven cases. The first case took 27.91 s including model
+initialization. Later cases took 12.61 to 15.63 s. Two single-inference
+examples were tested separately on the first case. An electricity-meter
+example produced `napalované na úterí`. An example contrasting legitimate
+DVD burning with scheduled vaccination produced `napalované na úterci`.
+Both lost the original weekday correction, so the original app APK was
+restored.
+
+The extended cases found the same verb error with the language hint
+omitted and with `na úterý` already correct in the input. The engine also
+left `vodu z plamene` where the surrounding sentence describes a spring.
+It preserved the legitimate candle flame, an exact date and amount, and
+an ambiguous binoculars sentence. These checks use supplied text. They
+do not establish microphone-to-editor behavior or battery discharge.
+
+Qwen3 0.6B ran the same cases with the original instructions and passed
+three. It left the original verb and the English homophone unchanged,
+replaced the meeting with a training session in the automatic-language
+case, and removed the slash from literal `/stop`. This comparison used
+text inputs on USB power.
+
+A test-only second pass used a fresh conversation on the same loaded
+Qwen3 1.7B GPU engine and could propose one replacement for an unchanged
+word. On the offline, USB-powered Huawei, the first pass satisfied three
+of the six extended checks. The recheck satisfied one of six. It left all
+three required repairs unresolved, kept the date and `847 Kč` intact, and
+changed `plamene` to `plamenné` in the valid candle sentence and `souseda`
+to `soused` in the ambiguous sentence. It added 5.52 to 7.94 s per case
+after the first pass. An exact literal `/stop` control skipped the recheck
+and passed. The app continues to use a single cleanup pass.
+
+An opt-in single-pass span experiment asked Qwen3 1.7B to return one exact
+replacement span, keep the input, or extract the requested literal quote.
+The evaluator rejected nonunique source text and changes to digit groups.
+On the offline Huawei, the shorter prompt passed 4 of 15 text cases.
+It passed 3 of the 13 cases also used in the recorded production run
+(9 of 13). It preserved the reported dialogue and valid CD sentence, but
+left the introductory words before literal `/stop` and failed all three
+variants of the Czech scheduling repair. After 14.057 s of initialization,
+individual cases took 9.134–13.563 s. The experiment is confined to tests.
+
+Use `-e contextualIndependent true` to select six cases covering a spring
+and a flame, a date and amount, ambiguous text, reported dialogue, and a
+spoken-word repair next to a time. This mode checks that the selected inputs
+are absent from the instructions and examples loaded for the run. Use the
+same flag for the baseline and the candidate. Combine it with
+`-e contextualAll true` to check the full suite against the loaded prompt.
+
+The pinned Gemma 4 E2B export ran the same span experiment on the offline
+Huawei GPU. Six of the 13 shared cases and seven of all 15 passed. The earlier
+full-passage Gemma run passed 11 of the 13 shared cases. The span experiment
+kept both exact literals and the date and amount. It missed the intended
+verb in all three scheduling cases and changed the ambiguous sentence.
+Initialization took 55.346 s. The 15 edits took 4.840–10.328 s each, with a
+7.357 s median after initialization.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualHoldout true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualHoldout true -e contextualRecheck true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualAll true -e contextualSpanEdits true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+On the offline Huawei on USB, the same seven text cases rejected three
+single-pass prompt variants. Times are from one run per prompt. First-case
+timing starts after file verification and includes loading the model. The
+warm median uses the other six cases.
+
+| Prompt | Cases passed | First case | Warm median |
+| --- | ---: | ---: | ---: |
+| Production | 6 of 7 | 28.13 s | 13.86 s |
+| Shorter instructions and a Czech scheduling example | 5 of 7 | 28.20 s | 13.66 s |
+| Czech instructions without examples for an empty draft | 4 of 7 | 22.73 s | 8.70 s |
+| Added example contrasting DVD burning with scheduling | 6 of 7 | 30.09 s | 16.38 s |
+
+The shorter instructions repaired the verb but wrote `na úterků` and changed
+the CD sentence to a scheduling statement. The Czech instructions left the
+verb and the English homophone unchanged and kept the introductory request
+before `/stop`. The DVD example still left the verb unchanged. The production
+prompt and debug APK were restored.
+
+#### Bounded thinking on the installed Qwen3 1.7B
+
+The offline Huawei YAL-L21 compared the production prompt with a 48-token
+thinking budget on the same loaded GPU engine. Both used the pinned INT4
+weights, the same examples and greedy sampling. The probe alternated which
+mode ran first. The thinking mode removed `/no_think` and used the Qwen3
+thought channel delimiters from the pinned runtime.
+[LiteRT-LM 0.19.0 Qwen3 metadata](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.0/models/qwen3/LlmMetadataProto.pbtext#L91-L95)
+
+Both modes passed two of four cases. Both kept `/stop` and the valid CD
+sentence, and neither repaired the spring sentence. Production corrected
+the weekday but left the wrong verb. The thinking mode returned a response
+the existing edit parser rejected for that sentence. With the engine
+already loaded, the thinking mode took 21.17 to 24.90 s, adding 6.71 to
+7.38 s per case. These are text probes under USB power. The app continues
+to use the production prompt and decoding settings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualThinkingBudget 48 -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Comparing contextual editing models
+
+Huawei YAL-L21 ran all 13 fixed Czech and English text cases per model with
+USB power and no default network. Each case started with an empty draft.
+Exact checks covered literal output such as `/stop`, and the other checks
+allowed the listed equivalent wording and optional final periods.
+
+| Model | Accepted cases | First edit including initialization | Median of the next 12 edits |
+| --- | ---: | ---: | ---: |
+| Qwen3 0.6B | 6 of 13 | 15.85 s | 6.04 s |
+| Qwen3 1.7B | 9 of 13 | 41.76 s | 14.24 s |
+| Qwen2.5 1.5B, GPU | 10 of 13 | 75.66 s | 18.28 s |
+| Gemma 4 E2B, GPU | 11 of 13 | 63.76 s | 8.05 s |
+
+Both Qwen3 runs used the production engine configuration and completed with
+failed assertions. Qwen3 1.7B preserved literal `/stop`, corrected the
+weekday in the scheduling sentence and retained the incorrect verb in all
+three variants. It also missed the context-dependent repair of `plamene`
+to `pramene`. Qwen3 0.6B also removed the slash in the literal case and
+changed a meeting to a training session. Qwen2.5 fixed the weekday and
+verb in all three variants. It copied the wrong quoted words from the prompt,
+changed a valid sentence about burning a CD, and missed the spring repair.
+Its GPU engine initialized in 56.55 s and the first edit took another 19.11 s.
+Gemma corrected all three scheduling variants and preserved both literal
+requests. It changed the valid CD sentence and missed the spring repair. Its
+GPU engine initialized in 53.67 s and the first edit took another 10.09 s.
+These timings cover editing supplied text after model verification.
+
+Removing the final Czech scheduling example or replacing it with one that
+contrasts burning a file to disk and scheduling a review gave the same
+outputs across all 13 Gemma cases. Both versions preserved the CD sentence
+and passed 8 cases. They missed all three repairs of the scheduling sentence,
+the weekday correction in automatic language mode, and the spring repair.
+Their warm edit medians were 7.92 and 7.96 s. Both reused Gemma's GPU cache
+from the earlier run and initialized in 4.97 and 3.82 s, respectively.
+
+A paired Gemma 4 E2B GPU run on the offline, USB-powered Huawei used the
+same full-passage proposal with and without a second conversation that
+judged the change. Both variants passed 12 of 15 text cases. The judge
+accepted all nine changed proposals, including the incorrect rewrite of
+the valid CD sentence. It left the missed spring and signature repairs
+unresolved. It also accepted both seeded errors, changing 18 to 19 hours
+and dropping a negation. The judge added a median of 2.868 s across
+the nine judged cases. GPU initialization took 55.339 s. The test failed
+three text checks and both seeded controls. This variant stays confined
+to instrumentation.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualAll true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+For an alternative, stage its exact `.litertlm` file in
+`files/cleanup-candidates/<model-id>.litertlm` inside the debug app. Use
+`qwen25-15b` or `gemma-4-e2b` as the model ID. The test checks size and
+SHA-256 before opening the GPU engine and uses a separate model cache.
+It keeps the editing examples, sampler and response parser. It removes the
+Qwen3-specific `/no_think` line and keeps thinking disabled.
+Run Gemma with `-e contextualLastExample drop` or
+`-e contextualLastExample contrast` to repeat the example comparisons.
+To repeat the paired proposal check, use `-e semanticModel gemma-4-e2b`,
+`-e contextualIndependent true`, and `-e contextualVerifyProposal true`
+with the same `contextualAll` invocation.
+
+The newer Qwen3 1.7B INT8 GPU export was tested with the production prompt
+and sampler. Its file was verified at 1,754,890,240 bytes and SHA-256
+`e40599625f3e446d6522674586a40566d6a3a117af608f6e9ea46ac86d326461`.
+[Pinned INT8 export](https://huggingface.co/litert-community/Qwen3-1.7B/blob/ebb4eef4c07c0ecf019fa3cf7b501771d44ca21f/Qwen3_1.7B.litertlm)
+
+On the Huawei with LiteRT-LM 0.19.0 and no default network, the GPU engine
+initialized in 68.277 s with a fresh cache and 6.649 s with that cache reused.
+Both instrumentation processes died during the first edit without returning
+text. Android recorded process PSS around 3.1 GiB in both runs. The cause of
+the process deaths is unverified. This phone reports less than 6 GiB of RAM,
+below the minimum for the app's CPU cleanup path. There is no accuracy result
+for this export on Huawei.
+After removing the test export and its cache, the installed INT4 model
+passed the exact `/stop` regression in a fresh process in 27.674 s total.
+
+To reproduce the GPU probe, stage the pinned file as
+`files/cleanup-candidates/qwen3-17b-int8.litertlm` and run:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e semanticModel qwen3-17b-int8 -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+[Qwen2.5 download](https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/tree/60257f9f1d00ca1f24cc5ce3b829b4139be1ca2b) |
+[Gemma download](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/2e12bfd869b2962984f97a1f2a26807316d534cc)
+
+#### Contextual cleanup through the floating microphone
+
+The opt-in editor test replays the same synthetic Czech WAV twice through the
+phone speaker and captures it with the microphone. It uses direct Orukeet
+with live preview, then enables Qwen3 1.7B for the second pass. It checks for
+the spoken error in the raw previews and the committed text with cleanup off.
+With cleanup on, it checks for the complete corrected sentence. Both passes
+check the existing prefix, suffix, caret, and Undo. It logs timing and match
+flags only. Separate microphone captures can vary.
+
+On Huawei YAL-L21 with USB power and no default network, both previews showed
+`napalované`. The control committed the spoken error in 0.985 s after Stop.
+With Qwen3 1.7B selected, the editor still contained the error after 30.366 s.
+Undo restored the original text and caret in both passes. The test therefore
+failed the contextual repair assertion. These are one pair of timings on
+the APK with SHA-256
+`594de0455422c51fc58b3a0b129aff51b2ea57009b4e1505565fa146d1e6e8c5`.
+
+Two current-build runs on the same Huawei reproduced the failed full
+repair. With cleanup enabled, the field kept `napalované` and committed
+30.687 and 30.715 s after Stop. The second result contained `na úterý`.
+An independent capture without cleanup also contained `na úterý`, so
+the correct weekday does not establish an effect from cleanup. That
+control committed 0.490 s after Stop.
+
+With `contextualKeepOriginal true`, the test tapped **Use original
+transcript** while cleanup was running. The next editor read confirmed
+the original transcript 228 ms after the tap and 866 ms after Stop.
+Undo restored the prior text and caret. Both app preference hashes
+matched their pre-test values. These runs used USB power and no default
+network. The debug APK SHA-256 was
+`3cfc96fc8df5a2fcdff8c97f0d4c9d6c66c891e9a9cd2d41bb2b4c54db5e3c1a`.
+
+Use a 16 kHz mono PCM WAV containing `Kácení bylo napalované na úterí.`
+The source was generated locally with the installed Microsoft Jakub
+`cs-CZ` voice through `SynthesizeTextToStreamAsync`. Save the returned
+stream directly to preserve the original WAV header. Its duration is 3.110 s.
+The test adds half a second of silence before it and one second after it.
+Place it at `files/context-cleanup/cs-weekday.wav`. Its SHA-256 is
+`08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a`.
+[Windows speech synthesis](https://learn.microsoft.com/en-us/uwp/api/windows.media.speechsynthesis.speechsynthesizer)
+
+Install Orukeet and Qwen3 1.7B, grant microphone access, accept the accessibility
+disclosure, and set an audible volume. On Huawei Android 10, start with the
+service off. Enable it once the log reports `stage=waiting_for_service` and
+return to the test editor. The test restores its saved dictation settings
+after the run if they still match the test's configuration.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#cleansCzechRecognitionErrorsAfterStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+Add `-e contextualOverlayPhases true` to record verification, initialization,
+and editing times in separate fields for the final cleanup. This debug probe
+reports durations only and does not keep the engine loaded for another take.
+With this flag, the offline Huawei took 1.198 s for file verification,
+13.205 s for initialization and 15.672 s to edit the recognized text.
+The field committed 31.950 s after Stop. It contained the corrected weekday
+and the original incorrect verb, so the full-repair assertion failed again.
+
+The direct Orukeet path now starts verification of the enabled cleanup model
+after speech is detected and the recognizer is ready. The comparison used one
+debug APK on the offline Huawei on USB power. Add
+`-e contextualOverlayDeferVerification true` to defer the check until Stop
+for the control. The test replayed the same pinned audio in four runs, with
+the control first and last. Each pair below lists the two observations.
+
+| Measurement | Deferred to Stop | Started during recording |
+| --- | ---: | ---: |
+| Verification after Stop | 1.186 s, 1.253 s | 0.138 s, 0.018 s |
+| Stop to editor commit | 31.146 s, 30.627 s | 29.369 s, 29.344 s |
+
+The last run in each mode logged the first raw preview at 5.361 s with the
+deferred check and 5.375 s with the concurrent check, timed from the Start
+action. The four final edits preserved the weekday and the incorrect verb.
+The accuracy assertion continues to report the missing contextual repair.
+These are timings from reproduced speaker-to-microphone inputs.
+
+With the concurrent check active, the `contextualKeepOriginal` run also
+passed. The original transcript committed 296 ms after the touch, or 768 ms
+after Stop, and Undo restored the original field and caret.
+
+The same debug APK, SHA-256
+`5748d317eb7b4c40b2fdd22e91ea2e30013cb05da61d0ede668eac85ede72df4`,
+passed the saved-routing dashboard test with VoxLingua and the physical
+microphone on the offline Huawei. The two manual switches selected Orukeet
+and Zipformer with two and zero word edits. VoxLingua then detected Czech,
+English, and Czech, and the configured models made zero, zero, and one word
+edit respectively. Final recognition took 4.763 s, 2.450 s, and 4.815 s
+for the routed clips, including verification and model startup.
+
+#### Restoring the original transcript after cleanup
+
+The editor test records one synthetic English clip twice with direct Orukeet.
+The first pass checks the recognized script and the absence of the recovery
+button. The second enables Qwen3 1.7B and checks the cleaned words. It taps
+**Use original transcript** by screen coordinates and checks the recovered
+words, surrounding text, and caret. **Undo** must then restore the
+pre-dictation text and caret. Word comparisons ignore case and punctuation.
+The two microphone captures can vary. The raw checks accept one word edit
+and require the complete ending.
+
+The test passed on a USB-powered Huawei YAL-L21 with no default network.
+Cleanup committed in 29.099 s after Stop. The editor showed the original
+dictation 261 ms after the touch event was sent. The original dictation
+settings and accessibility state were verified after the run. The APK
+SHA-256 was
+`47599799017218392abb4d7f6001540bc9c9d0e5fbcbeaf31db7533fdf9d2c0a`.
+This measures one English case based on an existing prompt example. An
+earlier `Never mind, just say OK` acoustic control kept the restart in the
+cleaned output. That case failed the correction assertion.
+
+The current test starts with `selected` highlighted in `Before selected After`.
+It checks the words, surrounding text and caret after recovery. **Undo** must
+restore the original text and the exact selection at offsets `7..15`. A second
+cleanup pass moves the caret after the cleaned text appears. Both recovery
+and Undo controls must disappear while the editor text stays intact.
+
+Both cases passed on Huawei with USB power and no default network using the
+debug APK with SHA-256
+`2cd0566a99df7ade76f00e362b6bf3f4d4d0c47a8f719193e2792f52a053d659`.
+Across three successful cleanup passes, Stop to insertion took 28.562 to
+29.958 s. The two successful physical recovery taps showed the original text
+156 and 243 ms after the tap was sent. App preferences matched their original
+hashes after the run. These timings cover one pinned English fixture.
+
+Stage the 16 kHz mono PCM WAV as `files/raw-english-restart.wav`. Generate
+`Write exactly the words cancel the appointment.` with Microsoft David
+Desktop at rate −1 using Windows `System.Speech`. The reference clip is
+3.585 s with SHA-256
+`c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab`.
+Use the same installed models, microphone permission, accessibility
+disclosure, and Huawei service setup as the preceding test.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e rawRecoveryOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#restoresOriginalTranscriptAfterCleanupAndKeepsUndo' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Showing the transcript while cleanup runs after Stop
+
+On Huawei YAL-L21 with no default network, the normal floating microphone used
+VoxLingua to select Orukeet for the same English fixture. Live preview was on.
+The field still contained its original text immediately before Stop because
+the test route only transcribes after Stop. The previous APK failed the check
+for a visible transcript while the processing control was showing.
+
+On the updated debug APK (SHA-256
+`2dd604e63fde4da614e5754f4bed99cba8908cc636113ea2d0f460c71ef42b10`), the
+transcript appeared after 4.248 and 4.584 s from Stop with Qwen3 1.7B enabled.
+The first recording committed the cleaned text after 33.106 s and passed the
+original transcript and Undo checks. Cancelling the second restored the
+original text and caret. A separate test delayed an accepted editor write
+until after the acknowledgement timeout. When the editor released the write,
+Selia restored the original text and caret. The delay was controlled by the
+debug test editor, which is absent from the release manifest. These are timings
+for one synthetic fixture played through the physical speaker and microphone.
+The selected-text recovery test also passed on the same build, including Undo
+restoring the selection and moving the caret dismissing the recovery controls.
+
+The current test uses Parakeet TDT v3 for English because it transcribes
+after Stop with Live Preview on. On the final APK in
+[Orukeet with batch routes](#orukeet-with-batch-routes), the Huawei
+speaker-to-microphone check passed. Raw text appeared at 4.009 s and
+4.938 s after Stop while Qwen3 1.7B cleanup was running. The cleaned
+English text committed at 33.262 s. Use original transcript, Undo and
+Cancel during processing restored the expected text and caret.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e previewAfterStopOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#showsBatchTranscriptWhileCleanupRuns' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e delayedStopPreviewOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#restoresTheEditorWhenBatchPreviewAcknowledgementTimesOut' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### A final editor write after its acknowledgement deadline
+
+The Huawei replayed the pinned English fixture through its speaker and
+microphone with no default network. VoxLingua selected Orukeet and the app
+sent the result to the focused debug editor. The editor accepted the final
+write, then applied it after 1,300 ms, beyond the one-second acknowledgement
+window. On the baseline the Copy dialog appeared and the late insertion
+remained in the field after dismissing it.
+
+The updated APK (`0885380d3709a60309574ee35926d723873c65bc4da520084e723706d5e2b629`)
+observed the late write in the same field. The test checked the original text
+and caret before dismissing Copy, and confirmed the dialog still displayed the
+recognized words. Settlement uses a second one-second window and checks field
+ownership throughout. The delayed-write fixture is present in the debug build
+for this test.
+
+In isolated routing controls, both APKs selected Orukeet for Czech and
+Zipformer for English, inserted text, and restored the editor with Undo.
+The baseline made one Czech word edit and the updated build made zero.
+English matched on both. In two combined runs after the delayed-write case,
+the updated APK made one Czech edit at the end of the sentence and missed
+the strict Czech phrase check. The delayed-write test passed both times.
+Those results cover the pinned speaker fixtures on this phone.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e delayedFinalWriteOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#rollsBackALateFinalWriteBeforeOfferingCopy' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### A live preview that exceeds the field limit
+
+On Huawei YAL-L21 with no default network, Zipformer transcribed the pinned
+English fixture from the built-in speaker and microphone into the floating
+dictation session. The multiline test editor held 100,000 characters and
+reported no length limit to Android accessibility. The baseline service
+cancelled recording when the preview exceeded Selia Speak's field limit.
+The Stop control disappeared before the test could request a final result.
+The baseline debug APK SHA-256 was
+`efb8d04bcbc098c1e4b89ec953817f9ce04ae8dda8a4957040961443b92bdd28`.
+
+On the updated debug APK
+`54f628c29a0d63a9513f739cae478e3c9ee8392ec019bf0956c3a608dd6bd3cb`,
+Stop remained available. The Copy dialog contained all 17 normalized
+reference words. Dismissing it kept the original 100,000 characters and
+caret. The control case with an editor-reported limit of 12 characters also
+passed. Both cases dismiss the dialog without writing to the clipboard.
+
+On the same APK the floating dictation test routed English, Czech and
+English to Zipformer, Orukeet and Zipformer. Both English transcripts
+matched their references. Orukeet made two edits in the 11-word Czech
+reference, including the last word, so that accuracy check failed.
+With the Czech assignment changed to Parakeet TDT v3, a separate speaker
+playback run selected the three configured models and matched all 45
+reference words. Both runs restored the editor and caret through Undo.
+These are separate microphone captures of two pinned source clips.
+The dashboard test also selected models in the catalog, saved the bilingual
+preset with the Parakeet assignment, recreated the activity and verified
+native transcription from the saved routes using the pinned WAV samples.
+It passed on the same phone without a default network. Both preference
+files matched their original hashes after testing.
+
+Stage the pinned `files/parakeet-en.wav` and use the same service setup as
+the [floating routing check](#czech-and-english-routing-through-the-floating-microphone).
+Use `appFieldLimit true` for the multiline editor. Omit it for the
+editor-reported limit.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e limitedStreamingField true -e appFieldLimit true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsStreamingWhenAnEditorCannotFitThePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Library comparison behavior
+
+The language filter can require several languages at once. On the Huawei,
+applying Czech and English with Gboard open reduced the speech model list
+from 11 entries to seven. The Apply and Cancel buttons stayed above the
+keyboard. The dashboard tests also exercise cancelling an edit to the filter,
+both measured grades on Orukeet, and speed sorting with a single language.
+The settings files matched their original hashes after the tests.
+
+The public T3 Code browser supports several language filters, comparison by
+size, accuracy or reference hardware speed, and sample recording for the
+active model. Its local catalog is generated from Handy and uses pinned
+desktop GGUF files. Selia uses the same comparison concept with Android
+measurements and keeps model tests separate from activation.
+[T3 Code browser](https://github.com/pingdotgg/t3code/blob/533019332e149b2fc31021483bbc63c5c0677a49/apps/web/src/components/settings/speechModelBrowser.ts) |
+[Catalog generation](https://github.com/pingdotgg/t3code/blob/533019332e149b2fc31021483bbc63c5c0677a49/apps/server/scripts/speech-catalog.ts)
+
+Speed and accuracy sorting require a selected language and a shared test
+protocol. Speed additionally requires the same reference device. Measured
+cards identify that device and label the timing as decode time. A model trial
+passes its own model and language to a temporary local session while preserving
+dictation settings. The architecture review also identified
+same-utterance bilingual capture, native runtimes on target Galaxy devices,
+unplugged battery trials, and cold and warm end-to-end cleanup latency as
+gates for a whole-app score.
+
+The six catalog recognizers were replayed in separate processes on Huawei
+using the original 24 clips and manifest from the comparable benchmark
+above. Orukeet decoded each clip twice, with identical normalized results
+between repeats. The others decoded once. All summary thermal statuses
+were 0. Decode time per 30 seconds uses total decode time divided by total
+audio duration, multiplied by 30. These are whole-file measurements with
+the model loaded and USB connected.
+
+| Model | Czech WER / decode seconds | English WER / decode seconds |
+| --- | ---: | ---: |
+| Orukeet v0.1.0 INT8 | 20.53% / 3.08 s | 15.00% / 3.01 s |
+| Parakeet TDT v3 INT8 | 26.84% / 5.87 s | 11.92% / 5.87 s |
+| Parakeet TDT v2 INT8 | Unsupported | 4.62% / 5.82 s |
+| Zipformer English INT8 | Unsupported | 31.92% / 3.33 s |
+| Whisper Base INT8 | 82.63% / 11.78 s | 8.85% / 7.17 s |
+| Nemotron 3.5 Streaming 560 ms INT8 | 33.16% / 14.92 s | 14.23% / 14.74 s |
+
+### Expanded English models on Huawei
+
+On Huawei YAL-L21 with Android 10, `ExpandedSpeechModelsInstrumentedTest`
+downloaded and verified Parakeet Unified 560 ms INT8 (663,048,978 bytes)
+and Moonshine Tiny Quantized (44,256,550 bytes) through `ModelRepository`.
+Both transcribed the pinned English fixture at `files/parakeet-en.wav`.
+Parakeet returned a nonempty hypothesis before Stop and the same final result
+from chunked audio and whole-file playback. This checks inference on one
+public fixture. It provides no model grade, battery measurement, or overall
+device performance rating.
+
+### In-app Test mode on Huawei
+
+The 12-case Huawei Android 10 suite checked the dashboard, the two new
+recognizers, and the Orukeet trial. It verified that the practice field and
+model trial action stay hidden until Developer options enables Test mode,
+that the setting survives activity recreation, and that disabling it discards
+the practice draft. The trial used the real microphone and the phone speaker
+to replay the pinned English fixture through Orukeet. The default dictation
+model was Zipformer, and the saved dictation configuration matched before
+and after the test. The suite also verified appearance persistence.
+
+After renaming the catalog to Models, four cases passed again on Huawei with
+Wi-Fi off and Android reporting no default network before and after the run.
+They covered the real-microphone Orukeet trial, the Orukeet fixture replay,
+and both newly installed English recognizers. The catalog heading was also
+inspected on the device. Wi-Fi and media volume were restored afterward.
+
+### Saved model choices and language routes on Huawei
+
+The debug APK with SHA-256
+`b200b20f942abb1b799eac28bdf6a2c47b133379beeca9f7f2ae07662576bc1a`
+ran on the Huawei YAL-L21 with Android 10. Android reported no default
+network before and after the two-case run. The dashboard test selected Orukeet
+and then Zipformer in the model library. From the dashboard it selected Whisper
+Base, saved both routes and enabled routing. It read the persisted settings after activity
+recreation and fed pinned Czech, English and Czech audio to `DictationRecognition`.
+Each Czech clip selected Orukeet and had one word edit. The English
+clip selected Zipformer and matched all 17 words. The separate detector replay
+matched these outcomes. The test restored the original settings and Wi-Fi
+was reconnected after the run.
+
+Complete onboarding before running the dashboard case. Stage the two pinned
+fixtures, install the three models, and disable the floating microphone service.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e savedRoutingDetector whisper-base-lid -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+From entry into final recognition on this run, manual Orukeet took 4.36 s and
+manual Zipformer took 2.12 s. Recognition with the detector took 5.41–5.56 s
+for Czech and 3.45 s for English. These times use prerecorded audio and include
+model verification and initialization. The run did not exercise floating
+microphone capture, editor insertion or battery discharge.
+
+Add `-e savedRoutingMicrophone true` to record the same fixtures through the
+production microphone capture path. Grant microphone access in the normal
+setup flow and make the phone speaker audible. The case still requires the
+expected model and route for every recording. It logs the detector label, actual
+route, and word edits before checking them. Both modes restore the original
+configuration value even when a check fails.
+
+On the Huawei with no default network, the control passed all five checks
+using the WAV samples directly. Through the phone's speaker and microphone,
+both English recordings used Zipformer with one edit out of 17 words each.
+Direct Orukeet made three edits on the 11-word Czech fixture. The first routed
+Czech recording chose Orukeet through the Czech route and had 11 edits. The
+second was labeled Bosnian by Whisper Base, had no configured route, and used
+the automatic Orukeet fallback with 11 edits. The acoustic case reported three
+failed checks. An earlier acoustic trial of the same Czech fixture yielded one
+edit with direct Orukeet, so the loopback varied across captures. These
+results do not establish accuracy for someone speaking into the phone. The
+configuration file SHA-256 matched before and after each mode, including the
+failed acoustic check.
+
+After the focused-window fix, the Huawei ran the same dashboard case with
+`-e savedRoutingMicrophone true -e savedRoutingDetector voxlingua107-ecapa-int8-lid`.
+The installed debug APK SHA-256 was
+`f37530e855c814b175e1c8135071f3d1aa7de828c0c66579337ca205592171fc`.
+Android reported no default network before and after the run. The dashboard
+selected Orukeet and Zipformer, then saved and reloaded the VoxLingua routes.
+All five speaker-to-microphone checks passed.
+
+| Selection | Language | Selected model | Word edits | Final recognition |
+| --- | --- | --- | ---: | ---: |
+| Manual | Czech | Orukeet | 1/11 | 5.06 s |
+| Manual | English | Zipformer | 0/17 | 2.15 s |
+| Automatic route | Czech | Orukeet | 1/11 | 5.19 s |
+| Automatic route | English | Zipformer | 0/17 | 2.50 s |
+| Automatic route | Czech | Orukeet | 1/11 | 4.91 s |
+
+The test measured from entry into final recognition, including model
+verification and initialization. It ran with the floating service disabled
+and the USB cable connected. Both settings file hashes matched after the test.
+
+The echoed-draft fix build (SHA-256
+`21c6d0bab5cbcffd9727e2426a7f262692277eba4bbe21ade4919a4d4ba13230`)
+passed the same five physical microphone checks with the default Whisper
+Base detector and no default network. The speaker played the pinned
+fixtures at volume 10 of 15. The two manual selections chose Orukeet and
+Zipformer with one and zero word edits. Three subsequent recordings
+routed Czech, English and Czech to Orukeet, Zipformer and Orukeet with
+one, zero and zero edits. Final recognition took 5.93 s, 3.62 s and
+5.89 s for the routed clips. The dashboard test exercised saved selections,
+activity recreation and native recognition on captured PCM.
+
+The whole-draft confirmation build (SHA-256
+`4b278b043cfd49ba844f11e04a74ad745c9cfd96566e0fbdcd18b7e17bae2c9f`)
+passed all five physical microphone checks with VoxLingua on the same Huawei.
+The two manual selections chose Orukeet for Czech and Zipformer for English,
+with one and zero word edits. VoxLingua chose Czech, English, and Czech for
+the next three clips. The correct recognizers returned two, zero, and zero
+word edits in 5.51 s, 2.43 s, and 4.69 s after entry into final recognition.
+The phone had no default network and used its speaker at volume 10 of 15.
+The two settings files matched their pre-test hashes after the replay.
+
+#### Timing shown for language routes
+
+On Huawei YAL-L21 without a default network, the dashboard test confirmed
+that the Czech Parakeet route showed **After recording** and the English
+Zipformer route showed **Live text after language detection** before
+routing was enabled. Turning off live preview changed the English row to
+**After recording**. Each route exposes its model and timing together in
+the accessibility tree. The older build failed the Czech timing assertion.
+
+After enabling routing and recreating the dashboard, the test found
+**Default speech model** and **Change default speech model**. The route
+list retained both assignments and their timing. Route add and remove
+controls appear when routing is off. When routing is on, the switch
+explains how to edit assignments.
+
+The final APK SHA-256 was
+`a4dbdaf62a1000225a6dd930c7b205ef0f447f1f8016ed6a9e95a98249beab1d`.
+After activity recreation, the saved VoxLingua routes selected Parakeet,
+Zipformer and Parakeet on the pinned Czech, English and Czech WAVs. All
+39 reference words matched. The earlier direct Orukeet check had one
+word edit in Czech. The direct Zipformer check matched English.
+
+The same APK passed the floating microphone test with the phone's speaker
+and microphone. It routed English, Czech and English to Zipformer,
+Parakeet and Zipformer. All 45 reference words matched and Undo restored
+the editor after each dictation. Both runs restored the saved settings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e savedCzechRouteModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Public model benchmark and Czech + English preset on Huawei
+
+Four dashboard cases passed on the Huawei YAL-L21 with Android 10 and no
+default network. The ordinary catalog opened **Benchmark model** with Test
+mode off. Orukeet captured the pinned English fixture through the physical
+microphone and displayed the transcript, recording duration, and time from
+Stop to result. The test compared the selected dictation model and routes
+before and after the benchmark. A separate case confirmed that Test mode
+alone exposes the practice field and that turning it off discards the draft.
+
+The benchmark also retains a stopped result if the same activity pauses and
+resumes during recognition. On the Huawei, the test tapped Stop, observed
+the processing message, and took the activity through stop and resume before
+checking the English transcript and timings. The old build lost the dialog
+at that transition. This check also compared saved dictation settings before
+and after the trial.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e trialMicrophone true -e trialPauseResume true -e class 'cz.localvoice.app.DashboardInstrumentedTest#tryingAnInstalledModelDoesNotChangeDictationSettings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+In normal mode, **Compare with another model** ran Orukeet and Parakeet
+TDT v3 on one Czech recording. The Huawei played the pinned Czech fixture
+through its built-in speaker and captured it through the built-in
+microphone. The test checked that both recognizers received identical
+samples and speech bounds, and that both transcripts and their individual
+times appeared in the dialog. A simulated failure in the second
+recognizer left the first transcript visible. The test also returned
+the dialog to a single model and checked that dictation settings matched
+the original configuration. The phone was on USB with no default
+network. Install both models, stage the pinned `files/parakeet-cs.wav`,
+grant microphone access and use audible built-in speaker playback.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e compareModelsMicrophone true -e class 'cz.localvoice.app.DashboardInstrumentedTest#comparesInstalledModelsOnOneRecordingWithoutChangingDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The Czech + English case started with a German assignment and no selected
+detector. The preset selected the installed Whisper Base detector, assigned
+Czech to Orukeet and English to Zipformer, and kept the German assignment.
+After the activity was recreated, the native replay selected Orukeet,
+Zipformer and Orukeet in that order. The English fixture matched all 17
+reference words and the Czech fixture differed by one word each time.
+
+The opt-in benchmark automation temporarily enabled Test mode and used the
+same visible catalog dialog. It compared the following 20-second windows in
+forward and reverse order. Speaker playback used the pinned 3.845-second
+English WAV at media volume 10 of 15. The active case verified the displayed
+transcript in both rounds. All values are from the test app process.
+
+| Workload | Process CPU per 20 s | Elapsed work |
+| --- | ---: | ---: |
+| Idle dialog | 98–102 ms | No active work |
+| Built-in speaker only | 154–181 ms | 4.93 s |
+| Speaker, microphone, Orukeet, visible transcript | 6.74–6.93 s | 9.05–9.17 s |
+
+The active workload includes fixture playback, Compose instrumentation,
+model verification, model initialization, and text rendering. The phone
+reported USB connected and charging throughout. The battery-gauge values
+therefore describe net battery current with external power. Measuring
+unplugged idle and dictation discharge still requires physical access.
+[Android battery properties](https://developer.android.com/reference/android/os/BatteryManager#BATTERY_PROPERTY_CURRENT_NOW)
+
+```powershell
+adb -s DEVICE shell am instrument -w -e powerAcoustic true -e class 'cz.localvoice.app.DashboardInstrumentedTest#measuresVisibleOrukeetTrialAgainstSpeakerAndIdle' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+To run on battery power, omit `-w`, add `-e powerBatteryOnly true`, and
+disconnect USB after the `Waiting for physical discharge` log appears.
+Keep the phone unlocked so the test dialog remains in the foreground.
+Reconnect after both rounds to read the `SeliaSpeakPower` logs.
+
+### Validating an unplugged measurement run
+
+Use the stages whose `run_id` has a matching
+`event=completed battery_only=true` record. A phase row is provisional
+until both rounds complete. Check that the retrieved rows have all the
+`stage_index` values from 1 through the completion record's `stages` count.
+A run with missing stages, `event=invalid`, a missing completion record,
+or only `battery_only=false` rows gives no unplugged result.
+The completion record validates power conditions for the run. Sensor
+readings marked `unsupported` still give no data for that property.
+The sampler targets one current reading every 500 ms. `coverage_ms` sums
+intervals shorter than one second when both adjacent samples contain a
+valid reading. Mean current is duration-weighted over those intervals.
+The charge integral uses the same intervals. If none qualify, both values
+are `unsupported`.
+
+On Huawei, the calculation test used a sequence of valid readings with
+gaps of one and four seconds. The previous code counted 6,040 ms of
+coverage. The corrected code counted 1,040 ms, the two intervals that
+contained usable measurements. A gap on its own returned no mean or
+integral. This checks the calculation on supplied timestamps.
+
+The test waits for Android to report zero external sources and a discharging
+battery. It checks the state at stage boundaries and each sample, and
+remembers any power connection event delivered during the run. A connection
+followed by another disconnect can invalidate earlier stages with the same ID.
+[Android battery state monitoring](https://developer.android.com/training/monitoring-device-state/battery-monitoring)
+
+On the Huawei YAL-L21 (Android 10), starting the acoustic benchmark without
+`-w` over USB and with no active network produced `battery_only=false`, all six
+stage indices and a completion record with `stages=6`. The model trial displayed
+the expected English phrases on both runs. Process CPU time per 20-second
+stage was 147 to 221 ms in the idle dialog, 187 to 197 ms with speaker playback,
+and 7.15 to 7.68 s for the visible Orukeet trial. These are USB diagnostic
+timings. Running without `-w` in battery-only mode while leaving USB connected
+produced `event=invalid battery_only=true stages=0` after 60 seconds. The
+positive battery path still needs a run with the cable physically removed.
+
+### Measuring the floating microphone through the keyboard
+
+The opt-in overlay benchmark opens a debug-only Android editor and the
+system keyboard. The editor runs in a separate process so its accessibility
+callbacks behave like those of another app. The benchmark uses the actual
+floating microphone to record the pinned English clip through the phone's
+speaker and microphone. It checks the final text and the service's Undo
+control, which appears after the service confirms the final write. The
+20-second stages cover idle with the keyboard and floating microphone
+visible, speaker playback alone, and dictation with the selected model.
+The second round reverses the order.
+The gauge describes the whole phone. Process CPU includes the Selia Speak
+service and the test running in the same process.
+
+Prepare the pinned `files/parakeet-en.wav` fixture and an audible media
+volume. Grant microphone access and accept the accessibility disclosure.
+The command below temporarily enables direct Orukeet dictation with cleanup
+off. Use `powerOverlayModel` to select another installed English-capable
+model. Omit it to use the current direct dictation configuration with cleanup
+off. Leave app settings alone during the benchmark. The test restores the
+saved configuration when its temporary value is still current.
+
+On Huawei Android 10, start with the accessibility service off. Starting
+instrumentation with the service already enabled can leave it stuck in Binding.
+
+```powershell
+adb -s DEVICE shell 'setsid am instrument -w -e powerOverlay true -e powerOverlayModel orukeet-v0-1-0-int8 -e powerBatteryOnly true -e class cz.localvoice.app.FloatingDictationPowerInstrumentedTest#measureBatteryThroughTheKeyboardAndFloatingMicrophone com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner </dev/null >/data/local/tmp/selia-floating-power-run.log 2>&1 &'
+```
+
+After `overlay_waiting` appears in the `SeliaSpeakPower` log, enable the
+Selia Speak accessibility service in Android settings and return to the
+temporary test editor from Recent apps. Keep it in the foreground with the
+keyboard visible and leave the phone alone during the stages. Once the log
+reports `Waiting for physical discharge`, unplug USB. Leave the editor
+open until both rounds have completed. After reconnecting, read the
+latest report and check its run ID and all six stages using the validation
+above. The harness saves only gauge readings, timings and stage markers
+after sampling finishes.
+
+```powershell
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/floating-dictation-power.txt
+```
+
+Keep `-w` so Android supplies UI automation. The device-side `setsid`
+process keeps the instrumentation separate from the host ADB command.
+Omit `-e powerBatteryOnly true` only for a USB diagnostic. If the service
+was off before testing, turn it back off after the run.
+
+On Huawei YAL-L21 with Gboard and no default network, the USB Zipformer
+and Orukeet diagnostics each completed six stages and confirmed both
+insertions in the editor. Orukeet was selected through the Models screen,
+and its report was read after the detached Android test finished. Across
+the two 20-second Orukeet stages per workload, the main process used
+94–189 ms of CPU with the microphone button idle, 133–186 ms with speaker
+playback only, and 5.35–5.58 s during dictation. Each dictation completed
+in 6.12–6.14 s including the public clip played into the microphone.
+The recorded USB power status was charging. These timings and whole-phone
+gauge readings do not establish battery discharge. A detached
+battery-only run with USB left connected waited 60 seconds and saved
+`event=invalid battery_only=true stages=0`. The corresponding run with
+the cable physically removed remains unverified.
+
+The later opt-in model setup completed all six USB stages on the current
+Huawei build (`830edb3296e448da7a22d908cb97604e7ecbf940c3e2123ef815aeb22773b2f7`).
+The test enabled Orukeet temporarily and confirmed both English insertions
+through the real editor. The two 20-second samples used 143–178 ms of process
+CPU in keyboard idle, 186–201 ms for speaker playback, and 4.93–5.33 s during
+dictation. Both dictation workloads took 6.04 s, including speaker playback and
+waiting for confirmed insertion. The six-stage report was
+marked `battery_only=false`. Both preference files matched their pre-test
+hashes after instrumentation finished.
+With the same temporary Orukeet setup and `powerBatteryOnly true`, the
+connected phone reached the 60-second guard and saved
+`event=invalid battery_only=true stages=0`. Its preference files again
+matched byte for byte. The device ended with its prior accessibility,
+media volume and network settings.
+
+#### Comparing direct and routed dictation with the same model
+
+Add `powerOverlayCompareDetector` to the overlay benchmark to compare
+direct and routed dictation in one run. Both modes use the same speech
+model, English language hint when the model supports one, and pinned
+English fixture. The two rounds reverse idle, speaker-only, direct and
+routed workloads. Each dictation checks all 17 normalized words and uses
+Undo to restore the editor text and selection before the next workload.
+
+The USB diagnostic on Huawei YAL-L21 used Zipformer and the local
+VoxLingua detector with live preview enabled and no default network.
+The app reported Zipformer for preview and final text in both routed
+recordings. The test passed, the eight stage rows shared run ID
+`531f9d8b-6893-4a51-8ba8-dc93919199d3`, and both preference files
+matched their original hashes.
+
+| Workload | Work elapsed, rounds 1 / 2 | Process CPU over 20 s, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Idle with the keyboard and microphone button visible | 0.001 / 0.001 s | 171 / 106 ms |
+| Speaker only | 4.99 / 4.94 s | 199 / 154 ms |
+| Direct Zipformer | 5.85 / 5.76 s | 3.86 / 3.68 s |
+| VoxLingua routed to Zipformer | 6.88 / 6.86 s | 3.46 / 3.41 s |
+
+The dictation timings include playback, insertion and Undo. App process
+CPU includes the test and all recognition work. These USB-powered runs
+measure two repetitions of the complete workflows on one public clip.
+The phone reported charging throughout.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e powerOverlay true -e powerOverlayModel zipformer-en-streaming -e powerOverlayCompareDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#measureBatteryThroughTheKeyboardAndFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/floating-dictation-routing-power.txt
+```
+
+For physical battery measurement, use the detached command above with
+these model and detector options and `powerBatteryOnly true`. Reconnect
+after both rounds and read `cache/floating-dictation-routing-discharge.txt`.
+Apply the same stage and power validity checks to all eight rows.
+With USB left connected, the paired battery test wrote
+`event=invalid battery_only=true stages=0` after its 60-second guard.
+The USB report and both preference files kept their original hashes.
+
+With `powerOverlayCompareIdle true` and the corrected gauge coverage rule,
+both rounds passed on Huawei YAL-L21 without a default network. Run
+`fb2f7d22-0400-4c61-ab91-098106199da7` completed all ten stages with 40 valid
+readings and 19,605 to 19,662 ms of coverage per stage. Paused idle used
+123 and 124 ms of process CPU per 20-second stage. Ready idle used 136 and
+88 ms. Each of the four dictations matched all 17 normalized words. Undo
+restored the empty editor and its selection. From Stop to the confirmed
+editor read, direct Zipformer took 512 and 535 ms. Zipformer with VoxLingua
+routing took 1,750 and 2,028 ms. Every stage reported USB power and
+`battery_only=false`.
+
+### Automatic fallback for an unmatched language
+
+On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech
+development clips as Slovak and Polish. With fallback off, the Czech and
+English routes returned a routing error for both clips. With fallback on,
+Orukeet produced the same output as when selected directly in automatic mode.
+The clips had three word edits out of 12 and zero out of nine, respectively.
+This covers recovery in the native recognition path. It uses prerecorded
+audio and does not exercise microphone capture or insertion into an editor.
+
+Use `dev/1081527678450597686.wav` and `dev/10168382795836113523.wav` from the
+[pinned FLEURS Czech development archive](https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cs_cz/audio/dev.tar.gz).
+Convert them using the Czech model fixture command and stage them at
+`files/routing-fallback-cs.wav` and `files/routing-fallback-cs-pl.wav`.
+Install the catalog Whisper Base language detector and Orukeet before running.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routingFallbackCheck true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#unmatchedDetectorCanUseLocalAutomaticRecognizer' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Choosing a separate fallback model
+
+On Huawei YAL-L21 with no active network, the settings test selected Orukeet
+in **Choose fallback model** and enabled automatic fallback with Zipformer
+as the default. Recreating the activity preserved the chosen detector, routes,
+default, and fallback. The Czech and English replays still used their
+assigned models.
+
+On the clipped Czech fixture, VoxLingua selected Slovak again. The separate
+Orukeet fallback with Zipformer as the default returned exactly the same
+result as direct Orukeet on identical samples. With fallback off, the
+unmatched language produced a routing error.
+
+A separate speaker-to-microphone test left only the English route configured.
+It used Moonshine Tiny English as the direct model and Orukeet as the
+explicit fallback. The Czech recording reached the editor with one word edit
+out of 11. The following English recording matched all 17 words, showed a
+live preview, and used the assigned route. Undo restored the editor after
+both recordings. Each run restored the saved app settings to their original
+hashes. The phone was powered over USB. The APK SHA-256 was
+`e235c27f360ead7a11c2006d49b70b59670815fc7c980672aa9dfc667ad4eea1`.
+
+Use the same pinned WAVs, installed models, permissions and Huawei service
+setup as the [floating microphone routing test](#czech-and-english-routing-through-the-floating-microphone).
+
+```powershell
+adb -s DEVICE shell am instrument -w -e unmatchedOverlayFallback true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#recoversAnUnmatchedRouteWithTheSeparateFallback' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### FLEURS validation clips and quiet speech on Huawei
+
+The Huawei YAL-L21 (Android 10) used debug APK SHA-256
+`f37530e855c814b175e1c8135071f3d1aa7de828c0c66579337ca205592171fc`
+with no default network. The test ran `SpeechGate` and the production final
+recognition path on the 30 WAVs. Routing used VoxLingua with Czech assigned to
+Orukeet and English to Zipformer. Automatic fallback was off. The comparison
+used Orukeet directly with no language hint.
+
+The original audio passed the voice gate in all 12 Czech, five of 12 English,
+and five of six Slovak cases. The rejected English audio comprised six female
+and one male clip. Each of the eight rejected clips passed the gate when the
+test replayed it at 16× amplitude, about +24 dB. VoxLingua routed all Czech
+and English clips that reached it correctly and labeled all six evaluated
+Slovak clips as Slovak. None of the Slovak clips went to a recognizer.
+
+| Audio reaching the recognizer | Orukeet directly | With language routing |
+| --- | ---: | ---: |
+| Czech, original, 12 clips | 17 / 177 word edits (9.60%) | 17 / 177 (9.60%) |
+| English, original, five clips | 6 / 94 (6.38%) | 15 / 94 (15.96%) |
+| English, boosted, seven clips | 9 / 158 (5.70%) | 35 / 158 (22.15%) |
+
+Word edits ignore case and punctuation. For accepted clips the median final
+recognition time was 4.05 s direct and 4.52 s routed in Czech. Across both
+English input levels it was 4.11 s direct and 2.88 s routed. The timer includes
+model verification and initialization and starts after the speech gate. The
+test always ran routing first and used no preview, so these times do not
+compare warmed live sessions. Amplification was a diagnostic step in the
+test. These digital replays do not measure microphone gain, background noise
+rejection or battery discharge.
+
+A separate decoder run fed the same 12 English WAVs at their original level
+directly to `LocalRecognizer`, including silence at the edges. It did not
+run the speech gate or the language detector.
+
+| Model | All 12 English clips | Seven quiet clips rejected by the gate |
+| --- | ---: | ---: |
+| Orukeet | 23 / 252 word edits (9.13%) | 17 / 158 (10.76%) |
+| Zipformer | 161 / 252 (63.89%) | 145 / 158 (91.77%) |
+
+Both models completed all 12 clips. The 104.62 s of audio took 10.51 s to
+decode with Orukeet loaded and 11.69 s with Zipformer loaded. Parakeet Unified
+returned no words for the first 7.80 s clip after 54.06 s and matched the
+25-word reference for the second 9.90 s clip after 68.41 s. The optional
+decoder benchmark was stopped after those two Parakeet cases. It has no
+completed Parakeet aggregate. The test used USB power throughout.
+
+Use `dev.tsv` and `audio/dev.tar.gz` from `cs_cz`, `en_us` and `sk_sk` in
+the [pinned FLEURS release](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data).
+Exclude sentence ID 1530 and keep recordings from 64,000 through 191,999 source
+samples. Sort the rows by SHA-256 of the UTF-8 WAV basename. Take the first
+12 male Czech rows, six female then six male English rows, and three female
+then three male Slovak rows. Keep each sentence ID only once per language,
+including across the two gender groups. The pinned Czech development and test
+manifests contain only male labels.
+
+Convert to 16 kHz mono PCM using FFmpeg 9.0.2 and the bitexact command from the
+model measurements above. Prefix each original basename with `cs-`, `en-`
+or `sk-`. In selection order, write `clips.tsv` with language, fixture basename,
+gender label, converted WAV SHA-256 and the normalized transcription from
+column four of the FLEURS manifest. Use UTF-8 with a final LF. Copy the manifest
+and clips into `files/routing-fleurs-validation`. Install Orukeet, Zipformer
+and VoxLingua before running.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e fleursValidationRouting true -e fleursValidationSha256 494e545df923e160e65abb84359cd42ba766d574d8a5d4987895eb34e8c269d1 -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#compareAutomaticOrukeetAndRoutingOnFleursValidationClips' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaFleursRoute:I '*:S'
+```
+
+For the direct decoder run, use only the 12 English WAVs above. Place them
+in `files/asr-benchmark` and write `cases.tsv` in the same clip order with
+language, basename, WAV SHA-256, normalized word count and reference.
+The manifest SHA-256 is
+`4c029356985fa32af7ed2d4c5f7664a6ab9b2b1c4f671c2dabb90bdba1ffc0f8`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e asrBenchmark true -e benchmarkModels orukeet-v0-1-0-int8,zipformer-en-streaming -e benchmarkCases en:12 -e class cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Quiet speech recovery after Stop
+
+Dictation and model trials try the ordinary energy gate first. If it finds
+no speech, a lower energy check can admit the recording to the bundled
+Silero VAD. The detector scores frames at 16× gain. Six consecutive
+512-sample frames must score at least 0.90. It releases its native session
+before the app passes confirmed audio to a recognizer. The gain is applied
+to captured PCM only after confirmation. Language detection begins near
+confirmed speech, even if the recording contains much earlier noise. Live
+previews still use the ordinary gate. The bundled INT8 export is 212,860
+bytes, SHA-256
+`c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20`.
+[sherpa-onnx release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)
+
+On Huawei YAL-L21 with Android 10 and no default network, debug APK SHA-256
+`db5fa93fcd9bdabb5f5feacdca5d466c9a78319b17ac613bcd5dcfb7f26ec43c`
+recovered all 10 full quiet clips in the calibration corpus and all eight in
+the held-out corpus. It rejected all 50 environmental recordings and both
+runs of digital silence. The separate 1.5 s Czech excerpt still failed to
+trigger recovery. All 71 inputs were below the ordinary gate. For the 18
+accepted clips, the recovery stage took a median 37 ms, with a range of
+28 to 76 ms. This includes detector initialization and excludes decoding.
+
+The routed recognition check selected Orukeet for Czech (2 word edits of 11)
+and Zipformer for English (10 of 25). The model trial using Orukeet produced
+two Czech errors and one English error on the same original recordings.
+Both recognition paths received quiet PCM from the pinned WAV files. Two
+separate editor insertion cases passed on the same build. These checks do
+not reproduce a quiet live microphone input or measure discharge off USB.
+
+For reproducible device inputs, use FLEURS development audio at the revision
+above and ESC-50 revision `33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6`. Convert
+all audio to 16 kHz mono signed 16-bit PCM using FFmpeg 9.0.2. For normalized
+inputs, multiply by the ratio of 0.0025 to the maximum 20 ms frame RMS,
+where RMS is relative to full scale 32,768. Round each scaled sample to the
+nearest integer, ties to even. Write a PCM WAV with a plain 44-byte header.
+[ESC-50 source](https://github.com/karolpiczak/ESC-50/tree/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6)
+
+* For noise, use the first basename in each selected fold and category, sorted
+  in ascending lexical order. Categories in manifest order are `breathing`,
+  `coughing`, `door_wood_knock`, `keyboard_typing`, `laughing`, `mouse_click`,
+  `rain`, `vacuum_cleaner`, `washing_machine` and `wind`. Normalize the clips
+  and name them `CATEGORY-FOLD.wav`. Use folds 1, 2 and 5 for the calibration
+  corpus. Use folds 3 and 4 for the held-out corpus. Add `silence.wav` after
+  these rows with 80,000 zero samples and source ID `digital-zero`.
+* For the calibration corpus, keep the original level and use English
+  WAVs 786465049904960526, 4014098458928768341,
+  3811651886093426130, 17938133003986293739, 12256847595142167900,
+  7138115560110965584 and 17605417583330616175. Normalize these Czech
+  WAVs in order: 9393482181865594846, 6154907395530233505 and
+  18305397309811335430. Normalize the first 24,000 samples of the first
+  Czech recording separately and save it as `cs-short.wav`.
+* For the held-out corpus, normalize English WAVs 9925774476761884993,
+  6119070842754110164, 2444568678842868955, 12321487779760710676 and
+  17646385371758249908. Normalize Czech WAVs 6890255835726280583,
+  6860711092653382086 and
+  7207726747038356745.
+
+Name full speech clips `LANGUAGE-ID.wav` and use the numeric IDs as
+sources. Use `9393482181865594846-first-1.5s` as the short clip source.
+In each folder, write `clips.tsv` in UTF-8 with a final LF and columns
+for kind (`noise`, `en` or `cs`), output WAV basename, source filename
+or ID, and output WAV SHA-256. Put the calibration and held-out folders at
+`files/quiet-corpus` and `files/quiet-holdout`. Install VoxLingua,
+Orukeet and Zipformer for the recognition checks.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e quietSpeech true -e quietSpeechSha256 2f86b0173430dfd2852c64301782bb87d31008d307ecea542b2b94324d3c3722 -e class cz.localvoice.app.QuietSpeechInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e quietSpeech true -e quietSpeechHoldout true -e quietSpeechSha256 dd1c4a20016685d5d241e667e100a472defd1d7ac20dc47e131caf211a6ed77d -e class cz.localvoice.app.QuietSpeechInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaQuietSpeech:I '*:S'
+```
+
+#### Quiet microphone loopback on Huawei
+
+On YAL-L21 with Android 10, the two pinned Czech and English clips played
+through the built-in speaker at media volume 10 of 15. Android audio policy
+showed the app's active `VOICE_RECOGNITION` input patched to the built-in
+microphone. There was no default network. The tested debug APK was
+`db5fa93fcd9bdabb5f5feacdca5d466c9a78319b17ac613bcd5dcfb7f26ec43c`.
+The relative levels below apply to the English source and to the Czech
+source boosted by 10 dB. The app compared the ordinary gate with the quiet
+fallback, then used VoxLingua to route recognized speech.
+
+| Relative playback | English, Zipformer | Czech, Orukeet |
+| --- | --- | --- |
+| 0 dB, two runs | 0 of 17 edits in both | 1 of 11 edits in both |
+| −12 dB | 0 of 17 edits | 5 of 11 edits |
+| −15 dB | 2 of 17 edits | 17 of 11 edits, including insertions |
+| −18 dB | 6 of 17 edits | Ordinary gate passed, no configured route selected |
+| −21 dB | 17 of 17 edits | No gate passed |
+| −24 and −36 dB | No gate passed | No gate passed |
+
+The quiet fallback recovered none of the acoustic inputs missed by the
+ordinary gate. At 0 dB, final recognition including verification and
+routing took 2.44 to 2.46 s for English and 4.74 to 4.82 s for Czech. In
+the wide run, silence failed the ordinary gate. Four tone bursts passed
+it even after subtracting the per-frame mean, failed the Silero check, and
+produced no Orukeet words. A preliminary run had one positive ambient
+control. Its cause was not isolated. This is a speaker-to-microphone test
+with USB attached.
+
+In a separate paired run at −15 dB relative to the boosted Czech clip, Orukeet
+made 0 word edits on the full digital playback buffer and 2 after energy
+trimming. The four full microphone recordings had 11 to 18 edits each.
+Trimming those same recordings left 11 to 12 edits each. Nemotron with the
+Czech hint made 4 to 6 edits on the full recordings and 5 to 7 on the trimmed
+recordings. The microphone signal path already contributed to the loss on
+these inputs. The experiment did not isolate the acoustic room, speaker, or
+recorder processing from one another.
+
+Stage the pinned fixtures and models used above, grant microphone access
+in Android settings, use the built-in speaker, and disconnect networking.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0,-12,-24,-36 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#measuresQuietSpeechThroughTheHardwareMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0,-15,-18,-21 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#measuresQuietSpeechThroughTheHardwareMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v brief -s SeliaQuietAcoustic:I '*:S'
+adb -s DEVICE shell am instrument -w -e czechCaptureAudit true -e czechRelativePlaybackDb -15 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#compareCzechPlaybackBeforeAndAfterSpeechGate' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
+The deterministic tail probe scales the pinned Czech fixture to a peak
+20 ms RMS of 0.0025 and appends two seconds of seeded noise. The quiet
+fallback rejects the noise alone. Appending it extends the decoder range
+by 70,720 samples and the VoxLingua range by 56,640 samples. The noisy
+Orukeet transcript differed from the clean transcript by two word edits
+and retained the final word. A candidate that continued the Silero pass
+after speech detection also retained the noise. That candidate was reverted.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e quietSpeechTail true -e class 'cz.localvoice.app.QuietSpeechInstrumentedTest#comparesQuietSpeechWithNonSpeechTail' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaQuietSpeech:I '*:S'
+```
+
+Raw Silero scores on the same window-aligned splice isolated the effect of
+prior speech on the reported noise tail. On the Huawei, each arm used the
+same 62 complete 512-sample noise windows. A separate pinned English phrase
+served as a later quiet-speech control, using the same normalization. The
+table gives the longest consecutive run with confidence at least 0.90.
+
+| Detector history | Noise | Later English speech |
+| --- | ---: | ---: |
+| Fresh detector | 0 | 45 |
+| Immediately after Czech speech | 9 | 58 |
+| Reset immediately before the suffix | 0 | 45 |
+| After Czech speech and an additional 512 ms of silence | 7 | 58 |
+
+The reset and fresh detector produced identical suffix scores in this
+test. Silence alone still exceeded the six-window admission threshold
+for the noise tail after Czech speech. This isolates detector history on
+the test samples. [sherpa-onnx reset implementation](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/voice-activity-detector.cc#L146-L156)
+
+```powershell
+adb -s DEVICE shell am instrument -w -e quietSpeechHistory true -e class 'cz.localvoice.app.QuietSpeechInstrumentedTest#comparesSileroTailWithFreshAndResetDetector' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaQuietSpeech:I '*:S'
+```
+
+Quiet recovery now checks the final six seconds for an energy pause of
+at least 512 ms before a possible trailing noise burst. The candidate
+burst must be at least one second and its recheck covers at most three
+seconds. Silero resets before scoring the burst and before scoring any
+part of the pause the trim would discard. A score of 0.25 or higher
+vetoes the trim. Exact digital silence can be discarded without a speech
+score. The energy gate recomputes the kept prefix and the trim preserves
+the original decoder and routing starts. VoxLingua's extra padding stops
+before the rejected burst.
+
+On Huawei YAL-L21 with no default network, debug APK SHA-256
+`cb14064cc97ecbe237b05b8690f4fa3775b10cc7292ff51e01d61a600fb8b4b6`
+produced the clean-control transcript with either a direct noise splice
+or the same noise after an added 512 ms pause. The paused decoder input
+ended at sample 130,240 instead of 209,152. The actual VoxLingua input
+ended at 143,040 instead of 199,680. Both inputs ended at the same sample
+as the clean control. The test compared the actual VoxLingua PCM against
+the clean control and ran the detector, which selected Czech. The
+bilingual control retained the Czech ending and
+the full English phrase spoken after the noise. An 875 ms English
+continuation also retained its first word. The paused recovery step took
+119 ms, compared with 62 ms on the original build. These are individual
+quiet-recovery timings before recognition, using pinned digital PCM.
+The tail test uses both pinned `parakeet-cs.wav` and `parakeet-en.wav`
+fixtures with Orukeet and VoxLingua installed.
+
+The same APK recovered all 18 full quiet-speech recordings in the two
+earlier corpora and rejected 50 environmental clips, both silences and
+the short Czech excerpt. The corpus manifests matched the recorded
+SHA-256 hashes. The Czech and English routing checks again selected
+Orukeet and Zipformer, with 2 and 10 word edits respectively. Direct
+Orukeet trials had two Czech edits and one English edit.
+
+The saved routing test also passed with the VoxLingua detector on debug
+APK `1467f959313f45a694ee416b2f80def69ac2da7281af4c3f02980abf754f994b`.
+The default model switches used Orukeet for Czech and Zipformer for English.
+After routing was configured and the activity was recreated, the native
+fixture replay selected Orukeet, Zipformer, and Orukeet for Czech, English,
+and Czech with 1, 0, and 1 word edits respectively. The test restored the
+original saved configuration. This check used digital fixtures.
+
+### Local routing of physical microphone recordings
+
+On Huawei YAL-L21 with no active network, the phone played the pinned English
+and Czech fixtures through its built-in speaker at media volume 10 of 15. The
+foreground app recorded each fixture with its normal `AudioCapture` path.
+The test passed the saved-in-memory PCM to the production final recognition
+path with the Whisper Base language detector. The app APK SHA-256 was
+`68db6bedd79701a3328421250e2f4477deeff1d2cf0ed4cbcb87b81ba6497764`.
+
+| Recording | Model selected | Word edits | Capture end to transcript |
+| --- | --- | ---: | ---: |
+| English | Zipformer | 0 of 17 | 3.74 s |
+| Czech | Orukeet | 1 of 11 | 6.40 s |
+| English | Zipformer | 0 of 17 | 3.70 s |
+
+Removing the Czech route made the same microphone recording return a routing
+error. Enabling automatic fallback selected Orukeet without a language hint
+and produced exactly the original routed result. The routing settings were
+supplied by the test in memory. This run measures recognition after Stop.
+It does not drive the floating microphone, insert text into an editor or
+measure battery discharge.
+
+Use `files/parakeet-en.wav` and `files/parakeet-cs.wav` from the pinned fixture
+instructions above. Install Whisper Base for language detection, Zipformer
+and Orukeet, grant microphone access in the normal app flow, and use the
+built-in speaker at audible media volume.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e acousticRouting true -e detectorModel whisper-base-lid -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#microphoneRecordingSwitchesLocalRoutesAndUsesOptInFallback' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Mixed-language speaker loopback on the same build
+
+The separate Orukeet mixed test played the English fixture and then the
+10 dB boosted Czech fixture in one continuous capture. Three runs on the same
+Huawei failed the Czech phrase check for `rozhodnutí soudu`. The two diagnostic runs also
+recorded the Czech fixture alone and decoded the estimated Czech suffix
+from the mixed capture using a fresh decoder stream.
+
+| Inserted silence | Decoder segments | Distinct Czech reference words found in the full result | Czech-only capture edits | Cropped Czech suffix edits |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 ms | 2 | 0 of 11 | Unmeasured | Unmeasured |
+| 1,000 ms | 1 | 7 of 11 | 8 | 4 |
+| 1,300 ms | 1 | 0 of 11 | 11 | 14 |
+
+The isolated Czech recording had one edit in the separate routing test.
+Cropping the mixed capture did not reliably restore the Czech sentence.
+The results do not isolate a defect in the segmentation logic or establish
+performance on a human speaker. The app and its microphone permissions were
+unchanged during this check. Media volume and Wi-Fi were restored afterward.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e acousticLoopback true -e acousticMixed true -e acousticDiagnostics true -e acousticGapMs 1300 -e acousticModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Recovering an omitted Orukeet opening
+
+The same Huawei replayed both language orders at media volume 10 of 15,
+with the supplied English and Czech clips boosted by 10 and 14 dB
+respectively. It ran on USB with no default network. With 1,300 ms of
+inserted silence, each microphone capture had one edit in 28 words.
+The English-first capture passed the Czech phrase check. The
+Czech-first capture missed that check despite retaining the clause.
+
+For the Czech-first probe without inserted silence, the test trimmed
+each fixture with a 20 ms padding before joining them. In two baseline
+captures, Orukeet returned the English part and omitted all 11 Czech
+words. In the instrumented baseline the first token started 6.16 s
+into the 9.82 s input. Decoding the cropped opening from the same
+capture made one Czech word edit.
+
+When Orukeet decodes a recording as one range and emits its first token
+at least two seconds in, it can retry the untranscribed opening if it
+contains enough activity. The existing suffix takes priority, and
+the recognizer still tries at most one omitted range per recording.
+Each final-build capture was decoded with and without recovery on the
+same recorded PCM. Czech to English went from 11 to two edits and decoded
+in 1.58 s. Its Czech phrase assertion still failed. English
+to Czech went from 11 to zero edits and decoded in 1.56 s. Both durations
+exclude model loading. The earlier suffix recovery test passed with 18
+edits before and five after, and the
+Czech-only, English-only and synthetic leading-hum controls kept identical
+text with recovery on and off. The click-in-pause and offline VoxLingua
+routing regressions also passed. These are fixture and speaker loopback
+results, with human speech and unplugged measurements still pending.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e acousticLoopback true -e acousticMixed true -e acousticDiagnostics true -e acousticGapMs 0 -e acousticCzechFirst true -e acousticEnglishGainDb 10 -e acousticCzechGainDb 14 -e acousticModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Both language orders through the floating microphone without inserted silence
+
+The editor test selects direct automatic Orukeet with live preview on. It
+trims the pinned clips with 20 ms of padding, applies English and Czech gains
+of 10 and 14 dB respectively, and plays the clips back to back. It checks
+visible text while Stop is available, verifies both clause openings in order
+with at most three edits, and uses Undo to restore the original editor text
+and caret. The engine replays the exact final samples and bounds in memory.
+
+On Huawei YAL-L21, the first English-to-Czech capture had two edits in 28
+words and failed the exact clause-opening check. On the repeat it passed
+with one edit. Czech-to-English passed both times with one edit each.
+The editor matched native replay and Undo passed in all four recordings.
+Preview took 7.78 to 7.87 s from the Start tap. Insertion took 1.97 to 2.14 s
+after Stop. Android showed an active built-in microphone in the second run.
+The phone was on USB with no default network.
+
+The digital playback samples gave one edit per order. Turning off omission
+recovery on each exact microphone capture increased the count to 11 of 28.
+In the repeat, removing the 120 ms safety margin at the recovery boundary
+changed neither word-edit counts nor the clause-opening checks in either
+order. The production margin stays in use. These paired fixed-fixture
+comparisons leave spontaneous speech unverified.
+
+The real editor test with digital PCM injected at the recorder initially
+scored 11 edits for Czech-to-English. Replaying the same source outside the
+editor isolated the difference to the exact zeros at the edges of the
+decode span. The old build scored one edit for unpadded float audio and 12
+with padding. The PCM16 versions scored two and 11 respectively. The decoder
+retained an opening fragment in the failing PCM16 variant, and its token
+timestamps had a 2.16 s interior gap. Edge recovery found no candidate.
+
+An experimental cut of both exact-zero edges made padded and unpadded text
+identical in the native probe. Both single-language controls matched their
+references. In the editor, the change improved Czech-to-English from 11 to two
+edits. English-to-Czech stayed at one edit but lost the expected Czech opening,
+which failed the editor check. Cutting just one edge failed to recover the
+Czech-to-English input.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e continuousBilingualOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#transcribesBothLanguageOrdersWithoutAnInsertedPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e continuousBilingualFormats true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#comparesContinuousBilingualInputAcrossCaptureFormats' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For the controlled editor path, add `-e routedPcmReplay true` to the first
+command. This mode supplies the pinned PCM to the running recorder callback.
+The format parity check is an opt-in regression probe for the current failure.
+Add `-e continuousBilingualProbeEdges true` to the second command to compare
+the same quantized audio with neither edge, one edge, and both edges cut.
+
+#### Recovering a voiced gap in the final Orukeet transcript
+
+The final Orukeet decoder can retry a single unsplit segment with exact
+zero samples on both edges. It keeps the existing edge-recovery path as
+the first choice. The new retry requires a gap of at least two seconds
+between consecutive token timestamps, enough audio energy inside the
+gap, and valid Silero speech confirmation. The retry may use the existing
+edge recovery once. It can insert one interior block between matching
+word sequences. The surrounding words determine the insertion point.
+The original text stays intact and an exact repeat of neighboring words
+is rejected. Live previews keep their existing path.
+
+On the Huawei, a paired check with 11 quantized inputs reproduced 11 word
+edits in 28 words for Czech-to-English and reduced that count to two.
+It retained both clause openings in order. The case took 0.996 s and one
+native decode with the baseline, and 2.533 s and three decodes with the
+retry. Both timings exclude model loading. The ten controls kept
+the exact transcript, language result and number of native decodes.
+They included the reverse order, recordings with a 1.3-second pause,
+and monolingual samples. The separate format probe still failed on the
+padded, unquantized Czech-to-English input with 12 word edits. The
+Android recorder supplies PCM16.
+
+The floating-microphone test also passed in both playback orders on the
+Huawei. With PCM injected at the recorder callback, the restored Czech-to-English
+text had two edits in 28 words. The built-in speaker and microphone run had
+one edit for English-to-Czech and zero for Czech-to-English. Both paths
+checked the live preview, matching final editor and replay text, and Undo
+restoration. The phone used USB power with no default network. Spontaneous
+language switching and unplugged energy use remain open.
+
+Stage the same four pinned fixtures listed under
+[Orukeet switches languages across a pause](#orukeet-switches-languages-across-a-pause).
+Add `-e continuousBilingualInteriorProbe true` to the floating-microphone run
+to compare final recognition with just the interior retry disabled. The log
+indicates whether both input edges were zero and whether the words changed.
+On a subsequent offline Huawei run, neither order had two zero edges.
+The final words matched with and without interior recovery. English-to-Czech
+had zero edits and Czech-to-English had one. The editor check and Undo passed
+in both directions. This acoustic run exercises the existing edge recovery.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetVoicedGap true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#recoversVoicedOrukeetGapWithoutChangingControlTranscripts' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Comparing Android microphone sources
+
+The Huawei reported `PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED=false`.
+The test compared `VOICE_RECOGNITION`, the dictation source, with `MIC`.
+Android reported a Huawei preprocessing effect during `MIC` captures and
+an empty effect list on the sampled `VOICE_RECOGNITION` capture.
+[Android audio source guidance](https://developer.android.com/media/platform/mediarecorder#creating-and-running-a-mediarecorder)
+
+At media volume 10 of 15 with no network, both sources captured the same
+Czech fixture and the same English–Czech join with 1,300 ms of silence.
+Sources alternated in A/B/B/A order. Each fixture was recorded twice per
+source and decoded on the same loaded Orukeet model.
+
+| Audio source | Czech-only word edits, each run (11 words) | Mixed word edits, each run (28 words) | Czech reference words found in the mixed runs |
+| --- | ---: | ---: | ---: |
+| `VOICE_RECOGNITION` | 11, 4 | 11, 2 | 0, 9 of 11 |
+| `MIC` | 1, 11 | 11, 11 | 0, 0 of 11 |
+
+None of the mixed captures retained the exact Czech ending. The `MIC`
+recordings had lower RMS and no samples at or above 0.999 full scale.
+The `VOICE_RECOGNITION` recordings had seven to 14 such samples per capture.
+The comparison leaves the dictation source at `VOICE_RECOGNITION`.
+
+A second series tested only `VOICE_RECOGNITION` at media volume 7 of 15.
+In both Czech-only and both mixed captures the full Czech sentence was
+absent, giving 11 word edits apiece. The captured RMS overlapped the
+volume-10 readings. The lower playback setting did not reliably reduce
+the measured microphone signal level or recover the Czech text.
+These are same-device speaker loopbacks on USB power. They leave human
+speech, external-speaker tests and battery discharge unresolved.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e compareMicrophoneSources true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#compareMicrophoneSourcesOnTheSameSpeakerFixtures' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For the lower-volume series, set media volume to 7 of 15 and add
+`-e microphoneBaselineOnly true` to the same command.
+
+#### Comparing the same Czech samples before and after trimming
+
+On the Huawei YAL-L21 with USB power and no active network, the phone played
+the pinned Czech fixture with 10 dB gain at media volume 10 of 15. Four
+recordings used the normal microphone capture path. The same captured samples
+went to Orukeet in automatic mode and Nemotron with Czech selected. The
+comparison also used the original WAV and the digital samples sent to the
+speaker. The test logged only signal statistics, word edits, and decode time.
+
+| Input | Orukeet full / trimmed / trimmed without pause splitting and suffix recovery | Nemotron full / trimmed |
+| --- | ---: | ---: |
+| Original WAV | 0 / 1 / 1 | 2 / 2 |
+| Boosted digital samples | 0 / 2 / 2 | 2 / 2 |
+| Microphone 1 | 11 / 11 / 11 | 4 / 3 |
+| Microphone 2 | 12 / 12 / 12 | 6 / 6 |
+| Microphone 3 | 11 / 11 / 11 | 7 / 7 |
+| Microphone 4 | 11 / 11 / 11 | 8 / 8 |
+
+The values count word edits against an 11-word reference. The gate removed
+the first 800 ms of microphone recording 1 and kept recordings 2 through 4
+whole. Disabling Orukeet's pause splitting and suffix recovery did not change
+the edit counts on the trimmed samples. The acoustic loss appeared even with
+all captured samples passed to the recognizer. Nemotron recovered more of
+the Czech phrase with the language supplied, but still had three to eight
+edits on the trimmed audio. Decode time with the engine loaded was 1.06 to
+1.71 s for Orukeet and 5.36 to 5.89 s for Nemotron on the trimmed captures.
+The result does not isolate the contribution of the speaker, microphone,
+room, or the selected recognition model. It also does not verify someone
+speaking directly into the microphone. The app's capture and recognition
+settings were unchanged.
+
+Stage the pinned `files/parakeet-cs.wav`, install Orukeet and Nemotron, allow
+microphone access, and set audible media volume before running the test.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechCaptureAudit true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#compareCzechPlaybackBeforeAndAfterSpeechGate' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Isolating the end of the Czech speech window
+
+After a routed Czech recording missed the last word, the Huawei recorded
+the same public clip four more times at the same volume and gain. A paired
+Orukeet replay kept the normal trim start and restored the captured suffix,
+which the gate had shortened by 700–720 ms. It also decoded each capture
+in full and with the usual trim.
+
+| Four microphone captures | Total word edits | Correct last word |
+| --- | ---: | ---: |
+| Full capture | 3 | 1/4 |
+| Normal trim | 4 | 1/4 |
+| Normal trim start, captured suffix retained | 5 | 2/4 |
+
+Restoring the suffix corrected one last word and added an error to a
+different capture. The boosted digital playback also recovered its last
+word with the suffix retained, while the original WAV lost its last word
+in that mode. These results show that the decoder responds to the endpoint
+and provide mixed evidence for keeping extra tail audio. The routed
+recording used a separate capture, so its exact cause remains unverified.
+The USB test passed
+its pinned WAV control, and the phone had no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechCaptureAudit true -e czechTailAudit true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#compareCzechPlaybackBeforeAndAfterSpeechGate' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Orukeet and silence after the Czech ending
+
+Two offline Huawei runs used the same pinned Czech fixture at +10 dB and
+media volume 10 of 15. Each run made four independent microphone captures and
+paired every decode on the same captured samples. The second run also compared
+the recorded suffix with an equally long stretch of digital silence. The
+matching microphone extensions were 700 to 720 ms long. The full digital WAV
+decoded with zero word edits in both runs.
+
+| Decoder input | First run edits / correct last word | Second run edits / correct last word |
+| --- | ---: | ---: |
+| Usual speech range | 3 / 3 of 4 | 7 / 1 of 4 |
+| Usual range extended with captured audio | 4 / 2 of 4 | 5 / 2 of 4 |
+| Usual range extended with equally long silence | | 4 / 2 of 4 |
+| Usual range + 80 ms silence | 2 / 3 of 4 | 6 / 1 of 4 |
+| Usual range + 240 ms silence | 3 / 2 of 4 | 4 / 2 of 4 |
+| Usual range + 480 ms silence | 4 / 1 of 4 | 4 / 3 of 4 |
+
+In the second run, both kinds of matched extension recovered the expected last
+word on captures 2 and 3 and lost it on capture 1. The paired scores held when
+pause splitting and omission recovery were disabled. The retained audio was
+sufficient for the expected ending in those recovered cases. Decoder output
+varied with the duration and contents of the extension. The exact cause of the
+original routed editor miss remains unverified because that recording used a
+separate capture.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechCaptureAudit true -e czechTailAudit true -e czechTailPaddingAudit true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#compareCzechPlaybackBeforeAndAfterSpeechGate' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+A follow-up compared 80 ms of digital silence with the usual speech range
+on the 24 pinned FLEURS clips from **Comparable Czech and English model
+measurements**. Both decodes used the same loaded model and the same trimmed
+samples. Decode order alternated by clip.
+
+| Language | Word edits, usual / padded | Correct last word, usual / padded | Clips improved / worsened |
+| --- | ---: | ---: | ---: |
+| Czech | 49 / 48 of 190 words | 7 / 7 of 12 | 2 / 1 |
+| English | 46 / 45 of 260 words | 5 / 5 of 12 | 1 / 0 |
+
+No clip changed whether its last word matched. Total decode wall time was
+23.17 s for the usual range and 23.51 s with padding. This measures decoding
+on one device. The small change in word edits, with one Czech regression
+and no last-word gains, leaves the production speech range unchanged.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetEndpointPadding true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesOrukeetEndpointPaddingOnPinnedCases' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Orukeet input level on identical microphone recordings
+
+The paired test uses the 24 verified Czech and English FLEURS files from
+**Comparable Czech and English model measurements**. The phone plays each
+case through its built-in speaker and records it once using the app capture
+path. All three decodes share that capture and the same outer speech bounds.
+The test compares the level after speech admission, half that amplitude, and
+up to twice that amplitude. The raised mode uses the gain needed for a peak
+of 0.98, bounded to 1× through 2×. The test rotates decode order by case on
+one loaded Orukeet instance.
+
+The usual speech gate and quiet-speech recovery run before this comparison.
+Quiet recovery can amplify the captured signal before any of the three
+decodes. A rejected recording contributes its reference words as deletions
+in every mode. The timings cover decoding, including Orukeet's level-sensitive
+pause splitting and omission recovery. The ending count compares the last
+emitted word with the last reference word.
+
+The Huawei YAL-L21 ran on USB with no active default network at media
+volume 10 of 15. All 12 Czech clips and 11 English clips passed the usual
+gate. The remaining English clip passed quiet recovery. Android reported
+the built-in microphone on the active capture sampled during the test.
+
+| Decoder input | Czech edits / 190 words | Czech endings / 12 | English edits / 260 words | English endings / 12 | Decode wall time, Czech / English |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| After speech admission | 94 | 6 | 45 | 7 | 11.61 s / 13.30 s |
+| Half amplitude | 95 | 6 | 41 | 8 | 11.16 s / 13.37 s |
+| Raised amplitude | 96 | 6 | 45 | 8 | 11.28 s / 13.23 s |
+
+Each level change corrected one Czech ending and lost another. The raised
+mode increased the level on five Czech and ten English recordings. These
+results support keeping the existing input level. This is a speaker-to-mic
+sample with 12 male utterances per language on a single device.
+
+The test keeps microphone samples in memory and writes only counts,
+signal peaks and timings. Use the pinned manifest and audio setup above.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetMicrophoneGain true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesOrukeetGainOnIdenticalMicrophoneSamples' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/orukeet-microphone-gain.txt
+```
+
+#### Orukeet onset on identical recordings
+
+This probe checks the 20 ms earlier start that restored a Czech ending
+in the routed editor audit. For each of 12 Czech and 12 English FLEURS
+clips, decode the gained source buffer and one built-in microphone capture
+at the usual start and at starts 20 and 80 ms earlier. Each variant
+keeps the same speech admission, PCM samples and end boundary. The
+earlier start uses available recorded audio. Decode order rotates by clip
+on one loaded Orukeet instance.
+
+Huawei YAL-L21 completed all 144 decodes in a single instrumented run on
+USB power with no default network. The speaker played at media volume 10
+of 15, with gain capped at +10 dB and a peak of 0.75 in the source buffer.
+Android reported the active built-in microphone. All Czech inputs passed
+the ordinary speech gate. One English microphone input used quiet recovery.
+
+| Input | Usual start, edits / correct endings | 20 ms earlier | 80 ms earlier |
+| --- | ---: | ---: | ---: |
+| Czech microphone, 190 words | 94 / 5 of 12 | 89 / 6 of 12 | 92 / 5 of 12 |
+| English microphone, 260 words | 50 / 6 of 12 | 47 / 6 of 12 | 52 / 6 of 12 |
+| Czech digital, 190 words | 42 / 8 of 12 | 41 / 8 of 12 | 44 / 8 of 12 |
+| English digital, 260 words | 42 / 6 of 12 | 41 / 6 of 12 | 45 / 6 of 12 |
+
+The 20 ms start improved five Czech microphone clips, worsened one,
+and recovered two first words and one last word. It improved two Czech
+digital clips and worsened five. At 80 ms, two English microphone clips
+and two English digital clips gained errors. The results are mixed
+across utterances. Both shifts stay in instrumentation.
+
+Total loaded microphone decode wall time was 26.43, 25.86 and 26.11 s
+for the three starts, respectively. Process CPU time was 55.07, 53.97 and
+54.50 s. These are single-run decode measurements on read speech. They
+exclude microphone collection, language detection, editor insertion and
+battery discharge.
+
+Prepare the first 12 distinct male sentences per language in WAV basename
+SHA-256 order from the pinned FLEURS test archives. Stage the bitexact WAVs
+and `cases.tsv` in `files/orukeet-onset-corpus`. As in the model benchmark,
+write Czech rows first and English rows second. Use the original fourth
+column of the metadata for the reference field, UTF-8 without BOM and LF
+with a final newline. This manifest is
+`b6bc0841a4cc7cfa1ec13922a616d32239c6695a2f89b66ec2c57743d5510f68`.
+The test checks the manifest and each WAV. Install Orukeet, grant microphone
+access, and use audible built-in speaker playback.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetOnsetSweep true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesOrukeetOnsetOnPinnedCases' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakAsrBench:I '*:S' | Select-String '^orukeet_onset_case '
+```
+
+#### Czech model comparison on identical microphone recordings
+
+The Huawei played twelve Czech FLEURS test fixtures through its built-in
+speaker at media volume 10 of 15. The playback gain was capped at +10 dB
+and at a digital peak of 0.75. The pinned Czech route fixture played once
+before the corpus and once after it. All 14 recordings passed the
+ordinary speech gate. Each recognizer received the same captured samples
+and speech bounds. The Nemotron route supplied the Czech hint.
+
+| Model | Word edits on 190 corpus words | Correct last word | Total loaded decode time |
+| --- | ---: | ---: | ---: |
+| Orukeet v0.1.0 INT8 | 100 | 6/12 | 11.09 s |
+| Parakeet TDT v3 INT8 | 86 | 7/12 | 22.11 s |
+| Nemotron 3.5 Streaming 560 ms INT8 | 81 | 6/12 | 54.81 s |
+
+Compared with Orukeet, Parakeet improved seven clips, tied four and
+worsened one. It restored one incorrect ending and kept all six correct
+endings. Orukeet and Parakeet both matched all 11 words in each of the
+two route controls. Nemotron had three and four edits in those controls
+and got both endings right. This sample establishes a speed and accuracy
+tradeoff on the recorded Huawei inputs. Model startup, live preview and
+power use are outside the decode timings. The phone was on USB with no
+default network and the test kept microphone samples in memory.
+
+Prepare the Czech FLEURS test clips from **Comparable Czech and English
+model measurements**. Use only the first 12 distinct male Czech sentences
+in basename SHA-256 order. In `cases.tsv`, use column four of the pinned
+FLEURS TSV as the reference. This run's Czech-only manifest SHA-256 was
+`552452d397dc111cf266e31a00115a784c54dfa55c9d58894f08895109042d29`.
+Stage the pinned `files/parakeet-cs.wav` alongside `files/asr-benchmark`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechAcousticDecoders true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesCzechModelsOnTheSameMicrophoneCaptures' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakAsrBench:I '*:S'
+```
+
+In a separate run through the floating microphone and keyboard editor,
+VoxLingua selected Zipformer, Parakeet v3 and Zipformer for English,
+Czech and English. Both English recordings matched all 17 words.
+Parakeet inserted the Czech sentence in 5.62 s after Stop with one word
+edit at the ending. The strict last-word check failed. Undo restored the
+editor and the test restored the saved preferences. This recording
+used the same public source as the route controls and a new microphone
+capture. The result leaves Czech ending accuracy open in the ordinary
+routed editor.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Czech routing and transcription on 12 VoxPopuli speakers
+
+On the USB-powered Huawei YAL-L21 without a default network, VoxLingua
+selected the Czech route for all 12 digital inputs and all 12 microphone
+captures. Each set included six speakers with the corpus label `female`
+and six with `male`. All 24 inputs passed the ordinary speech gate.
+Android audio policy showed an active built-in microphone patch during
+capture. The phone's built-in speaker played every fixture once at media
+volume 10 of 15. The test capped gain at +10 dB and digital peak at 0.75,
+used that same gained buffer for the digital comparison and kept microphone
+audio in memory.
+
+| Input | Model | Word edits / 169 reference words | Correct last word | Loaded decode wall time | Process CPU time during decode |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Digital | Orukeet v0.1.0 INT8 | 13 | 10/12 | 7.44 s | 15.85 s |
+| Digital | Parakeet TDT v3 INT8 | 27 | 9/12 | 14.09 s | 14.10 s |
+| Microphone | Orukeet v0.1.0 INT8 | 15 | 10/12 | 7.74 s | 16.45 s |
+| Microphone | Parakeet TDT v3 INT8 | 17 | 10/12 | 14.73 s | 14.74 s |
+
+Both models received the same bounded audio for each input. On the
+microphone recordings, Parakeet made fewer edits on three clips, Orukeet
+on two, and seven tied. The earlier 12-clip FLEURS microphone comparison
+favored Parakeet on total edits. These results support keeping both
+choices and the current preset order. This run measured one device and
+one set of parliamentary speech. It did not test live human dictation,
+editor insertion, model loading, or battery discharge. Process
+CPU time covers every thread in the process during the decode interval.
+
+Use the [pinned VoxPopuli Czech test split](https://huggingface.co/datasets/facebook/voxpopuli/tree/dd418dca2274d80c6de470b2e737fbba2eaad822/cs).
+The Parquet file `test-00000-of-00001.parquet` has SHA-256
+`32222da26f110b6398b0407877ca94b135dbbbf73421322b02a5322081e50cba`.
+Keep clips lasting 4 through 9 seconds with at least seven reference words.
+Choose the lowest SHA-256 of UTF-8 `audio_id` per speaker, then the six
+lowest hashes for each of the two corpus labels. In alternating label order
+starting with `female`, the selected one-based Parquet rows are 1028,
+1034, 392, 288, 101, 93, 309, 28, 992, 1011, 842 and 251.
+Save each row's `audio.bytes` as the source WAV and convert with FFmpeg
+9.0.2 using `-map_metadata -1 -ac 1 -ar 16000 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact`.
+Name the result `cs-NNNN.wav` using the zero-padded row number.
+For `files/voxpopuli-cs-routing/cases.tsv`, write five tab-separated fields
+per row in the order above: `cs`, filename, WAV SHA-256, word count and
+reference. Build the reference from NFC-normalized, lowercased
+`normalized_text` by replacing characters outside Unicode letter, mark and
+number categories with spaces and joining words with single spaces.
+Use UTF-8 without BOM and LF line endings with a final newline.
+
+The test completed in 149.608 seconds on debug APK SHA-256
+`a4dbdaf62a1000225a6dd930c7b205ef0f447f1f8016ed6a9e95a98249beab1d`.
+Install VoxLingua, Orukeet, Parakeet TDT v3 and Zipformer English before
+running. Grant microphone permission, select the built-in speaker and use
+an audible media volume. Logs provide routing decisions, edit counts and
+timings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e voxPopuliAcousticSha256 d93df0621804120c52a16b50b03d3217ed00cdac4e9a0238fe388e5dd98efb0e -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesCzechRoutingOnVoxPopuliCaptures' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakAsrBench:I '*:S' | Select-String '^vox_acoustic_'
+```
+
+#### Replaying the exact audio from the routed editor
+
+The opt-in overlay audit records the PCM and span sent to the batch
+recognizer in memory and checks that replaying them gives the same
+normalized words as the editor. The observer runs in debug builds.
+Logs contain model names, sample ranges and accuracy counts.
+The debug APK SHA-256 was
+`f28c038e2160fcdd07d32e5efd24208a88db6afede58cb958a83ff6e08e4ce4b`.
+
+The Huawei played the pinned Czech source through its speaker and recorded
+it with the floating microphone three times per configured model. Each
+group used the same media volume, fixtures and routing detector as the
+overlay benchmark above. The app supplied the exact production input
+to the first replay. The variants changed one or both boundaries.
+
+| Input | Orukeet edits / correct last word | Parakeet v3 edits / correct last word |
+| --- | ---: | ---: |
+| Exact batch input | 4 / 0 of 3 | 0 / 3 of 3 |
+| Keep the 740 ms recorded suffix | 3 / 1 of 3 | 0 / 3 of 3 |
+| Replace that suffix with 740 ms of silence | 4 / 0 of 3 | 1 / 3 of 3 |
+| Start 20 ms earlier, same endpoint | 4 / 0 of 3 | 0 / 3 of 3 |
+| Full capture | 5 / 0 of 3 | 2 / 3 of 3 |
+
+All six exact replays matched the committed text. The recorded suffix
+restored one Orukeet ending. Equal-length silence restored zero endings.
+Preserving the whole recording added word errors in both groups.
+The Parakeet accuracy check passed and the Orukeet check
+failed on the Czech recordings. Both English fixtures matched their
+references in both groups. Undo and preference restoration passed.
+The phone remained on USB with no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechEndingAudit true -e routedCzechModel MODEL_ID -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+With `routedCzechModel=orukeet-v0-1-0-int8` and
+`routedCzechReplayModel=parakeet-tdt-v3-int8`, a third run replayed each
+Orukeet recording and its exact batch span through both models. Orukeet
+reproduced the editor text on all three. It made three word edits in
+33 reference words and got two endings right. Parakeet matched all
+33 words, including the missed ending. The recordings repeat one
+sentence and show a decoder-dependent difference on identical input.
+The earlier Parakeet editor run still provides an example of an
+incorrect ending with that model.
+
+#### External speaker path calibration
+
+The Huawei was on USB with no active network and its media stream at zero.
+Windows sent one coded two-second buffer to the explicit Focusrite speaker
+endpoint and then another to the explicit Realtek speaker endpoint. Both
+Windows endpoints were active, unmuted and at a master level of 1.0. Windows
+reported completion for both buffers. Playback completion establishes
+delivery to the Windows endpoint, while microphone detection verifies the
+physical path. [Windows playback buffer behavior](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutwrite)
+
+| Source | Marker slots found in the phone microphone |
+| --- | ---: |
+| Windows Focusrite speaker endpoint | 0 of 8 |
+| Windows Realtek speaker endpoint | 0 of 8 |
+| Huawei built-in speaker, positive control | 8 of 8 for each marker |
+
+The external run captured 14.08 seconds. The phone's own speaker played
+both markers at media volume 10 of 15 in the control run. The test also
+recovered both markers from their generated PCM and rejected an all-zero
+buffer. No acoustic capture was written to disk. The tested Windows outputs
+did not establish a physical path, so the run produced no external-speaker
+transcription score. Wi-Fi and media volume were restored afterward.
+
+The opt-in test logs `ready id=PROBE_ID` under `SeliaSpeakExternal` after
+the microphone starts. After that event, play the two marker sequences
+`ABAABABB` and `BABBABAA` through separate outputs.
+Use A = 713 Hz and B = 1,259 Hz. Each of the eight 250 ms slots contains
+170 ms of tone followed by silence. The second sequence is the complement
+of the first. Use `-e externalSpeakerSelfControl true` and an audible phone
+media stream to run the built-in speaker control instead.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e externalSpeakerProbe true -e externalSpeakerId speakercheck01 -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#measureWindowsSpeakerSignalAtThePhoneMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing
 between batch-ASR chunks. Per-recording resource ownership and coroutine checks
-address both; the real-method ownership regression passes. Claude review could
-not run because its account weekly quota was exhausted. Supplementary model advice
-was checked against source; quota/region failures did not become approval evidence.
+address both; the real-method ownership regression passes. Opus added coverage
+for reusing a live cleanup result at Stop and for multilingual chunk boundaries.
+Daybreak verified the sensitive-field and download fixes by reading the source.
+These reviews did not measure power, prove native inference can be interrupted,
+or exercise every editor.
 
-No common-corpus WER/CER measurements are claimed for catalog variants.
-Model-declared language support is not project verification of every language.
+Languages beyond the measured samples are declared by the models.

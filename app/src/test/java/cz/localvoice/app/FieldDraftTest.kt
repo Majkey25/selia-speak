@@ -33,8 +33,80 @@ class FieldDraftTest {
         assertTrue(draft.canRestore(draft.expected.facts))
     }
 
+    @Test fun dictationAtAWordBoundaryKeepsTheExistingSuffixSeparateAcrossRevisions() {
+        val prefix = "Draft prefix. "
+        val current = field.copy(text = prefix + "Draft suffix.", selectionStart = prefix.length, selectionEnd = prefix.length)
+        val draft = FieldDraft(FieldSnapshot.from(current))
+        val partial = assertNotNull(draft.replacement("Termín", current))
+        assertEquals("Draft prefix. Termín Draft suffix.", partial.text)
+        assertEquals(prefix.length + "Termín".length, partial.cursor)
+        draft.acknowledge(partial)
+
+        val final = assertNotNull(draft.replacement("Hotovo.", draft.expected.facts, final = true))
+        assertEquals("Draft prefix. Hotovo. Draft suffix.", final.text)
+        assertEquals(prefix.length + "Hotovo.".length, final.cursor)
+    }
+
+    @Test fun dictationKeepsLiteralWordInteriorsAndClosingPunctuation() {
+        for ((original, expected) in listOf(
+            "Ab" to "AOKb",
+            "[]" to "[OK]",
+            "A 界" to "A OK界",
+            "A B" to "AOK B",
+        )) {
+            val caret = if (original == "A 界") 2 else 1
+            val current = field.copy(text = original, selectionStart = caret, selectionEnd = caret)
+            val draft = FieldDraft(FieldSnapshot.from(current))
+            assertEquals(expected, draft.replacement("OK", current, final = true)?.text)
+            assertEquals(original, draft.replacement("", current, final = true)?.text)
+        }
+    }
+
+    @Test fun previewLengthIncludesTheSeparatorBeforeAnExistingWord() {
+        val prefix = "X".repeat(MAX_FIELD_CHARS - 4) + " "
+        val current = field.copy(text = prefix + "B", selectionStart = prefix.length, selectionEnd = prefix.length)
+        val draft = FieldDraft(FieldSnapshot.from(current))
+
+        assertFalse(draft.previewExceedsLengthLimit("A", editorLimit = -1))
+        assertEquals(MAX_FIELD_CHARS, draft.replacement("A", current)?.text?.length)
+        assertTrue(draft.previewExceedsLengthLimit("AB", editorLimit = -1))
+        assertTrue(draft.previewExceedsLengthLimit("A", editorLimit = MAX_FIELD_CHARS - 1))
+    }
+
     @Test fun existingSelectionIsNeverOverwrittenByInterimText() {
         val selected = field.copy(selectionEnd = 8)
-        assertNull(FieldDraft(FieldSnapshot.from(selected)).replacement("OK", selected))
+        val draft = FieldDraft(FieldSnapshot.from(selected))
+        assertNull(draft.replacement("OK", selected))
+        assertNull(draft.replacement("", selected, final = true))
+        val result = assertNotNull(draft.replacement("OK", selected, final = true))
+        assertEquals("Before OK after", result.text)
+        draft.acknowledge(result)
+        assertTrue(draft.canRestore(draft.expected.facts))
+    }
+
+    @Test fun fieldGrowthKeepsOwnershipButAUserEditStillBlocksUpdates() {
+        val draft = FieldDraft(FieldSnapshot.from(field))
+        draft.acknowledge(assertNotNull(draft.replacement("A longer dictation", field)))
+        val resized = draft.expected.facts.copy(top = 20, bottom = 200)
+        assertNotNull(draft.replacement("OK", resized))
+        assertTrue(draft.canRestore(resized))
+        assertNull(draft.replacement("OK", resized.copy(text = "User edited this")))
+    }
+
+    @Test fun observedTextOnlyWriteCanBeRestoredWithoutClaimingAnUnobservedCursor() {
+        val draft = FieldDraft(FieldSnapshot.from(field))
+        val result = assertNotNull(draft.replacement("Hello", field))
+        val observed = field.copy(text = result.text, selectionStart = 1, selectionEnd = 3)
+        for (changed in listOf(
+            observed.copy(text = "Manually edited"),
+            observed.copy(viewId = "another field"),
+            observed.copy(password = true),
+        )) assertFalse(draft.acknowledgeTextWrite(result.text, changed))
+        assertEquals(field, draft.expected.facts)
+
+        assertTrue(draft.acknowledgeTextWrite(result.text, observed))
+        assertTrue(draft.canRestore(observed))
+        assertFalse(draft.canRestore(observed.copy(selectionStart = 0, selectionEnd = 0)))
+        assertFalse(draft.canRestore(observed.copy(text = "User edited after the write")))
     }
 }

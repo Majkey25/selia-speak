@@ -1,7 +1,6 @@
 package cz.localvoice.app
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -9,56 +8,98 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
-import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -71,62 +112,108 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: ModelRepository
     private var config by mutableStateOf(SpeakConfig())
     private var installedIds by mutableStateOf<Set<String>>(emptySet())
+    private var partialDownloads by mutableStateOf<Map<String, Long>>(emptyMap())
+    private var modelErrors by mutableStateOf<Map<String, String>>(emptyMap())
     private var screen by mutableStateOf(Screen.WELCOME)
     private var introductionStep by mutableIntStateOf(0)
     private var microphoneGranted by mutableStateOf(false)
     private var accessibilityEnabled by mutableStateOf(false)
     private var disclosureAccepted by mutableStateOf(false)
-    private var settingsBusy by mutableStateOf(false)
+    private var settingsBusy by mutableStateOf(true)
     private var message by mutableStateOf<String?>(null)
     private var downloads by mutableStateOf<Map<String, DownloadProgress>>(emptyMap())
     private val downloadJobs = mutableMapOf<String, Job>()
-    private var refreshJob: Job? = null
+    private var libraryJob: Job? = null
     private var browserRole by mutableStateOf(ModelRole.ASR)
+    private var browseLiveModels = false
+    private var speechModelQueryOnOpen = ""
     private var showDisclosure by mutableStateOf(false)
     private var languageRequest by mutableStateOf<LanguageRequest?>(null)
     private var catalogSearch by mutableStateOf<Map<String, String>>(emptyMap())
     private var totalRamBytes = 0L
+    private var testMode by mutableStateOf(false)
+    private var testModeObserver: AutoCloseable? = null
+    private var practiceText by mutableStateOf("")
+    private val trialCapture = AudioCapture(MODEL_TRIAL_SECONDS)
+    private var trialChoice by mutableStateOf<RecognitionChoice?>(null)
+    private var trialComparison by mutableStateOf<RecognitionChoice?>(null)
+    private var trialState by mutableStateOf<ModelTrialState>(ModelTrialState.Ready)
+    private var trialJob: Job? = null
+    private var trialCaptureRelease: Job? = null
 
-    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refreshState()
+        if (!granted && trialChoice != null) trialState = ModelTrialState.Failed(R.string.permission_denied_help)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         repository = ModelRepository(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                ModelRepository.libraryChanges.collect { refreshLibrary() }
+            }
+        }
+        refreshSettings()
+        testMode = UserSettings.testModeEnabled(this)
         screen = if (UserSettings.isOnboardingDone(this)) Screen.DASHBOARD else Screen.WELCOME
         savedInstanceState?.getString("screen")?.let { saved ->
-            Screen.entries.firstOrNull { it.name == saved }?.let { screen = it }
+            Screen.entries.firstOrNull { it.name == saved && (testMode || it != Screen.PRACTICE) }?.let { screen = it }
         }
         introductionStep = savedInstanceState?.getInt("introduction_step", 0) ?: 0
         savedInstanceState?.getString("browser_role")?.let { saved ->
             ModelRole.entries.firstOrNull { it.name == saved }?.let { browserRole = it }
         }
+        browseLiveModels = savedInstanceState?.getBoolean("browse_live_models") == true
         val memory = ActivityManager.MemoryInfo()
         getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         totalRamBytes = memory.totalMem
-        lifecycleScope.launch {
-            catalogSearch = withContext(Dispatchers.Default) {
-                ModelCatalog.models.associate { model ->
-                    model.id to (listOf(model.name, model.id, model.family.name) +
-                        model.languages.map { "$it ${languageName(it)}" } + model.languageVariants)
-                        .joinToString("\n").lowercase(Locale.ROOT)
+        setContent {
+            var appearance by remember { mutableStateOf(UserSettings.appearance(this@MainActivity)) }
+            val dark = appearance.theme.isDark(isSystemInDarkTheme())
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).also { bars ->
+                    bars.isAppearanceLightStatusBars = !dark
+                    bars.isAppearanceLightNavigationBars = !dark
                 }
             }
-        }
-        setContent {
-            SpeakTheme {
-                BackHandler(enabled = screen != Screen.DASHBOARD && screen != Screen.WELCOME) { screen = Screen.DASHBOARD }
+            SpeakTheme(appearance.theme) {
+                val dashboardState = rememberSaveableStateHolder()
+                val closePlacement = {
+                    appearance = UserSettings.appearance(this@MainActivity)
+                    screen = Screen.APPEARANCE
+                }
+                BackHandler(enabled = screen != Screen.DASHBOARD && screen != Screen.WELCOME && screen != Screen.PLACEMENT) {
+                    screen = Screen.DASHBOARD
+                }
                 when (screen) {
                     Screen.WELCOME -> Introduction()
-                    Screen.DASHBOARD -> Dashboard()
+                    Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
-                    Screen.PERMISSIONS -> Page(getString(R.string.permissions), back = true) { Permissions() }
+                    Screen.PERMISSIONS -> Page(getString(R.string.permissions), R.drawable.ic_shield, back = true) { Permissions() }
+                    Screen.PRACTICE -> Practice()
+                    Screen.DEVELOPER_OPTIONS -> DeveloperOptions()
+                    Screen.APPEARANCE -> Page(getString(R.string.appearance_title), R.drawable.ic_settings, back = true) {
+                        AppearanceSettings(appearance, onPlace = { screen = Screen.PLACEMENT }) { next ->
+                            UserSettings.saveAppearance(this@MainActivity, next)
+                            appearance = next
+                        }
+                    }
+                    Screen.PLACEMENT -> MicrophonePlacement(this@MainActivity, floatingReady(), onReviewAccess = {
+                        if (disclosureAccepted) openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else showDisclosure = true
+                    }, onClose = closePlacement)
                 }
                 if (showDisclosure) AccessibilityDisclosure()
+                trialChoice?.let { choice -> ModelTrialDialog(choice) }
                 languageRequest?.let { request -> LanguageDialog(request) }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        testModeObserver = UserSettings.observeTestMode(this, ::updateTestMode)
     }
 
     override fun onResume() {
@@ -134,10 +221,22 @@ class MainActivity : ComponentActivity() {
         refreshState()
     }
 
+    override fun onPause() {
+        if (trialState == ModelTrialState.Recording) closeModelTrial()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        testModeObserver?.close()
+        testModeObserver = null
+        super.onStop()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("screen", screen.name)
         outState.putInt("introduction_step", introductionStep)
         outState.putString("browser_role", browserRole.name)
+        outState.putBoolean("browse_live_models", browseLiveModels)
         super.onSaveInstanceState(outState)
     }
 
@@ -146,39 +245,21 @@ class MainActivity : ComponentActivity() {
         microphoneGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val component = ComponentName(this, VoiceAccessibilityService::class.java)
-        accessibilityEnabled = getSystemService(AccessibilityManager::class.java)
-            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .any { ComponentName(it.resolveInfo.serviceInfo.packageName, it.resolveInfo.serviceInfo.name) == component }
+        accessibilityEnabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            .orEmpty().splitToSequence(':').any { ComponentName.unflattenFromString(it) == component }
         disclosureAccepted = UserSettings.accessibilityDisclosureAccepted(this)
-        refreshJob?.cancel()
-        refreshJob = lifecycleScope.launch {
-            try {
-                val state = withContext(Dispatchers.IO) {
-                    SpeakSettings.load(this@MainActivity) to ModelCatalog.models.filter(repository::isInstalled)
-                        .map(ModelSpec::id).toSet()
-                }
-                config = state.first
-                installedIds = state.second
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                config = config.copy(enabled = false)
-                message = getString(R.string.settings_error)
-            }
-        }
+        if (!settingsBusy) refreshSettings()
     }
 
-    private fun persist(next: SpeakConfig) {
-        if (settingsBusy) return
+    private fun refreshSettings() {
         settingsBusy = true
-        message = null
         lifecycleScope.launch {
             try {
-                withContext(Dispatchers.IO) { SpeakSettings.save(this@MainActivity, next) }
-                config = next
+                config = withContext(Dispatchers.IO) { SpeakSettings.load(this@MainActivity) }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
+                config = SpeakConfig()
                 message = getString(R.string.settings_error)
             } finally {
                 settingsBusy = false
@@ -186,45 +267,180 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openModels(role: ModelRole = ModelRole.ASR) {
-        browserRole = role
-        screen = Screen.MODELS
-        message = null
-    }
-
-    private fun chooseModel(model: ModelSpec) {
-        when (model.role) {
-            ModelRole.ASR -> {
-                val language = if (!model.manualLanguage) null else config.language?.takeIf { it in model.languages }
-                    ?: if (model.autoLanguage) null else model.languages.singleOrNull()
-                if (!model.autoLanguage && language == null) {
-                    languageRequest = LanguageRequest(model.languages, null, false) {
-                        persist(config.copy(activeModelId = model.id, language = it, enabled = true))
+    private fun refreshLibrary() {
+        libraryJob?.cancel()
+        libraryJob = lifecycleScope.launch {
+            try {
+                val (installed, partial) = withContext(Dispatchers.IO) {
+                    val complete = mutableSetOf<String>()
+                    val incomplete = mutableMapOf<String, Long>()
+                    for (model in ModelCatalog.models) {
+                        if (repository.isInstalled(model)) complete.add(model.id)
+                        else {
+                            val bytes = repository.partialDownloadBytes(model)
+                            if (bytes > 0) incomplete[model.id] = bytes
+                        }
                     }
-                } else persist(config.copy(activeModelId = model.id, language = language, enabled = true))
+                    complete to incomplete
+                }
+                installedIds = installed
+                partialDownloads = partial
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                message = getString(R.string.library_read_error)
             }
-            ModelRole.LANGUAGE_DETECTOR -> persist(config.copy(detectorModelId = model.id))
-            ModelRole.SEMANTIC -> persist(config.copy(semanticEnabled = true))
         }
     }
 
-    private fun stopUsing(model: ModelSpec) {
-        val active = config.activeModelId == model.id
-        persist(config.copy(
-            activeModelId = if (active) null else config.activeModelId,
-            language = if (active) null else config.language,
-            enabled = config.enabled && !active,
-            routingEnabled = config.routingEnabled && !active && config.detectorModelId != model.id && model.id !in config.routes.values,
-            detectorModelId = config.detectorModelId.takeUnless { it == model.id },
-            routes = config.routes.filterValues { it != model.id },
-            semanticEnabled = config.semanticEnabled && model.role != ModelRole.SEMANTIC,
-        ))
+    private fun persist(save: () -> SpeakConfig) {
+        if (settingsBusy) return
+        settingsBusy = true
+        message = null
+        lifecycleScope.launch {
+            var reloadSettings = false
+            try {
+                config = withContext(Dispatchers.IO) { save() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val changed = error is DictationSettingsChangedException
+                reloadSettings = changed || error is InvalidDictationSettingsException
+                message = getString(if (changed) R.string.settings_changed else R.string.settings_error)
+            } finally {
+                if (reloadSettings) {
+                    refreshLibrary()
+                    libraryJob?.join()
+                    refreshSettings()
+                } else settingsBusy = false
+            }
+        }
+    }
+
+    private fun openModels(role: ModelRole = ModelRole.ASR, liveOnly: Boolean = false, speechQuery: String = "") {
+        browserRole = role
+        browseLiveModels = liveOnly
+        speechModelQueryOnOpen = speechQuery
+        screen = Screen.MODELS
+        message = null
+        refreshLibrary()
+    }
+
+    private fun chooseModel(model: ModelSpec) {
+        if (model.role == ModelRole.ASR && !model.autoLanguage &&
+            SpeakSettings.suggestedModelLanguage(model, config.language) == null) {
+            languageRequest = LanguageRequest(model.languages, null, false) { language ->
+                persist { SpeakSettings.selectCatalogModel(this, model, language) }
+            }
+        } else {
+            persist { SpeakSettings.selectCatalogModel(this, model) }
+        }
+    }
+
+    private fun openModelTrial(model: ModelSpec, language: String?) {
+        val hint = (language ?: config.language).takeIf { model.manualLanguage && it in model.languages }
+            ?: if (model.autoLanguage) null else model.languages.singleOrNull()
+        if (!model.autoLanguage && hint == null) {
+            languageRequest = LanguageRequest(model.languages, null, false, fromModelTrial = true) {
+                trialChoice = RecognitionChoice(model, it)
+            }
+        } else trialChoice = RecognitionChoice(model, hint)
+    }
+
+    private fun startModelTrial(choice: RecognitionChoice) {
+        if (trialChoice !== choice || trialState == ModelTrialState.Recording || trialState == ModelTrialState.Processing) return
+        if (listOfNotNull(choice, trialComparison).any { !repository.isInstalled(it.model) }) {
+            trialState = ModelTrialState.Failed(R.string.model_trial_verify_failed)
+            refreshLibrary()
+            return
+        }
+        if (!microphoneGranted) {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (trialJob?.isCompleted == false || trialCaptureRelease?.isCompleted == false) {
+            trialState = ModelTrialState.Failed(R.string.model_trial_finishing)
+            return
+        }
+        try {
+            trialCapture.start(this, lifecycleScope) { finishModelTrial(choice) }
+            trialState = ModelTrialState.Recording
+        } catch (_: MicrophoneInUseException) {
+            trialState = ModelTrialState.Failed(R.string.model_trial_mic_busy)
+        } catch (_: Exception) {
+            trialState = ModelTrialState.Failed(R.string.dictation_microphone_failed)
+        }
+    }
+
+    private fun finishModelTrial(choice: RecognitionChoice) {
+        if (trialChoice !== choice || trialState != ModelTrialState.Recording) return
+        val choices = listOfNotNull(choice, trialComparison)
+        val stoppedAt = SystemClock.elapsedRealtime()
+        trialState = ModelTrialState.Processing
+        trialJob = lifecycleScope.launch {
+            val result = try {
+                val samples = trialCapture.stop()
+                val speech = prepareModelTrial(this@MainActivity, samples)
+                val outputs = choices.map { selected ->
+                    val started = if (choices.size == 1) stoppedAt else SystemClock.elapsedRealtime()
+                    selected to recognizeTrial(selected, speech, started)
+                }
+                val singleFailure = outputs.singleOrNull()?.second as? ModelTrialResult.Failed
+                if (singleFailure != null) ModelTrialState.Failed(singleFailure.message)
+                else ModelTrialState.Completed(samples.size * 1_000L / AudioCapture.SAMPLE_RATE, outputs)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalArgumentException) {
+                ModelTrialState.Failed(R.string.no_speech_detected)
+            } catch (_: Exception) {
+                ModelTrialState.Failed(R.string.model_trial_failed)
+            }
+            if (trialChoice === choice) trialState = result
+        }
+    }
+
+    private suspend fun recognizeTrial(choice: RecognitionChoice, speech: CapturedSpeech, started: Long): ModelTrialResult =
+        try {
+            val text = transcribeModelTrial(this, choice, speech).text
+            if (text.isBlank()) ModelTrialResult.Failed(R.string.no_speech_detected)
+            else ModelTrialResult.Transcript(text, SystemClock.elapsedRealtime() - started)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: IllegalArgumentException) {
+            ModelTrialResult.Failed(R.string.no_speech_detected)
+        } catch (_: ModelIntegrityException) {
+            refreshLibrary()
+            ModelTrialResult.Failed(R.string.model_trial_verify_failed)
+        } catch (_: Exception) {
+            ModelTrialResult.Failed(R.string.model_trial_failed)
+        }
+
+    private fun closeModelTrial() {
+        trialChoice = null
+        trialComparison = null
+        trialState = ModelTrialState.Ready
+        if (languageRequest?.fromModelTrial == true) languageRequest = null
+        trialJob?.cancel()
+        trialCapture.cancel()?.let { trialCaptureRelease = it }
+    }
+
+    private fun updateTestMode(enabled: Boolean) {
+        if (testMode == enabled) return
+        testMode = enabled
+        if (!enabled) {
+            practiceText = ""
+            if (screen == Screen.PRACTICE) screen = Screen.DASHBOARD
+        }
+    }
+
+    private fun stopUsing(model: ModelSpec) = persist {
+        SpeakSettings.stopUsingModel(this@MainActivity, model.id)
     }
 
     private fun download(model: ModelSpec) {
         if (model.id in downloadJobs) return
-        message = null
-        downloads = downloads + (model.id to DownloadProgress(0, model.totalBytes))
+        modelErrors = modelErrors - model.id
+        downloads = downloads + (model.id to DownloadProgress(partialDownloads[model.id] ?: 0L, model.totalBytes))
         lateinit var downloadJob: Job
         downloadJob = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -235,14 +451,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                installedIds = installedIds + model.id
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                message = getString(R.string.download_error, model.name)
+                modelErrors = modelErrors + (model.id to getString(R.string.download_error, model.name))
             } finally {
                 downloads = downloads - model.id
                 downloadJobs.remove(model.id)
+                refreshLibrary()
             }
         }
         downloadJobs[model.id] = downloadJob
@@ -252,107 +468,453 @@ class MainActivity : ComponentActivity() {
     private fun remove(model: ModelSpec) {
         if (settingsBusy) return
         settingsBusy = true
-        message = null
+        modelErrors = modelErrors - model.id
         lifecycleScope.launch {
             try {
                 repository.delete(model)
                 installedIds = installedIds - model.id
+                partialDownloads = partialDownloads - model.id
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                message = getString(R.string.remove_error)
+                modelErrors = modelErrors + (model.id to getString(R.string.remove_error))
             } finally {
                 settingsBusy = false
+                refreshLibrary()
             }
         }
     }
 
     @Composable
     private fun Introduction() {
-        Page(getString(R.string.app_name)) {
-            if (introductionStep == 0) {
-                Text(getString(R.string.introduction_title), style = MaterialTheme.typography.headlineLarge)
-                Text(getString(R.string.introduction_body))
-                Text(getString(R.string.introduction_steps))
-                Spacer(Modifier.height(16.dp))
-                Primary(getString(R.string.continue_setup)) { introductionStep = 1 }
-            } else {
-                Text(getString(R.string.setup_title), style = MaterialTheme.typography.headlineMedium)
-                Permissions()
-                Primary(getString(R.string.open_dashboard), enabled = !settingsBusy) {
-                    settingsBusy = true
-                    lifecycleScope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                UserSettings.save(this@MainActivity, UserSettings.load(this@MainActivity))
-                            }
-                            screen = Screen.DASHBOARD
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (_: Exception) {
-                            message = getString(R.string.settings_error)
-                        } finally {
-                            settingsBusy = false
+        var animateStep by remember { mutableStateOf(false) }
+        val back = {
+            animateStep = true
+            introductionStep = 0
+        }
+        BackHandler(enabled = introductionStep != 0, onBack = back)
+        Page(getString(R.string.app_name), R.drawable.ic_waveform) {
+            val forward = introductionStep != 0
+            key(introductionStep) {
+                val motion = if (animateStep) Modifier.setupStepEntrance(forward) else Modifier
+                Column(motion.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (forward) IntroductionPermissions(back)
+                    else {
+                        Heading(getString(R.string.introduction_title), MaterialTheme.typography.headlineLarge)
+                        Text(getString(R.string.introduction_body))
+                        Text(getString(R.string.introduction_steps))
+                        Spacer(Modifier.height(16.dp))
+                        Primary(getString(R.string.continue_setup), R.drawable.ic_play) {
+                            animateStep = true
+                            introductionStep = 1
                         }
                     }
                 }
-                TextButton(onClick = { introductionStep = 0 }) { Text(getString(R.string.back)) }
             }
+        }
+    }
+
+    @Composable
+    private fun IntroductionPermissions(back: () -> Unit) {
+        Heading(getString(R.string.setup_title), MaterialTheme.typography.headlineMedium)
+        Permissions()
+        val openDashboard: () -> Unit = openDashboard@{
+            if (settingsBusy) return@openDashboard
+            settingsBusy = true
+            lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        UserSettings.save(this@MainActivity, UserSettings.load(this@MainActivity))
+                    }
+                    screen = Screen.DASHBOARD
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    message = getString(R.string.settings_error)
+                } finally {
+                    settingsBusy = false
+                }
+            }
+        }
+        // The filled button marks the next step: the dashboard only after setup is complete.
+        if (microphoneGranted && floatingReady()) {
+            Primary(getString(R.string.open_dashboard), R.drawable.ic_home, !settingsBusy, openDashboard)
+        } else Secondary(getString(R.string.open_dashboard), R.drawable.ic_home, !settingsBusy, openDashboard)
+        TextButton(onClick = back) { IconLabel(getString(R.string.back), R.drawable.ic_back) }
+    }
+
+    // Android can list the service as enabled while it is still unbound, so only the bound service counts as ready.
+    @Composable
+    private fun floatingReady(): Boolean {
+        val serviceConnected by ServiceConnection.connected.collectAsState()
+        return accessibilityEnabled && disclosureAccepted && serviceConnected
+    }
+
+    @Composable
+    private fun dictationStep(): NextStep {
+        val serviceConnected by ServiceConnection.connected.collectAsState()
+        val missingRouteModel = if (config.routingEnabled) config.routes.values.firstOrNull { it !in installedIds }
+            else null
+        val permissions: () -> Unit = { screen = Screen.PERMISSIONS }
+        return when {
+            config.activeModelId !in installedIds -> NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
+                R.string.choose_model, R.drawable.ic_models) { openModels() }
+            !microphoneGranted -> NextStep(R.string.status_microphone, R.string.status_microphone_detail,
+                R.string.review_permissions, R.drawable.ic_mic, permissions)
+            !accessibilityEnabled || !disclosureAccepted -> NextStep(R.string.status_accessibility,
+                R.string.status_accessibility_detail, R.string.review_permissions, R.drawable.ic_shield, permissions)
+            !serviceConnected -> NextStep(R.string.status_service_disconnected,
+                R.string.status_service_disconnected_detail, R.string.review_permissions, R.drawable.ic_shield, permissions)
+            config.routingEnabled && config.detectorModelId !in installedIds ->
+                NextStep(R.string.status_detector_missing, R.string.status_model_restore_detail,
+                    R.string.choose_detector, R.drawable.ic_language) {
+                    openModels(ModelRole.LANGUAGE_DETECTOR)
+                }
+            missingRouteModel != null ->
+                NextStep(R.string.status_route_model_missing, R.string.status_route_model_restore_detail,
+                    R.string.choose_model, R.drawable.ic_models) {
+                    openModels(speechQuery = ModelCatalog.byId(missingRouteModel)?.name.orEmpty())
+                }
+            config.semanticEnabled && config.semanticModelId !in installedIds ->
+                NextStep(R.string.status_cleanup_missing, R.string.status_model_restore_detail,
+                    R.string.install_semantic, R.drawable.ic_edit) {
+                    openModels(ModelRole.SEMANTIC)
+                }
+            !config.enabled -> NextStep(R.string.status_paused, R.string.status_paused_detail,
+                R.string.resume_dictation, R.drawable.ic_play) { persist { SpeakSettings.setDictationEnabled(this, true) } }
+            else -> NextStep(R.string.status_ready, R.string.status_ready_detail,
+                R.string.stop_dictation, R.drawable.ic_pause) { persist { SpeakSettings.setDictationEnabled(this, false) } }
         }
     }
 
     @Composable
     private fun Dashboard() {
-        val serviceConnected by ServiceConnection.connected.collectAsState()
         val active = ModelCatalog.byId(config.activeModelId)
-        val readyModel = active != null && active.id in installedIds
-        val status = when {
-            !readyModel -> R.string.status_choose_model
-            !microphoneGranted -> R.string.status_microphone
-            !accessibilityEnabled || !disclosureAccepted -> R.string.status_accessibility
-            !serviceConnected -> R.string.status_service_disconnected
-            !config.enabled -> R.string.status_paused
-            else -> R.string.status_ready
-        }
-        var advanced by remember { mutableStateOf(false) }
-        Page(getString(R.string.app_name)) {
-            Text(getString(status), style = MaterialTheme.typography.headlineLarge,
-                color = if (status == R.string.status_ready) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface)
-            Text(getString(R.string.microphone_idle))
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            Text(getString(R.string.active_model), style = MaterialTheme.typography.labelLarge)
-            Text(active?.name ?: getString(R.string.no_model), style = MaterialTheme.typography.titleLarge)
-            if (active != null) {
-                Text(if (config.routingEnabled) getString(R.string.routing_mode)
-                else config.language?.let(::languageName) ?: getString(R.string.automatic_language))
-                Text(getString(R.string.installed_count, installedIds.count { ModelCatalog.byId(it)?.role == ModelRole.ASR }),
+        val step = dictationStep()
+        val ready = step.title == R.string.status_ready
+        val modelReady = config.activeModelId in installedIds
+        val floatingReady = floatingReady()
+        var advanced by rememberSaveable { mutableStateOf(false) }
+        Page(getString(R.string.app_name), R.drawable.ic_waveform) {
+            Section {
+                val statusColor = if (ready) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(if (ready) R.drawable.ic_check else step.icon), null, Modifier.size(24.dp),
+                        tint = statusColor)
+                    Text(getString(step.title), Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
+                        color = statusColor, style = MaterialTheme.typography.headlineSmall)
+                }
+                Text(getString(step.detail))
+                // The checklist shows how far setup is. It is hidden once the three requirements are met.
+                if (!(modelReady && microphoneGranted && floatingReady)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Status(getString(R.string.active_model), R.drawable.ic_models, modelReady, R.string.check_done, R.string.check_needed)
+                    Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted,
+                        R.string.check_done, R.string.check_needed)
+                    Status(getString(R.string.floating_microphone), R.drawable.ic_shield, floatingReady,
+                        R.string.check_done, R.string.check_needed)
+                }
+                if (!ready) Primary(getString(step.action), step.icon, !settingsBusy, step.run)
+                if (testMode) {
+                    if (ready) Primary(getString(R.string.try_dictation), R.drawable.ic_mic) { screen = Screen.PRACTICE }
+                    else Secondary(getString(R.string.open_practice), R.drawable.ic_keyboard) { screen = Screen.PRACTICE }
+                }
+                if (config.enabled) TextButton(onClick = { persist { SpeakSettings.setDictationEnabled(this@MainActivity, false) } },
+                    enabled = !settingsBusy,
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    IconLabel(getString(R.string.stop_dictation), R.drawable.ic_pause)
+                }
+                Text(getString(R.string.microphone_idle), color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
             }
-            Primary(getString(if (config.enabled && readyModel) R.string.stop_dictation else R.string.resume_dictation), !settingsBusy) {
-                if (!readyModel) openModels() else persist(config.copy(enabled = !config.enabled))
+            Section {
+                val modelTitle = if (config.routingEnabled) R.string.default_speech_model else R.string.active_model
+                Heading(getString(modelTitle), icon = R.drawable.ic_models)
+                Text(active?.name ?: getString(R.string.no_model), style = MaterialTheme.typography.titleLarge)
+                if (active != null) {
+                    Text(if (config.routingEnabled) getString(R.string.routing_mode)
+                    else config.language?.let(::languageName) ?: getString(R.string.automatic_language))
+                    val mode = modeText(active)
+                    Text(getString(mode), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when (mode) {
+                        R.string.mode_batch -> {
+                            if (config.routingEnabled) Text(getString(R.string.live_preview_route_needed),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { openModels(liveOnly = true) }) {
+                                IconLabel(getString(R.string.browse_live_models), R.drawable.ic_waveform)
+                            }
+                        }
+                        R.string.mode_live_off -> TextButton(
+                            enabled = !settingsBusy,
+                            onClick = { persist { SpeakSettings.setLivePreview(this@MainActivity, true) } },
+                        ) { IconLabel(getString(R.string.enable_live_preview), R.drawable.ic_waveform) }
+                    }
+                    Text(getString(R.string.installed_count, installedIds.count { ModelCatalog.byId(it)?.role == ModelRole.ASR }),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                if (active?.id in installedIds) {
+                    val changeModel = if (config.routingEnabled) R.string.change_default_speech_model else R.string.change_model
+                    Secondary(getString(changeModel), R.drawable.ic_models) { openModels() }
+                }
             }
-            OutlinedButton(onClick = { openModels() }, modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.choose_model)) }
-            OutlinedButton(onClick = { screen = Screen.PERMISSIONS }, modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.permissions)) }
-            TextButton(onClick = { advanced = !advanced }) {
-                Text(getString(if (advanced) R.string.hide_advanced else R.string.advanced_settings))
+            Section { TextCleanup() }
+            Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
+            Secondary(getString(R.string.appearance_title), R.drawable.ic_settings) { screen = Screen.APPEARANCE }
+            Column {
+                TextButton(onClick = { advanced = !advanced }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    IconLabel(getString(if (advanced) R.string.hide_advanced else R.string.advanced_settings),
+                        if (advanced) R.drawable.ic_collapse else R.drawable.ic_settings)
+                }
+                ExpandDetails(advanced, 12.dp) { Section { AdvancedSettings(active) } }
             }
-            if (advanced) AdvancedSettings(active)
+        }
+    }
+
+    private fun supportsLivePreview(active: ModelSpec?): Boolean =
+        if (config.routingEnabled) config.hasLivePreviewRoute { it.id in installedIds }
+        else active?.directLivePreview == true
+
+    private fun modeText(active: ModelSpec): Int =
+        when {
+            !supportsLivePreview(active) -> R.string.mode_batch
+            !config.livePreview -> R.string.mode_live_off
+            config.routingEnabled -> R.string.mode_routing_live
+            active.id == ModelCatalog.ORUKEET_MODEL_ID -> R.string.mode_orukeet_preview
+            else -> R.string.mode_live
+        }
+
+    @Composable
+    private fun TextCleanup() {
+        val installed = ModelCatalog.semanticModels.firstOrNull { it.id == config.semanticModelId && it.id in installedIds }
+        var details by remember { mutableStateOf(false) }
+        Heading(getString(R.string.semantic_title), icon = R.drawable.ic_edit)
+        if (installed != null) Text(installed.name, style = MaterialTheme.typography.titleMedium)
+        if (config.semanticEnabled && config.semanticModelId == "qwen3-06b-editing") {
+            Text(getString(R.string.semantic_small_limit), color = MaterialTheme.colorScheme.error)
+        }
+        // A disabled switch states why it is disabled.
+        SettingSwitch(R.string.enable_semantic,
+            if (installed == null && !config.semanticEnabled) R.string.semantic_install_first else R.string.semantic_resource_help,
+            R.drawable.ic_edit, config.semanticEnabled, installed != null || config.semanticEnabled) {
+            persist { SpeakSettings.setTextCleanupEnabled(this, it) }
+        }
+        if (config.semanticEnabled && installed != null) {
+            val speechIds = if (config.routingEnabled) {
+                val fallback = if (config.routingAutomaticFallback) SpeakSettings.automaticFallbackModel(config) else null
+                config.routes.values + listOfNotNull(fallback?.id)
+            } else listOfNotNull(config.activeModelId)
+            val defersCleanup = config.livePreview && speechIds.mapNotNull(ModelCatalog::byId).any { speech ->
+                speech.id in installedIds && !ModelCatalog.allowsLiveCleanup(speech, installed, totalRamBytes)
+            }
+            Text(getString(if (defersCleanup) R.string.semantic_large_stream_after_stop else R.string.semantic_mode),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Secondary(getString(R.string.install_semantic), R.drawable.ic_models) { openModels(ModelRole.SEMANTIC) }
+        Column {
+            TextButton(onClick = { details = !details }) {
+                IconLabel(getString(if (details) R.string.hide_cleanup_details else R.string.show_cleanup_details),
+                    if (details) R.drawable.ic_collapse else R.drawable.ic_info)
+            }
+            ExpandDetails(details, 12.dp) { Text(getString(R.string.semantic_help)) }
+        }
+    }
+
+    @Composable
+    private fun Practice() {
+        val step = dictationStep()
+        var overLimit by remember { mutableStateOf(false) }
+        Page(getString(R.string.try_dictation), R.drawable.ic_mic, back = true) {
+            if (step.title == R.string.status_ready) {
+                listOf(R.string.practice_step_field, R.string.practice_step_record, R.string.practice_step_finish)
+                    .forEach { Text(getString(it)) }
+                ModelCatalog.byId(config.activeModelId)?.let {
+                    Text(getString(modeText(it)), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                Heading(getString(step.title))
+                Text(getString(step.detail))
+                Primary(getString(step.action), step.icon, !settingsBusy, step.run)
+            }
+            OutlinedTextField(practiceText, { next ->
+                if (next.length > MAX_FIELD_CHARS) overLimit = true
+                else if (next != practiceText) {
+                    practiceText = next
+                    overLimit = false
+                }
+            }, Modifier.fillMaxWidth(), minLines = 6, maxLines = 10, isError = overLimit,
+                label = { Text(getString(R.string.dictation_field)) })
+            if (overLimit) Text(getString(R.string.practice_too_long, MAX_FIELD_CHARS),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+            Text(getString(R.string.practice_not_saved), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+            Secondary(getString(R.string.clear_test_text), R.drawable.ic_delete, practiceText.isNotEmpty()) {
+                practiceText = ""
+                overLimit = false
+            }
+        }
+    }
+
+    @Composable
+    private fun ModelTrialDialog(choice: RecognitionChoice) {
+        val state = trialState
+        val recording = state == ModelTrialState.Recording
+        val processing = state == ModelTrialState.Processing
+        val paired = trialComparison != null
+        AlertDialog(
+            modifier = Modifier.dialogEntrance(),
+            onDismissRequest = ::closeModelTrial,
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            icon = { SpeakIcon(R.drawable.ic_mic, 24.dp) },
+            title = { Text(if (paired) getString(R.string.model_trial_comparison_title) else choice.model.name) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state !is ModelTrialState.Completed) Text(getString(
+                        if (paired) R.string.model_trial_comparison_help else R.string.model_trial_help, MODEL_TRIAL_SECONDS,
+                    ))
+                    val label = choice.language?.let(::languageName) ?: getString(R.string.automatic_language)
+                    if (choice.model.manualLanguage && (choice.model.languages.size > 1 || choice.model.autoLanguage)) {
+                        TextButton(enabled = !recording && !processing, onClick = {
+                            languageRequest = LanguageRequest(choice.model.languages, choice.language, choice.model.autoLanguage,
+                                fromModelTrial = true) {
+                                val updated = choice.copy(language = it)
+                                trialChoice = updated
+                                trialComparison = trialComparison?.model?.let { model -> modelTrialComparison(updated, model) }
+                                trialState = ModelTrialState.Ready
+                            }
+                        }) { IconLabel(label, R.drawable.ic_language) }
+                    } else Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ModelTrialComparisonPicker(choice, enabled = !recording && !processing)
+                    if (!microphoneGranted) {
+                        TextButton(onClick = {
+                            trialState = ModelTrialState.Ready
+                            openAppDetails()
+                        }) { IconLabel(getString(R.string.open_app_settings), R.drawable.ic_settings) }
+                    }
+                    when (state) {
+                        ModelTrialState.Ready -> Unit
+                        ModelTrialState.Recording, ModelTrialState.Processing -> {
+                            Text(getString(if (recording) R.string.model_trial_listening else R.string.model_trial_processing),
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                            if (processing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        is ModelTrialState.Completed -> ModelTrialResults(state)
+                        is ModelTrialState.Failed -> Text(getString(state.message),
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                if (!processing) Button(onClick = {
+                    if (recording) finishModelTrial(choice) else startModelTrial(choice)
+                }) {
+                    IconLabel(getString(when {
+                        recording -> R.string.model_trial_stop
+                        !microphoneGranted -> R.string.allow_microphone
+                        else -> R.string.model_trial_record
+                    }), if (recording) R.drawable.ic_stop else R.drawable.ic_mic)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = ::closeModelTrial) {
+                    Text(getString(if (recording || processing) R.string.cancel else R.string.model_trial_close))
+                }
+            },
+        )
+    }
+
+    @Composable
+    private fun ModelTrialComparisonPicker(choice: RecognitionChoice, enabled: Boolean) {
+        val selected = trialComparison
+        val compatible = ModelCatalog.asrModels.mapNotNull { model ->
+            if (model.id in installedIds && (model.minRamBytes == null || model.minRamBytes <= totalRamBytes)) {
+                modelTrialComparison(choice, model)
+            } else null
+        }
+        if (selected == null && compatible.isEmpty()) return
+        var selecting by remember(choice) { mutableStateOf(false) }
+        fun select(option: RecognitionChoice?) {
+            selecting = false
+            trialComparison = option
+            trialState = ModelTrialState.Ready
+        }
+        Box {
+            Column {
+                TextButton(enabled = enabled, onClick = { selecting = true }) {
+                    IconLabel(selected?.let { getString(R.string.model_trial_compare_selected, it.model.name) }
+                        ?: getString(R.string.model_trial_compare), R.drawable.ic_models)
+                }
+                selected?.language?.takeIf { it != choice.language }?.let {
+                    Text(getString(R.string.model_trial_comparison_language, languageName(it)),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            DropdownMenu(expanded = selecting, onDismissRequest = { selecting = false }) {
+                if (selected != null) DropdownMenuItem(
+                    text = { Text(getString(R.string.model_trial_one_model)) }, onClick = { select(null) },
+                )
+                compatible.forEach { option ->
+                    DropdownMenuItem(text = {
+                        Column {
+                            Text(option.model.name)
+                            option.language?.takeIf { it != choice.language }?.let {
+                                Text(languageName(it), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }, onClick = { select(option) })
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ModelTrialResults(state: ModelTrialState.Completed) {
+        val paired = state.outputs.size > 1
+        if (paired) Text(getString(R.string.model_trial_recording_length, state.recordingMillis / 1_000.0),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        state.outputs.forEach { (choice, result) ->
+            if (paired) {
+                Heading(choice.model.name, MaterialTheme.typography.titleSmall)
+                Text(choice.language?.let(::languageName) ?: getString(R.string.automatic_language),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            when (result) {
+                is ModelTrialResult.Transcript -> {
+                    Text(result.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    val seconds = result.processingMillis / 1_000.0
+                    val timing = if (paired) getString(R.string.model_trial_model_time, seconds)
+                    else getString(R.string.model_trial_timing, state.recordingMillis / 1_000.0, seconds)
+                    Text(timing, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                is ModelTrialResult.Failed -> Text(getString(result.message),
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 
     @Composable
     private fun Permissions() {
-        Text(getString(R.string.permission_explanation))
-        Status(getString(R.string.microphone_permission), microphoneGranted)
-        OutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }, enabled = !microphoneGranted,
-            modifier = Modifier.fillMaxWidth()) { Text(getString(if (microphoneGranted) R.string.allowed else R.string.allow_microphone)) }
-        Status(getString(R.string.floating_microphone), accessibilityEnabled && disclosureAccepted)
-        OutlinedButton(onClick = {
+        val floatingReady = floatingReady()
+        // Enabled in Android settings with the disclosure accepted, but not bound yet.
+        val notRunning = accessibilityEnabled && disclosureAccepted && !floatingReady
+        val reviewAccess: () -> Unit = {
             if (disclosureAccepted) openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else showDisclosure = true
-        }, modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.review_accessibility)) }
-        Text(getString(R.string.permission_denied_help), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }) {
-            Text(getString(R.string.open_app_settings))
+        }
+        Text(getString(R.string.permission_explanation))
+        Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted)
+        if (!microphoneGranted) Primary(getString(R.string.allow_microphone), R.drawable.ic_mic) {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        Status(getString(R.string.floating_microphone), R.drawable.ic_shield, floatingReady,
+            missingText = if (notRunning) R.string.not_running else R.string.not_enabled)
+        if (notRunning) Text(getString(R.string.status_service_disconnected_detail))
+        // One filled button at a time: microphone first, then the floating microphone.
+        if (microphoneGranted && !floatingReady) {
+            Primary(getString(R.string.review_accessibility), R.drawable.ic_shield, action = reviewAccess)
+        } else Secondary(getString(R.string.review_accessibility), R.drawable.ic_shield, action = reviewAccess)
+        Text(getString(R.string.permission_denied_help), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = ::openAppDetails) {
+            IconLabel(getString(R.string.open_app_settings), R.drawable.ic_settings)
         }
     }
 
@@ -361,6 +923,8 @@ class MainActivity : ComponentActivity() {
         var confirmed by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showDisclosure = false },
+            modifier = Modifier.dialogEntrance(),
+            icon = { SpeakIcon(R.drawable.ic_shield, 24.dp) },
             title = { Text(getString(R.string.accessibility_disclosure_title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -369,11 +933,12 @@ class MainActivity : ComponentActivity() {
                     Text(getString(R.string.accessibility_disclosure_insertion))
                     Text(getString(R.string.accessibility_disclosure_secure_fields))
                     Text(getString(R.string.accessibility_disclosure_network))
-                    Row {
-                        Checkbox(confirmed, { confirmed = it }, modifier = Modifier.semantics {
-                            contentDescription = getString(R.string.accessibility_disclosure_consent)
-                        })
-                        Text(getString(R.string.accessibility_disclosure_consent), Modifier.padding(top = 12.dp))
+                    // The whole row toggles, so the label is announced once and is part of the touch target.
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(value = confirmed, role = Role.Checkbox, onValueChange = { confirmed = it }),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(confirmed, null)
+                        Text(getString(R.string.accessibility_disclosure_consent))
                     }
                 }
             },
@@ -383,186 +948,606 @@ class MainActivity : ComponentActivity() {
                     disclosureAccepted = true
                     showDisclosure = false
                     openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }) { Text(getString(R.string.accessibility_disclosure_continue)) }
+                }) { IconLabel(getString(R.string.accessibility_disclosure_continue), R.drawable.ic_check) }
             },
-            dismissButton = { TextButton(onClick = { showDisclosure = false }) { Text(getString(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { showDisclosure = false }) {
+                IconLabel(getString(R.string.cancel), R.drawable.ic_close)
+            } },
         )
     }
 
     @Composable
+    private fun BilingualDictationSetup() {
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val installed = model.id in installedIds
+        if (installed && config.activeModelId == model.id && !config.routingEnabled) return
+
+        var displayed by remember { mutableStateOf<SpeakConfig?>(null) }
+        val title = getString(R.string.bilingual_recording)
+        Secondary(title, R.drawable.ic_language, !settingsBusy) { displayed = config }
+        displayed?.let { confirmed ->
+            AlertDialog(
+                onDismissRequest = { displayed = null },
+                modifier = Modifier.dialogEntrance(),
+                title = { Text(title) },
+                text = {
+                    Text(getString(if (installed) R.string.bilingual_recording_confirm else R.string.bilingual_recording_install),
+                        modifier = Modifier.verticalScroll(rememberScrollState()))
+                },
+                confirmButton = {
+                    TextButton(enabled = !settingsBusy, onClick = {
+                        displayed = null
+                        if (installed) persist { SpeakSettings.useOrukeetForCzechAndEnglish(this@MainActivity, confirmed) }
+                        else openModels(speechQuery = model.name)
+                    }) { Text(getString(if (installed) R.string.bilingual_recording_use_orukeet else R.string.bilingual_recording_find_orukeet)) }
+                },
+                dismissButton = { TextButton(onClick = { displayed = null }) { Text(getString(R.string.cancel)) } },
+            )
+        }
+    }
+
+    @Composable
     private fun AdvancedSettings(active: ModelSpec?) {
-        HorizontalDivider()
-        Text(getString(R.string.language_mode), style = MaterialTheme.typography.titleMedium)
+        Heading(getString(R.string.language_mode), icon = R.drawable.ic_language)
         if (active != null) {
-            OutlinedButton(enabled = !settingsBusy && !config.routingEnabled && active.manualLanguage, onClick = {
-                languageRequest = LanguageRequest(active.languages, config.language, active.autoLanguage) { persist(config.copy(language = it)) }
-            }, modifier = Modifier.fillMaxWidth()) { Text(config.language?.let(::languageName) ?: getString(R.string.automatic_language)) }
+            Secondary(config.language?.let(::languageName) ?: getString(R.string.automatic_language), R.drawable.ic_language,
+                !settingsBusy && !config.routingEnabled && active.manualLanguage) {
+                languageRequest = LanguageRequest(active.languages, config.language, active.autoLanguage) { language ->
+                    persist { SpeakSettings.setDictationLanguage(this, active.id, language) }
+                }
+            }
         } else Text(getString(R.string.choose_model_first))
-        SettingSwitch(R.string.live_preview, R.string.live_preview_help, config.livePreview) { persist(config.copy(livePreview = it)) }
+        BilingualDictationSetup()
+        val liveHelp = when {
+            active == null || supportsLivePreview(active) -> R.string.live_preview_help
+            config.routingEnabled -> R.string.live_preview_route_needed
+            else -> R.string.live_preview_unsupported
+        }
+        SettingSwitch(R.string.live_preview, liveHelp,
+            R.drawable.ic_eye, config.livePreview) { persist { SpeakSettings.setLivePreview(this, it) } }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Text(getString(R.string.routing_title), style = MaterialTheme.typography.titleMedium)
+        Heading(getString(R.string.routing_title), icon = R.drawable.ic_route)
         Text(getString(R.string.routing_help))
-        Text(ModelCatalog.byId(config.detectorModelId)?.name ?: getString(R.string.no_detector))
-        OutlinedButton(onClick = { openModels(ModelRole.LANGUAGE_DETECTOR) }, modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.choose_detector)) }
+        val detector = ModelCatalog.byId(config.detectorModelId)
+        val detectorLanguages = detector?.takeIf { it.id in installedIds }?.languages.orEmpty()
+        Text(detector?.name ?: getString(R.string.no_detector))
+        Secondary(getString(R.string.choose_detector), R.drawable.ic_language) { openModels(ModelRole.LANGUAGE_DETECTOR) }
+        val bilingual = SpeakSettings.czechEnglishPreset(config) { it.id in installedIds }
+        if (bilingual != null) {
+            Secondary(getString(R.string.add_czech_english_routes), R.drawable.ic_route, !settingsBusy) {
+                persist {
+                    SpeakSettings.applyCzechEnglishPreset(this@MainActivity, bilingual)
+                }
+            }
+            Text(getString(R.string.czech_english_routes_help, bilingual.czech.name, bilingual.english.name, bilingual.detector.name),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         config.routes.toSortedMap().forEach { (language, modelId) ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(getString(R.string.language_route, languageName(language), ModelCatalog.byId(modelId)?.name.orEmpty()),
-                    Modifier.weight(1f).padding(top = 12.dp))
-                TextButton(enabled = !settingsBusy && !config.routingEnabled, onClick = { persist(config.copy(routes = config.routes - language)) }) {
-                    Text(getString(R.string.remove_route))
+            val model = ModelCatalog.byId(modelId)
+            val languageSupported = detector == null || language in detector.languages
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                    Text(getString(R.string.language_route, languageName(language), model?.name.orEmpty()))
+                    if (!languageSupported) {
+                        Text(getString(R.string.route_language_unsupported), color = MaterialTheme.colorScheme.error)
+                    }
+                    if (modelId !in installedIds) {
+                        Text(getString(R.string.route_model_missing), color = MaterialTheme.colorScheme.error)
+                    } else if (languageSupported) {
+                        val timing = when {
+                            config.livePreview && model?.streaming == true -> R.string.route_live_after_detection
+                            config.livePreview && modelId == ModelCatalog.ORUKEET_MODEL_ID -> R.string.route_phrases_after_detection
+                            else -> R.string.mode_after_stop
+                        }
+                        Text(getString(timing), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (!config.routingEnabled) {
+                    TextButton(enabled = !settingsBusy,
+                        onClick = { persist { SpeakSettings.editRoutes(this@MainActivity, removeLanguage = language) } }) {
+                        ActionLabel(R.string.remove_route, languageName(language), R.drawable.ic_delete)
+                    }
                 }
             }
         }
-        ModelCatalog.asrModels.filter { it.id in installedIds }.forEach { model ->
-            TextButton(enabled = !settingsBusy && !config.routingEnabled, onClick = {
-                languageRequest = LanguageRequest(model.languages, null, false) { language ->
-                    if (language != null) persist(config.copy(routes = config.routes + (language to model.id)))
+        if (!config.routingEnabled) {
+            ModelCatalog.asrModels.filter { it.id in installedIds }.forEach { model ->
+                val languages = model.languages.intersect(detectorLanguages)
+                if (languages.isNotEmpty()) TextButton(enabled = !settingsBusy, onClick = {
+                    languageRequest = LanguageRequest(languages, null, false) { language ->
+                        if (language != null) persist {
+                            SpeakSettings.editRoutes(this@MainActivity, additions = mapOf(language to model.id))
+                        }
+                    }
+                }) { IconLabel(getString(R.string.add_model_route, model.name), R.drawable.ic_add) }
+            }
+        }
+        val canRoute = active?.id in installedIds && config.routes.isNotEmpty() &&
+            config.routes.all { (language, modelId) -> language in detectorLanguages && modelId in installedIds }
+        val routingHelp = if (config.routingEnabled) R.string.routing_edit_help else R.string.routing_setup_help
+        SettingSwitch(R.string.enable_routing, routingHelp, R.drawable.ic_route,
+            config.routingEnabled, canRoute || config.routingEnabled) {
+            persist { SpeakSettings.setRoutingEnabled(this@MainActivity, it) }
+        }
+        if (config.routingEnabled) RoutingFallbackSettings()
+        TextButton(onClick = { screen = Screen.DEVELOPER_OPTIONS }, modifier = Modifier.heightIn(min = 48.dp)) {
+            IconLabel(getString(R.string.developer_options), R.drawable.ic_settings)
+        }
+    }
+
+    @Composable
+    private fun RoutingFallbackSettings() {
+        val fallbackId = config.routingFallbackModelId
+        val fallbackEnabled = config.routingAutomaticFallback
+        val fallback = SpeakSettings.automaticFallbackModel(config)
+        val available = fallback != null && fallback.id in installedIds
+        val options = ModelCatalog.asrModels.filter {
+            it.autoLanguage && it.id in installedIds && (it.minRamBytes == null || it.minRamBytes <= totalRamBytes)
+        }
+        var selecting by remember { mutableStateOf(false) }
+        if (available || fallbackEnabled) {
+            SettingSwitch(R.string.routing_automatic_fallback, R.string.routing_automatic_fallback_help,
+                R.drawable.ic_language, fallbackEnabled) { enabled ->
+                persist {
+                    SpeakSettings.setRoutingFallbackEnabled(this@MainActivity, enabled)
                 }
-            }) { Text(getString(R.string.add_model_route, model.name)) }
+            }
         }
-        val canRoute = config.detectorModelId in installedIds && config.routes.isNotEmpty() && active != null
-        SettingSwitch(R.string.enable_routing, R.string.routing_fallback_help, config.routingEnabled, canRoute || config.routingEnabled) {
-            persist(config.copy(routingEnabled = it))
+        val canUseLanguageChangeFallback = fallback != null && available &&
+            SpeakSettings.supportsLanguageChangeFallback(config, fallback) { it.id in installedIds }
+        if (canUseLanguageChangeFallback || config.routingFallbackOnLanguageChange) {
+            SettingSwitch(R.string.routing_fallback_on_language_change, R.string.routing_fallback_on_language_change_help,
+                R.drawable.ic_language, config.routingFallbackOnLanguageChange) { enabled ->
+                persist { SpeakSettings.setRoutingFallbackOnLanguageChange(this@MainActivity, enabled) }
+            }
+            if (!canUseLanguageChangeFallback) {
+                Text(getString(R.string.routing_fallback_on_language_change_unavailable), color = MaterialTheme.colorScheme.error)
+            }
         }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Text(getString(R.string.semantic_title), style = MaterialTheme.typography.titleMedium)
-        Text(getString(R.string.semantic_help))
-        val semanticReady = ModelCatalog.semanticModels.any { it.id in installedIds }
-        if (!semanticReady) OutlinedButton(onClick = { openModels(ModelRole.SEMANTIC) }, modifier = Modifier.fillMaxWidth()) {
-            Text(getString(R.string.install_semantic))
+        if (fallback != null) {
+            Text(getString(R.string.routing_selected_fallback_model, fallback.name))
+            if (!available) Text(getString(R.string.route_model_missing), color = MaterialTheme.colorScheme.error)
+        } else if (config.usesRoutingFallback) {
+            Text(getString(R.string.routing_fallback_choose_automatic), color = MaterialTheme.colorScheme.error)
         }
-        SettingSwitch(R.string.enable_semantic, R.string.semantic_resource_help, config.semanticEnabled, semanticReady || config.semanticEnabled) {
-            persist(config.copy(semanticEnabled = it))
+        if (options.isNotEmpty() || fallbackId != null) Box {
+            Secondary(getString(R.string.routing_choose_fallback_model), R.drawable.ic_models, !settingsBusy) {
+                selecting = true
+            }
+            DropdownMenu(expanded = selecting, onDismissRequest = { selecting = false }) {
+                (listOf(null) + options).forEach { model ->
+                    val chosen = fallbackId == model?.id
+                    DropdownMenuItem(
+                        modifier = Modifier.semantics { selected = chosen },
+                        text = { Text(model?.name ?: getString(R.string.routing_fallback_use_default)) },
+                        trailingIcon = { if (chosen) SpeakIcon(R.drawable.ic_check) },
+                        enabled = !settingsBusy,
+                        onClick = {
+                            selecting = false
+                            persist {
+                                SpeakSettings.setRoutingFallbackModel(this@MainActivity, model?.id)
+                            }
+                        },
+                    )
+                }
+            }
         }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        var testText by remember { mutableStateOf("") }
-        Text(getString(R.string.try_dictation), style = MaterialTheme.typography.titleMedium)
-        Text(getString(R.string.try_dictation_help))
-        OutlinedTextField(testText, { testText = it.take(10_000) }, Modifier.fillMaxWidth(), minLines = 4,
-            label = { Text(getString(R.string.dictation_field)) })
+    }
+
+    @Composable
+    private fun DeveloperOptions() {
+        Page(getString(R.string.developer_options), R.drawable.ic_settings, back = true) {
+            Section {
+                SettingSwitch(R.string.developer_test_mode, R.string.developer_test_mode_help, R.drawable.ic_mic, testMode) { enabled ->
+                    UserSettings.setTestMode(this@MainActivity, enabled)
+                }
+            }
+        }
     }
 
     @Composable
     private fun ModelBrowser() {
-        var query by remember { mutableStateOf("") }
-        var language by remember { mutableStateOf<String?>(null) }
-        var maxBytes by remember { mutableStateOf<Long?>(null) }
-        var automaticOnly by remember { mutableStateOf(false) }
-        var streamingOnly by remember { mutableStateOf(false) }
-        var compatibleOnly by remember { mutableStateOf(false) }
-        var sortByError by remember { mutableStateOf(false) }
-        val matching = ModelCatalog.models.filter { model ->
-            model.role == browserRole && (language == null || language in model.languages || language in model.languageVariants) &&
-                (maxBytes == null || model.totalBytes <= requireNotNull(maxBytes)) &&
-                (!automaticOnly || model.autoLanguage) && (!streamingOnly || model.streaming) &&
-                (!compatibleOnly || model.minRamBytes == null || model.minRamBytes <= totalRamBytes) &&
-                (query.isBlank() || (catalogSearch[model.id] ?: "${model.name} ${model.id}")
-                    .contains(query.trim().lowercase(Locale.ROOT)))
+        // Filters reset with the role, so a filter hidden for the new role cannot empty its list.
+        var query by remember(browserRole) {
+            mutableStateOf(if (browserRole == ModelRole.ASR) speechModelQueryOnOpen else "")
         }
-        val benchmarkKeys = matching.flatMap { model -> model.benchmarks.filter { it.language == language } }
-            .map { Triple(it.metric, it.dataset, it.methodology) }.distinct()
-        val canSortError = language != null && benchmarkKeys.size == 1
-        val visible = if (sortByError && canSortError) matching.sortedBy { model ->
-            model.benchmarks.firstOrNull { it.language == language }?.errorRate ?: Double.MAX_VALUE
-        } else matching.sortedBy(ModelSpec::totalBytes)
+        var languages by remember(browserRole) { mutableStateOf(emptySet<String>()) }
+        var showLanguageFilter by remember(browserRole) { mutableStateOf(false) }
+        val language = languages.singleOrNull()
+        var maxBytes by remember(browserRole) { mutableStateOf<Long?>(null) }
+        var automaticOnly by remember(browserRole) { mutableStateOf(false) }
+        var streamingOnly by remember(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
+        var compatibleOnly by remember(browserRole) { mutableStateOf(false) }
+        var measuredOnly by remember(browserRole) { mutableStateOf(false) }
+        var sort by remember(browserRole) { mutableStateOf(ModelSort.SIZE) }
+        var filtersExpanded by remember(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
+        var installedOnly by remember(browserRole) { mutableStateOf(false) }
+        val search = query.trim().lowercase(Locale.ROOT)
+        val preparingSearch = search.isNotEmpty() && catalogSearch.isEmpty()
+        if (preparingSearch) LaunchedEffect(Unit) {
+            catalogSearch = withContext(Dispatchers.Default) {
+                val locale = resources.configuration.locales[0]
+                val names = ModelCatalog.models.flatMap(ModelSpec::languages).distinct()
+                    .associateWith { Locale.forLanguageTag(it).getDisplayName(locale) }
+                ModelCatalog.models.associate { model ->
+                    model.id to (listOf(model.name, model.id, model.family.name) +
+                        model.languages.map { "$it ${names.getValue(it)}" } + model.languageVariants)
+                        .joinToString("\n").lowercase(Locale.ROOT)
+                }
+            }
+        }
+        val matching = ModelCatalog.models.filter { model ->
+            model.role == browserRole && languages.all { it in model.languages || it in model.languageVariants } &&
+                (!installedOnly || model.id in installedIds) &&
+                (maxBytes == null || model.totalBytes <= requireNotNull(maxBytes)) &&
+                (!automaticOnly || model.autoLanguage) &&
+                (!streamingOnly || if (config.routingEnabled) model.streaming else model.directLivePreview) &&
+                (!measuredOnly || model.benchmarks.any { languages.isEmpty() || it.language in languages }) &&
+                (!compatibleOnly || model.minRamBytes == null || model.minRamBytes <= totalRamBytes) &&
+                (search.isEmpty() || catalogSearch[model.id]?.contains(search) == true)
+        }
+        val errorComparison = language?.let { comparableBenchmarks(matching, it) }.orEmpty()
+        val speedComparison = language?.let { comparableDecodeBenchmarks(matching, it) }.orEmpty()
+        val effectiveSort = when {
+            sort == ModelSort.ERROR && errorComparison.isNotEmpty() -> ModelSort.ERROR
+            sort == ModelSort.SPEED && speedComparison.isNotEmpty() -> ModelSort.SPEED
+            else -> ModelSort.SIZE
+        }
+        val ranking = if (effectiveSort == ModelSort.SPEED) speedComparison else errorComparison
+        val visible = when (effectiveSort) {
+            ModelSort.SIZE -> matching.sortedBy(ModelSpec::totalBytes)
+            ModelSort.ERROR -> matching.sortedBy { ranking[it.id]?.errorRate ?: Double.POSITIVE_INFINITY }
+            ModelSort.SPEED ->
+                matching.sortedBy { ranking[it.id]?.decodeSpeed?.secondsPer30Seconds ?: Double.POSITIVE_INFINITY }
+        }
+        if (showLanguageFilter) {
+            val available = remember(browserRole) {
+                ModelCatalog.models.filter { it.role == browserRole }
+                    .flatMap { it.languages + it.languageVariants }.toSet()
+            }
+            CatalogLanguageDialog(available, languages, onDismiss = { showLanguageFilter = false }) { selected ->
+                languages = selected
+                showLanguageFilter = false
+            }
+        }
         Scaffold { padding ->
-            LazyColumn(Modifier.fillMaxSize().padding(padding).safeDrawingPadding().padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item {
-                    TextButton(onClick = { screen = Screen.DASHBOARD }) { Text(getString(R.string.back)) }
-                    Text(getString(R.string.models), style = MaterialTheme.typography.headlineLarge)
-                }
-                item {
-                    Text(roleName(browserRole), style = MaterialTheme.typography.titleMedium)
+            LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).safeDrawingPadding()
+                .readableWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { screen = Screen.DASHBOARD }) { IconLabel(getString(R.string.back), R.drawable.ic_back) }
+                    Heading(getString(if (browserRole == ModelRole.LANGUAGE_DETECTOR) R.string.choose_detector else R.string.models),
+                        MaterialTheme.typography.headlineMedium, R.drawable.ic_models)
+                } }
+                // Lazy items stack their children without spacing, so the controls share one spaced column.
+                item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (browserRole != ModelRole.LANGUAGE_DETECTOR) Row(
+                        Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(ModelRole.ASR, ModelRole.SEMANTIC).forEach { role ->
+                            CatalogChip(roleName(role), roleIcon(role), browserRole == role) {
+                                browserRole = role
+                                message = null
+                            }
+                        }
+                    }
                     OutlinedTextField(query, { query = it.take(100) }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text(getString(R.string.search_models)) })
-                    TextButton(onClick = {
-                        val variants = ModelCatalog.models.flatMap(ModelSpec::languageVariants)
-                        languageRequest = LanguageRequest(ModelCatalog.languages + variants, language, true) { language = it }
-                    }) { Text(language?.let(::languageName) ?: getString(R.string.all_languages)) }
+                        leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_models)) })
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(null, 200_000_000L, 600_000_000L, 2_000_000_000L).forEach { limit ->
-                            FilterChip(maxBytes == limit, { maxBytes = limit }, label = {
-                                Text(limit?.let { getString(R.string.up_to_size, size(it)) } ?: getString(R.string.any_size))
-                            })
+                        CatalogChip(getString(R.string.all_models), R.drawable.ic_models, !installedOnly) { installedOnly = false }
+                        CatalogChip(getString(R.string.installed_filter), R.drawable.ic_check, installedOnly) { installedOnly = true }
+                    }
+                    Column {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (browserRole != ModelRole.SEMANTIC) {
+                                val label = when (languages.size) {
+                                    0 -> getString(R.string.all_languages)
+                                    1 -> languageName(requireNotNull(language))
+                                    else -> getString(R.string.language_count, languages.size)
+                                }
+                                TextButton(modifier = Modifier.weight(1f).semantics {
+                                    if (languages.size > 1) stateDescription = languages.joinToString(", ", transform = ::languageName)
+                                }, onClick = { showLanguageFilter = true }) { IconLabel(label, R.drawable.ic_language) }
+                            }
+                            TextButton(modifier = if (browserRole == ModelRole.SEMANTIC) Modifier else Modifier.weight(1f),
+                                onClick = { filtersExpanded = !filtersExpanded }) {
+                                IconLabel(getString(if (filtersExpanded) R.string.hide_model_filters else R.string.model_filters),
+                                    if (filtersExpanded) R.drawable.ic_collapse else R.drawable.ic_settings)
+                            }
+                        }
+                        ExpandDetails(filtersExpanded, 8.dp) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(null, 200_000_000L, 600_000_000L, 2_000_000_000L).forEach { limit ->
+                                    CatalogChip(limit?.let { getString(R.string.up_to_size, size(it)) } ?: getString(R.string.any_size),
+                                        R.drawable.ic_download, maxBytes == limit) { maxBytes = limit }
+                                }
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (browserRole == ModelRole.ASR) {
+                                    if (ModelCatalog.asrModels.any { it.benchmarks.isNotEmpty() }) {
+                                        CatalogChip(getString(R.string.measured_accuracy_filter), R.drawable.ic_check, measuredOnly) {
+                                            measuredOnly = !measuredOnly
+                                        }
+                                    }
+                                    CatalogChip(getString(R.string.automatic_filter), R.drawable.ic_language, automaticOnly) {
+                                        automaticOnly = !automaticOnly
+                                    }
+                                    CatalogChip(getString(R.string.streaming_filter), R.drawable.ic_waveform, streamingOnly) {
+                                        streamingOnly = !streamingOnly
+                                    }
+                                }
+                                CatalogChip(getString(R.string.compatible_filter), R.drawable.ic_shield, compatibleOnly) {
+                                    compatibleOnly = !compatibleOnly
+                                }
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CatalogChip(getString(R.string.sort_size), R.drawable.ic_sort, effectiveSort == ModelSort.SIZE) {
+                                    sort = ModelSort.SIZE
+                                }
+                                if (browserRole == ModelRole.ASR) {
+                                    CatalogChip(getString(R.string.sort_error), R.drawable.ic_sort, effectiveSort == ModelSort.ERROR,
+                                        enabled = errorComparison.isNotEmpty()) { sort = ModelSort.ERROR }
+                                    CatalogChip(getString(R.string.sort_speed), R.drawable.ic_sort, effectiveSort == ModelSort.SPEED,
+                                        enabled = speedComparison.isNotEmpty()) { sort = ModelSort.SPEED }
+                                }
+                            }
+                            if (browserRole == ModelRole.ASR) {
+                                Text(getString(R.string.error_comparison_help),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                Text(getString(R.string.grade_scale_help),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (browserRole == ModelRole.ASR) {
-                            FilterChip(automaticOnly, { automaticOnly = !automaticOnly }, label = { Text(getString(R.string.automatic_filter)) })
-                            FilterChip(streamingOnly, { streamingOnly = !streamingOnly }, label = { Text(getString(R.string.streaming_filter)) })
-                        }
-                        FilterChip(compatibleOnly, { compatibleOnly = !compatibleOnly }, label = { Text(getString(R.string.compatible_filter)) })
+                    // The count sits right above the results and is announced when filters change it.
+                    Text(if (preparingSearch) getString(R.string.preparing_model_search) else getString(R.string.model_results_count, visible.size),
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    ErrorMessage()
+                    if (visible.isEmpty() && !preparingSearch) Text(getString(when {
+                        measuredOnly -> R.string.no_measured_matches
+                        installedOnly -> R.string.no_installed_matches
+                        else -> R.string.no_matching_models
+                    }))
+                } }
+                val firstUnranked = if (effectiveSort != ModelSort.SIZE) visible.firstOrNull { it.id !in ranking }?.id else null
+                items(visible, key = ModelSpec::id) { model ->
+                    if (model.id == firstUnranked) {
+                        Heading(getString(R.string.other_model_measurements), MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!sortByError || !canSortError, { sortByError = false }, label = { Text(getString(R.string.sort_size)) })
-                        if (browserRole == ModelRole.ASR) {
-                            FilterChip(sortByError && canSortError, { sortByError = true }, enabled = canSortError,
-                                label = { Text(getString(R.string.sort_error)) })
-                        }
-                    }
-                    if (browserRole == ModelRole.ASR) Text(getString(R.string.error_comparison_help), style = MaterialTheme.typography.bodySmall)
-                    message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (visible.isEmpty()) Text(getString(R.string.no_matching_models))
+                    ModelRow(model, languages, ranking[model.id])
                 }
-                items(visible, key = ModelSpec::id) { model -> ModelRow(model, language) }
                 item { PolicyLink() }
             }
         }
     }
 
     @Composable
-    private fun ModelRow(model: ModelSpec, language: String?) {
+    private fun ModelRow(model: ModelSpec, languages: Set<String>, comparisonResult: ModelBenchmark?) {
+        val language = languages.singleOrNull()
         val installed = model.id in installedIds
         val selected = when (model.role) {
             ModelRole.ASR -> config.activeModelId == model.id
             ModelRole.LANGUAGE_DETECTOR -> config.detectorModelId == model.id
-            ModelRole.SEMANTIC -> installed && config.semanticEnabled
+            ModelRole.SEMANTIC -> installed && config.semanticEnabled && config.semanticModelId == model.id
         }
-        val used = config.activeModelId == model.id || config.detectorModelId == model.id ||
-            model.id in config.routes.values || model.role == ModelRole.SEMANTIC && config.semanticEnabled
+        val used = config.references(model.id)
+        val partial = partialDownloads[model.id]
         val progress = downloads[model.id]
         val memoryFits = model.minRamBytes == null || model.minRamBytes <= totalRamBytes
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HorizontalDivider()
-            Text(model.name, style = MaterialTheme.typography.titleLarge)
-            Text(getString(R.string.download_size, size(model.totalBytes)), fontFamily = FontFamily.Monospace)
-            Text(model.minRamBytes?.let { getString(R.string.memory_requirement, size(it)) } ?: getString(R.string.memory_unmeasured),
-                style = MaterialTheme.typography.bodySmall)
-            if (model.languages.isNotEmpty()) Text(getString(R.string.language_count, model.languages.size))
+            Heading(model.name, MaterialTheme.typography.titleMedium, roleIcon(model.role))
+            val results = model.benchmarks.filter { languages.isEmpty() || it.language in languages }
             if (model.role == ModelRole.ASR) {
-                Text(getString(if (model.autoLanguage) R.string.automatic_supported else R.string.manual_language))
-                if (model.streaming) Text(getString(R.string.streaming_supported))
+                val appLanguage = resources.configuration.locales[0].toLanguageTag().substringBefore('-')
+                val headlines = if (languages.size > 1) {
+                    languages.mapNotNull { code -> headlineBenchmark(results.filter { it.language == code }, code, emptyList()) }
+                } else listOfNotNull(comparisonResult ?: headlineBenchmark(results, language, listOfNotNull(config.language, appLanguage)))
+                headlines.forEach { GradeLine(it) }
+                if (headlines.isEmpty()) Text(getString(R.string.error_unmeasured), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium)
             }
-            val results = model.benchmarks.filter { language == null || it.language == language }
-            if (model.role == ModelRole.ASR && results.isEmpty()) Text(getString(R.string.error_unmeasured), style = MaterialTheme.typography.bodySmall)
-            results.take(3).forEach { result ->
-                Text(getString(R.string.benchmark_result, languageName(result.language), result.metric, result.errorRate, result.dataset),
-                    fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { openUrl(result.sourceUrl) }) { Text(getString(R.string.measurement_source)) }
+            val summary = buildList {
+                add(getString(R.string.download_size, size(model.totalBytes)))
+                val shownLanguage = language ?: model.languages.singleOrNull()
+                if (shownLanguage != null) add(languageName(shownLanguage))
+                else if (model.languages.isNotEmpty()) add(getString(R.string.language_count, model.languages.size))
+                if (model.role == ModelRole.ASR) add(getString(when {
+                    model.streaming -> R.string.streaming_filter
+                    model.directLivePreview -> R.string.mode_phrase_preview
+                    else -> R.string.mode_after_stop
+                }))
             }
-            Text(model.license, style = MaterialTheme.typography.bodySmall)
+            Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+            if (model.id == "qwen3-06b-editing") Text(getString(R.string.semantic_small_limit),
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            modelErrors[model.id]?.let {
+                Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+            }
             if (!memoryFits) Text(getString(R.string.memory_incompatible), color = MaterialTheme.colorScheme.error)
             if (progress != null) {
                 LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth())
                 Text(getString(R.string.download_progress, size(progress.complete), size(progress.total)), fontFamily = FontFamily.Monospace)
-                OutlinedButton(onClick = { downloadJobs[model.id]?.cancel() }) { Text(getString(R.string.cancel_download)) }
+                OutlinedButton(onClick = { downloadJobs[model.id]?.cancel() }) {
+                    ActionLabel(R.string.cancel_download, model.name, R.drawable.ic_close)
+                }
             } else if (installed) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val selectLabel = if (selected) R.string.selected else R.string.select_model
+                val select: @Composable (Modifier) -> Unit = { modifier ->
                     Button(onClick = { chooseModel(model) }, enabled = !selected && !settingsBusy && memoryFits,
-                        modifier = Modifier.weight(1f)) {
-                        Text(getString(if (selected) R.string.selected else R.string.select_model))
+                        modifier = modifier.heightIn(min = 48.dp)) {
+                        ActionLabel(selectLabel, model.name, R.drawable.ic_check)
                     }
+                }
+                val remove: @Composable (Modifier) -> Unit = { modifier ->
                     TextButton(onClick = { remove(model) }, enabled = !used && !settingsBusy,
-                        modifier = Modifier.weight(1f)) { Text(getString(R.string.remove_model)) }
+                        modifier = modifier.heightIn(min = 48.dp)) {
+                        ActionLabel(R.string.remove_model, model.name, R.drawable.ic_delete)
+                    }
                 }
-                if (used) {
-                    Text(getString(R.string.model_in_use), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { stopUsing(model) }, enabled = !settingsBusy) { Text(getString(R.string.stop_using_model)) }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth < 280.dp * LocalDensity.current.fontScale) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            select(Modifier.fillMaxWidth())
+                            remove(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            select(Modifier.weight(1f))
+                            remove(Modifier.weight(1f))
+                        }
+                    }
                 }
-            } else Button(onClick = { download(model) }, enabled = memoryFits) { Text(getString(R.string.download_model)) }
-            TextButton(onClick = { openUrl(model.sourceUrl) }) { Text(getString(R.string.model_source)) }
+                if (model.role == ModelRole.ASR) {
+                    val focus = LocalFocusManager.current
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    OutlinedButton(
+                        onClick = {
+                            focus.clearFocus(force = true)
+                            keyboard?.hide()
+                            openModelTrial(model, language)
+                        },
+                        enabled = memoryFits && !settingsBusy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        ActionLabel(R.string.model_trial_open, model.name, R.drawable.ic_play)
+                    }
+                }
+            } else {
+                if (partial != null) Text(getString(R.string.partial_download, size(partial), size(model.totalBytes)))
+                val label = if (partial != null) R.string.resume_download else R.string.download_model
+                Button(onClick = { download(model) }, enabled = memoryFits && !settingsBusy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    ActionLabel(label, model.name, R.drawable.ic_download)
+                }
+                if (partial != null) TextButton(onClick = { remove(model) }, enabled = !used && !settingsBusy) {
+                    ActionLabel(R.string.discard_download, model.name, R.drawable.ic_delete)
+                }
+            }
+            if (used) {
+                Text(getString(R.string.model_in_use), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { stopUsing(model) }, enabled = !settingsBusy) {
+                    ActionLabel(R.string.stop_using_model, model.name, R.drawable.ic_stop)
+                }
+            }
+            if (results.isNotEmpty()) {
+                var measurementsShown by rememberSaveable(model.id) { mutableStateOf(false) }
+                Column {
+                    TextButton(onClick = { measurementsShown = !measurementsShown }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        if (measurementsShown) ActionLabel(R.string.hide_measurements, model.name, R.drawable.ic_collapse)
+                        else ActionLabel(R.string.show_measurements, model.name, R.drawable.ic_info)
+                    }
+                    ExpandDetails(measurementsShown, 12.dp) {
+                        results.groupBy { it.sourceUrl to it.methodology }.forEach { (key, measurements) ->
+                            measurements.forEach { result ->
+                                Text(getString(R.string.benchmark_result, languageName(result.language), result.metric, result.errorRate,
+                                    result.dataset), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                result.decodeSpeed?.let { speed ->
+                                    Text(decodeSpeedText(speed), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (measurements.any { it.decodeSpeed != null }) {
+                                Text(getString(R.string.benchmark_speed_scope), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(key.second, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { openUrl(key.first) }) {
+                                val measurement = measurements.first()
+                                val label = if (measurement.sourceIsDataset) R.string.benchmark_dataset else R.string.measurement_source
+                                ActionLabel(label, "${model.name}, ${measurement.dataset}", R.drawable.ic_external)
+                            }
+                        }
+                    }
+                }
+            }
+            Text(model.minRamBytes?.let { getString(R.string.memory_requirement, size(it)) } ?: getString(R.string.memory_unmeasured),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (model.role == ModelRole.ASR) Text(getString(if (model.autoLanguage) R.string.automatic_supported else R.string.manual_language),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (model.role == ModelRole.SEMANTIC) Text(getString(R.string.semantic_mode),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(model.license, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { openUrl(model.sourceUrl) }) {
+                ActionLabel(R.string.model_source, model.name, R.drawable.ic_document)
+            }
         }
+    }
+
+    // The grade sits by the name; the line names the metric and language it came from, read as one phrase.
+    @Composable
+    private fun GradeLine(result: ModelBenchmark) {
+        val grade = getString(R.string.grade_badge, AccuracyGrade.of(result).name)
+        val measurement = getString(R.string.grade_measurement, result.metric, result.errorRate, languageName(result.language))
+        val metric = getString(if (result.metric == "CER") R.string.metric_cer else R.string.metric_wer)
+        val dataset = if (result.usesAudioFiles) getString(R.string.grade_audio_file_dataset, result.dataset) else result.dataset
+        Column(Modifier.clearAndSetSemantics {
+            contentDescription = getString(
+                R.string.grade_description, grade, metric, result.errorRate, languageName(result.language), dataset,
+            )
+        }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Text(grade, Modifier.padding(horizontal = 8.dp, vertical = 2.dp), fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer, style = MaterialTheme.typography.labelLarge)
+                }
+                Text(measurement, style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(dataset, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        result.decodeSpeed?.let { speed ->
+            Text(decodeSpeedText(speed), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    private fun decodeSpeedText(speed: ModelDecodeSpeed): String =
+        getString(R.string.benchmark_speed, speed.secondsPer30Seconds, speed.device)
+
+    @Composable
+    private fun CatalogLanguageDialog(
+        available: Set<String>, current: Set<String>, onDismiss: () -> Unit, onApply: (Set<String>) -> Unit,
+    ) {
+        var query by remember { mutableStateOf("") }
+        var selected by remember(current) { mutableStateOf(current) }
+        val options = remember(available) { available.map { it to languageName(it) }.sortedBy { it.second } }
+        val matching = remember(options, query) {
+            options.filter { (code, name) -> code.contains(query, true) || name.contains(query, true) }
+        }
+        val resultsState = key(query) { rememberLazyListState() }
+        AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.safeDrawingPadding().dialogEntrance(),
+            properties = DialogProperties(decorFitsSystemWindows = false),
+            icon = { SpeakIcon(R.drawable.ic_language, 24.dp) },
+            title = { Text(getString(R.string.catalog_choose_languages)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(getString(R.string.catalog_language_filter_help))
+                    OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true,
+                        leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_languages)) })
+                    LazyColumn(Modifier.heightIn(max = 280.dp), state = resultsState) {
+                        if (query.isBlank()) item {
+                            TextButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.all_languages)) }
+                        }
+                        items(matching, key = { it.first }) { (code, name) ->
+                            val checked = code in selected
+                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox,
+                                onValueChange = { selected = if (it) selected + code else selected - code }),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Checkbox(checked, onCheckedChange = null)
+                                Text(name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { onApply(selected) }) { Text(getString(R.string.catalog_apply_languages)) } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(getString(R.string.cancel)) } },
+        )
     }
 
     @Composable
@@ -574,71 +1559,175 @@ class MainActivity : ComponentActivity() {
         val languages = remember(languageNames, query) {
             languageNames.filter { (code, name) -> code.contains(query, true) || name.contains(query, true) }
         }
-        AlertDialog(onDismissRequest = { languageRequest = null }, title = { Text(getString(R.string.choose_language)) },
+        val pick: (String?) -> Unit = { language ->
+            if (languageRequest === request) {
+                languageRequest = null
+                request.onPick(language)
+            }
+        }
+        AlertDialog(onDismissRequest = { languageRequest = null }, modifier = Modifier.dialogEntrance(),
+            title = { Text(getString(R.string.choose_language)) },
+            icon = { SpeakIcon(R.drawable.ic_language, 24.dp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(query, { query = it.take(80) }, singleLine = true, label = { Text(getString(R.string.search_languages)) })
+                    OutlinedTextField(query, { query = it.take(80) }, singleLine = true,
+                        leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_languages)) })
                     LazyColumn(Modifier.heightIn(max = 360.dp)) {
                         if (request.allowAutomatic) item {
-                            TextButton(onClick = { languageRequest = null; request.onPick(null) }, modifier = Modifier.fillMaxWidth()) {
-                                Text(getString(if (screen == Screen.MODELS) R.string.all_languages else R.string.automatic_language))
+                            TextButton(onClick = { pick(null) },
+                                modifier = Modifier.fillMaxWidth().semantics { selected = request.selected == null }) {
+                                IconLabel(getString(R.string.automatic_language),
+                                    if (request.selected == null) R.drawable.ic_check else R.drawable.ic_language)
                             }
                         }
                         items(languages, key = { it.first }) { (code, name) ->
-                            TextButton(onClick = { languageRequest = null; request.onPick(code) }, modifier = Modifier.fillMaxWidth()) {
-                                Text(name, fontWeight = if (code == request.selected) FontWeight.Bold else FontWeight.Normal)
+                            TextButton(onClick = { pick(code) },
+                                modifier = Modifier.fillMaxWidth().semantics { selected = code == request.selected }) {
+                                if (code == request.selected) IconLabel(name, R.drawable.ic_check, fontWeight = FontWeight.Bold)
+                                else Text(name)
                             }
                         }
                     }
                 }
-            }, confirmButton = { TextButton(onClick = { languageRequest = null }) { Text(getString(R.string.cancel)) } })
+            }, confirmButton = { TextButton(onClick = { languageRequest = null }) {
+                IconLabel(getString(R.string.cancel), R.drawable.ic_close)
+            } })
     }
 
     @Composable
-    private fun SettingSwitch(title: Int, detail: Int, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f).padding(top = 8.dp)) {
+    private fun SettingSwitch(
+        title: Int, detail: Int, @DrawableRes icon: Int, checked: Boolean,
+        enabled: Boolean = true, onChange: (Boolean) -> Unit,
+    ) {
+        // The whole row toggles, so title and detail are announced with the switch and extend its touch target.
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled && !settingsBusy, role = Role.Switch, onValueChange = onChange),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            SpeakIcon(icon)
+            Column(Modifier.weight(1f)) {
                 Text(getString(title), fontWeight = FontWeight.Medium)
-                Text(getString(detail), style = MaterialTheme.typography.bodySmall)
+                Text(getString(detail), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
-            Switch(checked, onChange, enabled = enabled && !settingsBusy,
-                modifier = Modifier.semantics { contentDescription = getString(title) })
+            Switch(checked, null, enabled = enabled && !settingsBusy)
         }
     }
 
     @Composable
-    private fun Status(label: String, ready: Boolean) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, Modifier.weight(1f))
-            Text(getString(if (ready) R.string.allowed else R.string.not_enabled), fontWeight = FontWeight.Medium)
+    private fun Status(
+        label: String, @DrawableRes icon: Int, ready: Boolean,
+        readyText: Int = R.string.allowed, missingText: Int = R.string.not_enabled,
+    ) {
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SpeakIcon(icon)
+            Text(label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            Text(getString(if (ready) readyText else missingText), fontWeight = FontWeight.Medium,
+                color = if (ready) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    // A bordered surface groups one dashboard topic and lifts it off the page background.
+    @Composable
+    private fun Section(content: @Composable ColumnScope.() -> Unit) {
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
     }
 
     @Composable
-    private fun Page(title: String, back: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    private fun Page(title: String, @DrawableRes icon: Int, back: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
         Scaffold { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).safeDrawingPadding()
+                .verticalScroll(rememberScrollState()).readableWidth().padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (back) TextButton(onClick = { screen = Screen.DASHBOARD }) { Text(getString(R.string.back)) }
-                Text(title, style = MaterialTheme.typography.titleLarge)
+                if (back) TextButton(onClick = { screen = Screen.DASHBOARD }) { IconLabel(getString(R.string.back), R.drawable.ic_back) }
+                Heading(title, MaterialTheme.typography.titleLarge, icon)
                 content()
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                ErrorMessage()
                 PolicyLink()
             }
         }
     }
 
     @Composable
-    private fun Primary(label: String, enabled: Boolean = true, action: () -> Unit) {
-        Button(onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label) }
+    private fun Heading(text: String, style: TextStyle = MaterialTheme.typography.titleMedium, @DrawableRes icon: Int? = null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) SpeakIcon(icon, 24.dp)
+            Text(text, Modifier.semantics { heading() }, style = style)
+        }
+    }
+
+    @Composable
+    private fun ErrorMessage() {
+        message?.let {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    @Composable
+    private fun Primary(label: String, @DrawableRes icon: Int, enabled: Boolean = true, action: () -> Unit) {
+        val interaction = remember { MutableInteractionSource() }
+        Button(onClick = action, enabled = enabled, interactionSource = interaction,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            IconLabel(label, icon, Modifier.pressFeedback(interaction))
+        }
+    }
+
+    @Composable
+    private fun Secondary(label: String, @DrawableRes icon: Int, enabled: Boolean = true, action: () -> Unit) {
+        val interaction = remember { MutableInteractionSource() }
+        OutlinedButton(onClick = action, enabled = enabled, interactionSource = interaction,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            IconLabel(label, icon, Modifier.pressFeedback(interaction))
+        }
+    }
+
+    @Composable
+    private fun CatalogChip(label: String, @DrawableRes icon: Int, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+        FilterChip(selected, onClick, label = { Text(label) }, enabled = enabled,
+            leadingIcon = { SpeakIcon(icon) })
+    }
+
+    @Composable
+    private fun SpeakIcon(@DrawableRes icon: Int, size: Dp = 18.dp) {
+        Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(size))
+    }
+
+    @Composable
+    private fun IconLabel(label: String, @DrawableRes icon: Int, modifier: Modifier = Modifier, fontWeight: FontWeight? = null) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SpeakIcon(icon)
+            Text(label, fontWeight = fontWeight)
+        }
+    }
+
+    // Centers content and caps line length on tablets and in landscape.
+    private fun Modifier.readableWidth(): Modifier = wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth()
+
+    @Composable
+    private fun ActionLabel(action: Int, subject: String, @DrawableRes icon: Int) {
+        val label = getString(action)
+        IconLabel(label, icon, Modifier.clearAndSetSemantics {
+            contentDescription = getString(R.string.action_for_subject, label, subject)
+        })
     }
 
     @Composable
     private fun PolicyLink() {
-        TextButton(onClick = { openUrl("https://majkey25.github.io/selia-speak/") }) { Text(getString(R.string.privacy_terms)) }
+        TextButton(onClick = { openUrl("https://majkey25.github.io/selia-speak/") }) {
+            IconLabel(getString(R.string.privacy_terms), R.drawable.ic_shield)
+        }
     }
 
     private fun openUrl(url: String) = openIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+
+    private fun openAppDetails() = openIntent(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+    )
 
     private fun openIntent(intent: Intent) {
         try {
@@ -657,6 +1746,13 @@ class MainActivity : ComponentActivity() {
         ModelRole.SEMANTIC -> R.string.role_semantic
     })
 
+    @DrawableRes
+    private fun roleIcon(role: ModelRole): Int = when (role) {
+        ModelRole.ASR -> R.drawable.ic_waveform
+        ModelRole.LANGUAGE_DETECTOR -> R.drawable.ic_language
+        ModelRole.SEMANTIC -> R.drawable.ic_edit
+    }
+
     private fun size(bytes: Long): String = if (bytes >= 1_000_000_000L) {
         String.format(resources.configuration.locales[0], "%.2f GB", bytes / 1_000_000_000.0)
     } else String.format(resources.configuration.locales[0], "%.1f MB", bytes / 1_000_000.0)
@@ -665,6 +1761,26 @@ class MainActivity : ComponentActivity() {
         val fraction: Float get() = if (total > 0) (complete.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
     }
 
-    private data class LanguageRequest(val languages: Set<String>, val selected: String?, val allowAutomatic: Boolean, val onPick: (String?) -> Unit)
-    private enum class Screen { WELCOME, DASHBOARD, MODELS, PERMISSIONS }
+    private data class LanguageRequest(
+        val languages: Set<String>, val selected: String?, val allowAutomatic: Boolean,
+        val fromModelTrial: Boolean = false, val onPick: (String?) -> Unit,
+    )
+    private class NextStep(val title: Int, val detail: Int, val action: Int, @param:DrawableRes val icon: Int, val run: () -> Unit)
+    private enum class Screen { WELCOME, DASHBOARD, MODELS, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
+    private enum class ModelSort { SIZE, ERROR, SPEED }
+
+    private sealed interface ModelTrialState {
+        data object Ready : ModelTrialState
+        data object Recording : ModelTrialState
+        data object Processing : ModelTrialState
+        data class Completed(
+            val recordingMillis: Long, val outputs: List<Pair<RecognitionChoice, ModelTrialResult>>,
+        ) : ModelTrialState
+        data class Failed(val message: Int) : ModelTrialState
+    }
+
+    private sealed interface ModelTrialResult {
+        data class Transcript(val text: String, val processingMillis: Long) : ModelTrialResult
+        data class Failed(@StringRes val message: Int) : ModelTrialResult
+    }
 }

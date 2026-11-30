@@ -1,5 +1,8 @@
 package cz.localvoice.app
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -32,6 +35,20 @@ class SemanticInitializationTest {
         assertSame(created.last(), engine)
         assertFalse(engine.closed)
         engine.close()
+    }
+
+    @Test
+    fun `cancelling GPU initialization closes it without loading CPU`() {
+        val caller = Job()
+        val created = mutableListOf<TestEngine>()
+        assertFailsWith<CancellationException> {
+            initializeSemanticEngine(false, { true }, { TestEngine(it).also(created::add) }, caller::ensureActive) {
+                caller.cancel()
+                error("GPU initialization failed")
+            }
+        }
+        assertEquals(listOf(false), created.map { it.cpu })
+        assertTrue(created.single().closed)
     }
 
     @Test
@@ -96,6 +113,31 @@ class SemanticInitializationTest {
             assertSame(error, thrown)
             assertEquals(listOf(cpuOnly), requested)
         }
+    }
+
+    @Test
+    fun `unavailable native runtime is a recoverable cleanup failure and skips CPU retry`() {
+        val loadError = UnsatisfiedLinkError("LiteRT JNI unavailable")
+        val created = mutableListOf<TestEngine>()
+        val thrown = assertFailsWith<IllegalStateException> {
+            initializeSemanticEngine(false, { true }, { TestEngine(it).also(created::add) }) {
+                throw loadError
+            }
+        }
+        assertSame(loadError, thrown.cause)
+        assertEquals(listOf(false), created.map { it.cpu })
+        assertTrue(created.single().closed)
+    }
+
+    @Test
+    fun `a class left uninitialized by a native load failure is recoverable on the next cleanup`() {
+        val loadError = NoClassDefFoundError("LiteRT JNI initialization failed")
+        val thrown = assertFailsWith<IllegalStateException> {
+            initializeSemanticEngine<TestEngine>(false, { true }, { throw loadError }) {
+                error("Unconstructed engine must not initialize")
+            }
+        }
+        assertSame(loadError, thrown.cause)
     }
 
     private class TestEngine(val cpu: Boolean, val closeError: Throwable? = null) : AutoCloseable {

@@ -1,13 +1,20 @@
 package cz.localvoice.app
 
 import android.content.Context
+import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -17,18 +24,20 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.coroutineContext
 
 class ModelRepository internal constructor(
     private val root: File,
     private val catalog: List<ModelSpec>,
     private val configuration: () -> SpeakConfig,
+    private val fileVersion: (File) -> FileVersion? = ::readFileVersion,
+    private val semanticCacheRoot: () -> File? = { null },
     private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
     constructor(context: Context) : this(
         File(context.filesDir, "models/catalog-v1"), ModelCatalog.models,
         { SpeakSettings.load(context) },
+        semanticCacheRoot = { context.cacheDir?.resolve("semantic-models") },
     )
 
     init {
@@ -47,12 +56,28 @@ class ModelRepository internal constructor(
         return File(directory(spec), name)
     }
 
+    internal fun semanticCacheDirectory(spec: ModelSpec): File? =
+        if (spec.role == ModelRole.SEMANTIC) semanticCacheRoot()?.resolve(spec.id) else null
+
     fun isInstalled(spec: ModelSpec): Boolean = synchronized(mutationLock) {
-        key(spec) !in operations && stored(spec)
+        when (operations[key(spec)]) {
+            Operation.DOWNLOAD, Operation.DELETE -> false
+            Operation.VERIFY, null -> stored(spec)
+        }
+    }
+
+    fun partialDownloadBytes(spec: ModelSpec): Long = synchronized(mutationLock) {
+        if (key(spec) in operations || stored(spec)) return@synchronized 0L
+        // Report a size estimate. Installation checks the hashes before reusing saved files.
+        spec.files.sumOf { model ->
+            val destination = file(spec, model.name)
+            if (destination.isFile && destination.length() == model.size) model.size
+            else partialSize(destination, model)
+        }
     }
 
     suspend fun verify(spec: ModelSpec): Boolean = withContext(Dispatchers.IO) {
-        beginOperation(spec)
+        beginOperation(spec, Operation.VERIFY)
         try {
             verifyStored(spec)
         } finally {
@@ -60,13 +85,37 @@ class ModelRepository internal constructor(
         }
     }
 
+    internal suspend fun acquireVerified(
+        spec: ModelSpec,
+        invalidateOnMismatch: Boolean = true,
+        reuseRecent: Boolean = true,
+    ): AutoCloseable? {
+        // Verify under a read lease so other readers can use the same installed files.
+        val reader = acquireReadLease(spec, requireInstalled = false)
+        var verified = false
+        try {
+            verified = withContext(Dispatchers.IO) { verifyStored(spec, invalidateOnMismatch, reuseRecent) }
+            return reader.takeIf { verified }
+        } finally {
+            if (!verified) reader.close()
+        }
+    }
+
     // The engine holds a lease until all native users of these paths have been released.
-    fun acquire(spec: ModelSpec): AutoCloseable = synchronized(mutationLock) {
-        check(isInstalled(spec)) { "Install the model before using it" }
-        val key = key(spec)
+    fun acquire(spec: ModelSpec): AutoCloseable = acquireReadLease(spec, requireInstalled = true)
+
+    private fun acquireReadLease(spec: ModelSpec, requireInstalled: Boolean): AutoCloseable =
+        synchronized(mutationLock) {
+            val key = key(spec)
+            check(key !in operations) { "This model is already being changed" }
+            check(!requireInstalled || stored(spec)) { "Install the model before using it" }
+            lease(key)
+        }
+
+    private fun lease(key: String): AutoCloseable {
         users[key] = users.getOrDefault(key, 0) + 1
         val closed = AtomicBoolean(false)
-        AutoCloseable {
+        return AutoCloseable {
             if (closed.compareAndSet(false, true)) synchronized(mutationLock) {
                 val remaining = users.getValue(key) - 1
                 if (remaining == 0) users.remove(key) else users[key] = remaining
@@ -75,24 +124,32 @@ class ModelRepository internal constructor(
     }
 
     suspend fun download(spec: ModelSpec, onProgress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-        beginOperation(spec)
+        beginOperation(spec, Operation.DOWNLOAD)
         try {
             val directory = directory(spec)
             check(directory.isDirectory || directory.mkdirs()) { "Could not create model storage" }
             if (verifyStored(spec)) {
+                spec.files.forEach { Files.deleteIfExists(partialFile(file(spec, it.name)).toPath()) }
                 onProgress(spec.totalBytes, spec.totalBytes)
                 return@withContext
             }
-            check(directory.usableSpace >= spec.totalBytes - spec.files.sumOf { partialBytes(spec, it) }) {
-                "Not enough free storage for this model"
+            val pending = spec.files.filter { model ->
+                coroutineContext.ensureActive()
+                val destination = file(spec, model.name)
+                if (matches(destination, model)) {
+                    Files.deleteIfExists(partialFile(destination).toPath())
+                    false
+                } else {
+                    if (destination.exists()) check(destination.delete()) { "Could not replace an invalid model file" }
+                    true
+                }
             }
             var complete = 0L
             var lastProgress = System.nanoTime() - PROGRESS_INTERVAL_NANOS
             spec.files.forEach { model ->
                 coroutineContext.ensureActive()
                 val destination = file(spec, model.name)
-                if (!matches(destination, model)) {
-                    if (destination.exists()) check(destination.delete()) { "Could not replace an invalid model file" }
+                if (model in pending) {
                     if (!reuseVerifiedFile(spec, model, destination)) {
                         downloadFile(model, destination) { current ->
                             val now = System.nanoTime()
@@ -115,29 +172,39 @@ class ModelRepository internal constructor(
         }
     }
 
-    suspend fun delete(spec: ModelSpec) = withContext(Dispatchers.IO) {
-        beginOperation(spec, deleting = true)
+    suspend fun delete(spec: ModelSpec): Unit = withContext(Dispatchers.IO) {
+        beginOperation(spec, Operation.DELETE)
         try {
             val directory = directory(spec)
             if (directory.exists()) {
                 check(directory.deleteRecursively()) { "Could not remove the model. Try again." }
             }
+            // Disposable cache files must not prevent removal of the installed model.
+            semanticCacheDirectory(spec)?.deleteRecursively()
         } finally {
             endOperation(spec)
         }
     }
 
-    private fun beginOperation(spec: ModelSpec, deleting: Boolean = false) = synchronized(mutationLock) {
+    private fun beginOperation(spec: ModelSpec, operation: Operation) = synchronized(mutationLock) {
         val key = key(spec)
         check(key !in operations) { "This model is already being changed" }
         check(users.getOrDefault(key, 0) == 0) { "Stop dictation before changing this model" }
-        if (deleting) check(!configuration().references(spec.id)) {
+        if (operation == Operation.DELETE) check(!configuration().references(spec.id)) {
             "Deselect this model and remove its language routes before deleting it"
         }
-        operations.add(key)
+        recentVerifications.remove(key)
+        operations[key] = operation
     }
 
-    private fun endOperation(spec: ModelSpec) = synchronized(mutationLock) { operations.remove(key(spec)) }
+    private fun endOperation(spec: ModelSpec) {
+        synchronized(mutationLock) {
+            val operation = operations.remove(key(spec))
+            if (operation == Operation.DOWNLOAD || operation == Operation.DELETE) {
+                libraryRevision.value += 1
+            }
+        }
+    }
 
     private fun key(spec: ModelSpec): String = directory(spec).absolutePath
 
@@ -149,19 +216,52 @@ class ModelRepository internal constructor(
             spec.files.all { file(spec, it.name).isFile && file(spec, it.name).length() == it.size }
     }
 
-    private fun verifyStored(spec: ModelSpec): Boolean {
-        val valid = stored(spec) && spec.files.all { matches(file(spec, it.name), it) }
-        if (!valid) File(directory(spec), "ready").delete()
+    private suspend fun verifyStored(
+        spec: ModelSpec,
+        invalidateOnMismatch: Boolean = true,
+        reuseRecent: Boolean = false,
+    ): Boolean {
+        val path = key(spec)
+        val stamp = stamp(spec)
+        val (installed, before) = synchronized(mutationLock) {
+            val installed = stored(spec)
+            val versions = if (installed && reuseRecent) fileVersions(spec) else null
+            val recent = recentVerifications[path]
+            if (versions != null && recent?.stamp == stamp && recent.files == versions &&
+                SystemClock.elapsedRealtimeNanos() - recent.verifiedAt < VERIFICATION_LIFETIME_NANOS) return true
+            installed to versions
+        }
+        val valid = installed && spec.files.all { matches(file(spec, it.name), it) }
+        synchronized(mutationLock) {
+            if (!valid) {
+                recentVerifications.remove(path)
+                if (invalidateOnMismatch) File(directory(spec), "ready").delete()
+            } else if (before != null && before == fileVersions(spec) && stored(spec)) {
+                recentVerifications[path] = RecentVerification(stamp, before, SystemClock.elapsedRealtimeNanos())
+                if (recentVerifications.size > MAX_RECENT_VERIFICATIONS) {
+                    recentVerifications.remove(recentVerifications.keys.first())
+                }
+            }
+        }
         return valid
     }
 
-    private fun partialBytes(spec: ModelSpec, model: ModelFile): Long {
-        val destination = file(spec, model.name)
-        if (matches(destination, model)) return model.size
-        return File(destination.parentFile, "${destination.name}.part").length().coerceIn(0, model.size)
+    private fun fileVersions(spec: ModelSpec): List<FileVersion>? {
+        // Some file systems can assign the same timestamp to multiple changes in one clock tick.
+        val nowSeconds = System.currentTimeMillis() / 1_000L
+        return spec.files.map { entry ->
+            fileVersion(file(spec, entry.name))?.takeIf { it.changedSeconds < nowSeconds } ?: return null
+        }
     }
 
-    private fun reuseVerifiedFile(spec: ModelSpec, model: ModelFile, destination: File): Boolean {
+    private fun partialFile(destination: File): File = File(destination.parentFile, "${destination.name}.part")
+
+    private fun partialSize(destination: File, model: ModelFile): Long {
+        val partial = partialFile(destination)
+        return if (partial.isFile) partial.length().takeIf { it <= model.size } ?: 0L else 0L
+    }
+
+    private suspend fun reuseVerifiedFile(spec: ModelSpec, model: ModelFile, destination: File): Boolean {
         for (source in catalog) {
             if (source == spec || !isInstalled(source)) continue
             val asset = source.files.firstOrNull { it.sha256 == model.sha256 && it.size == model.size } ?: continue
@@ -169,14 +269,22 @@ class ModelRepository internal constructor(
             lease.use {
                 val existing = file(source, asset.name)
                 if (!matches(existing, asset)) return@use
-                try {
+                val linked = try {
                     Files.createLink(destination.toPath(), existing.toPath())
+                    true
                 } catch (_: UnsupportedOperationException) {
-                    existing.copyTo(destination)
+                    false
                 } catch (_: IOException) {
+                    false
+                }
+                if (!linked) {
+                    if (checkNotNull(destination.parentFile).usableSpace < model.size) return@use
                     existing.copyTo(destination)
                 }
-                if (matches(destination, model)) return true
+                if (matches(destination, model)) {
+                    Files.deleteIfExists(partialFile(destination).toPath())
+                    return true
+                }
                 check(destination.delete()) { "Could not discard an invalid shared model file" }
             }
         }
@@ -184,79 +292,98 @@ class ModelRepository internal constructor(
     }
 
     private suspend fun downloadFile(model: ModelFile, destination: File, onProgress: (Long) -> Unit) =
-        coroutineScope {
-            suspendCancellableCoroutine<Unit> { continuation ->
-                val connection = AtomicReference<HttpURLConnection?>()
-                continuation.invokeOnCancellation { connection.get()?.disconnect() }
-                launch(Dispatchers.IO) {
+        supervisorScope {
+            val connection = AtomicReference<HttpURLConnection?>()
+            val worker = async {
+                val partial = partialFile(destination)
+                if (!matches(partial, model)) {
+                    if (partial.length() >= model.size) discardInvalidPartial(partial)
+                    val existing = partial.length()
+                    check(checkNotNull(partial.parentFile).usableSpace >= model.size - existing) {
+                        "Not enough free storage for this model"
+                    }
+                    val request = openConnection(URL(model.url)).apply {
+                        connectTimeout = 30_000
+                        readTimeout = 30_000
+                        setRequestProperty("User-Agent", "SeliaSpeak/0.1")
+                        if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
+                    }
+                    connection.set(request)
                     try {
-                        val partial = File(destination.parentFile, "${destination.name}.part")
-                        if (partial.length() >= model.size && !matches(partial, model)) {
-                            check(partial.delete()) { "Could not discard an invalid partial download" }
-                        }
-                        if (!matches(partial, model)) {
-                            val existing = partial.length()
-                            val request = openConnection(URL(model.url)).apply {
-                                connectTimeout = 30_000
-                                readTimeout = 30_000
-                                setRequestProperty("User-Agent", "SeliaSpeak/0.1")
-                                if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
-                            }
-                            connection.set(request)
-                            coroutineContext.ensureActive()
-                            try {
-                                check(request.responseCode in setOf(200, 206)) { "Model download failed: HTTP ${request.responseCode}" }
-                                val append = existing > 0 && request.responseCode == 206
-                                val offset = if (append) existing else 0L
-                                if (request.responseCode == 206) require(
-                                    request.getHeaderField("Content-Range") == "bytes $offset-${model.size - 1}/${model.size}",
-                                ) { "Invalid model download range" }
-                                require(request.contentLengthLong == -1L || request.contentLengthLong == model.size - offset) {
-                                    "Unexpected model download size"
-                                }
-                                request.inputStream.use { input ->
-                                    FileOutputStream(partial, append).buffered().use { output ->
-                                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                                        var written = offset
-                                        while (true) {
-                                            coroutineContext.ensureActive()
-                                            val read = input.read(buffer)
-                                            if (read < 0) break
-                                            require(read.toLong() <= model.size - written) { "Model download exceeds verified size" }
-                                            output.write(buffer, 0, read)
-                                            written += read
-                                            onProgress(written)
-                                        }
-                                    }
-                                }
-                                require(matches(partial, model)) { "Model integrity check failed" }
-                            } catch (error: IllegalArgumentException) {
-                                partial.delete()
-                                throw error
-                            } finally {
-                                request.disconnect()
-                                connection.set(null)
-                            }
-                        }
-                        coroutineContext.ensureActive()
-                        check(partial.renameTo(destination)) { "Could not finish model download" }
-                        if (continuation.isActive) continuation.resume(Unit)
-                    } catch (error: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(error)
-                        if (error is CancellationException) throw error
+                        ensureActive()
+                        receiveFile(request, partial, existing, model, onProgress)
+                    } catch (error: InvalidModelBody) {
+                        discardInvalidPartial(partial)
+                        throw error
+                    } finally {
+                        connection.getAndSet(null)?.disconnect()
                     }
                 }
+                ensureActive()
+                check(partial.renameTo(destination)) { "Could not finish model download" }
+            }
+            try {
+                worker.await()
+            } catch (cancelled: CancellationException) {
+                // Disconnect on IO and keep the mutation guard until the blocking reader exits.
+                withContext(NonCancellable) { connection.getAndSet(null)?.disconnect() }
+                throw cancelled
             }
         }
 
-    private fun matches(file: File, model: ModelFile): Boolean =
-        file.isFile && file.length() == model.size && sha256(file) == model.sha256
+    private suspend fun receiveFile(
+        request: HttpURLConnection,
+        partial: File,
+        existing: Long,
+        model: ModelFile,
+        onProgress: (Long) -> Unit,
+    ) {
+        val status = request.responseCode
+        check(status == HttpURLConnection.HTTP_OK || status == HttpURLConnection.HTTP_PARTIAL) {
+            "Model download failed: HTTP $status"
+        }
+        val append = existing > 0 && status == HttpURLConnection.HTTP_PARTIAL
+        val offset = if (append) existing else 0L
+        if (status == HttpURLConnection.HTTP_PARTIAL) require(
+            request.getHeaderField("Content-Range") == "bytes $offset-${model.size - 1}/${model.size}",
+        ) { "Invalid model download range" }
+        val contentLength = request.contentLengthLong
+        require(contentLength == -1L || contentLength == model.size - offset) { "Unexpected model download size" }
+        var written = offset
+        request.inputStream.use { input ->
+            FileOutputStream(partial, append).buffered().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read.toLong() > model.size - written) {
+                        throw InvalidModelBody("Model download exceeds verified size")
+                    }
+                    output.write(buffer, 0, read)
+                    written += read
+                    onProgress(written)
+                }
+            }
+        }
+        if (written < model.size) throw EOFException("Model download ended before all bytes arrived")
+        coroutineContext.ensureActive()
+        if (!matches(partial, model)) throw InvalidModelBody("Model integrity check failed")
+    }
 
-    private fun sha256(file: File): String {
+    private fun discardInvalidPartial(partial: File) {
+        check(partial.delete()) { "Could not discard an invalid partial download" }
+    }
+
+    private suspend fun matches(file: File, model: ModelFile): Boolean =
+        file.isFile && file.length() == model.size && sha256(file, model.size) == model.sha256
+
+    private suspend fun sha256(file: File, expectedSize: Long): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        val buffer = ByteArray(minOf(expectedSize, HASH_READ_BYTES.toLong()).toInt())
+        file.inputStream().use { input ->
             while (true) {
+                coroutineContext.ensureActive()
                 val count = input.read(buffer)
                 if (count < 0) break
                 digest.update(buffer, 0, count)
@@ -269,10 +396,40 @@ class ModelRepository internal constructor(
         "${it.name}:${it.size}:${it.sha256}"
     }
 
+    private class InvalidModelBody(message: String) : IllegalArgumentException(message)
+
+    private enum class Operation { VERIFY, DOWNLOAD, DELETE }
+
+    internal data class FileVersion(
+        val device: Long, val inode: Long, val size: Long,
+        val modifiedSeconds: Long, val modifiedNanos: Long,
+        val changedSeconds: Long, val changedNanos: Long,
+    )
+
+    private data class RecentVerification(val stamp: String, val files: List<FileVersion>, val verifiedAt: Long)
+
     companion object {
+        private const val HASH_READ_BYTES = 128 * 1024
+        private const val VERIFICATION_LIFETIME_NANOS = 60_000_000_000L
+        private const val MAX_RECENT_VERIFICATIONS = 8
         private const val PROGRESS_INTERVAL_NANOS = 100_000_000L
         internal val mutationLock = Any()
-        private val operations = mutableSetOf<String>()
+        private val operations = mutableMapOf<String, Operation>()
+        private val libraryRevision = MutableStateFlow(0L)
+        internal val libraryChanges = libraryRevision.asStateFlow()
         private val users = mutableMapOf<String, Int>()
+        private val recentVerifications = linkedMapOf<String, RecentVerification>()
+
+        private fun readFileVersion(file: File): FileVersion? = try {
+            val stat = Os.lstat(file.path)
+            if (OsConstants.S_ISREG(stat.st_mode)) {
+                FileVersion(
+                    stat.st_dev, stat.st_ino, stat.st_size,
+                    stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec,
+                )
+            } else null
+        } catch (_: ErrnoException) {
+            null
+        }
     }
 }

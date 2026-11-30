@@ -1,11 +1,53 @@
 package cz.localvoice.app
 
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
+import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+private fun alternating(index: Int, amplitude: Float): Float = if (index % 2 == 0) amplitude else -amplitude
+
+private fun tone(size: Int, amplitude: Float): FloatArray = FloatArray(size) { alternating(it, amplitude) }
+
+private fun FloatArray.fillTone(start: Int, endExclusive: Int, amplitude: Float) {
+    for (index in start until endExclusive) this[index] = alternating(index, amplitude)
+}
 
 class SpeechGateTest {
     private val gate = SpeechGate()
+
+    @Test
+    fun quietSpeechOutsideTheEnergyRangeStartsTheRoutingWindow() {
+        val earlierNoise = SpeechGate.Bounds(0 until 16_000, 16_000)
+        val quietSpeech = 240_000 until 244_000
+
+        val bounds = boundsIncludingQuietSpeech(earlierNoise, quietSpeech, 260_000)
+
+        assertEquals(232_000 until 252_000, bounds.audio)
+        assertEquals(232_000 until 252_000, CapturedSpeech(FloatArray(260_000), bounds).routingRange(null))
+
+        val fullRecording = SpeechGate.Bounds(0 until 260_000, 260_000)
+        val retained = boundsIncludingQuietSpeech(fullRecording, quietSpeech, 260_000)
+        assertEquals(fullRecording.audio, retained.audio)
+        assertTrue(quietSpeech.last in CapturedSpeech(FloatArray(260_000), retained).routingRange(null))
+    }
+
+    @Test fun quietConfirmationRetainsEarlierDecoderContextWithoutMovingTheRoutingStart() {
+        val energy = SpeechGate.Bounds(12_000 until 28_000, 16_000)
+        val confirmed = 17_000 until 20_000
+        val bounds = boundsIncludingQuietSpeech(energy, confirmed, 30_000, keepShortOnset = true)
+
+        assertEquals(9_000 until 28_000, bounds.audio)
+        assertEquals(12_000 until 28_000, CapturedSpeech(FloatArray(30_000), bounds).routingRange(null))
+        assertEquals(energy.audio, boundsIncludingQuietSpeech(energy, confirmed, 50_000).audio)
+    }
 
     @Test
     fun rejectsSilence() {
@@ -14,12 +56,33 @@ class SpeechGateTest {
         }
     }
 
+    @Test fun constantMicrophoneOffsetDoesNotHideTheActualSpeechOnset() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val offset = 0.02f
+        val speech = FloatArray(rate * 2) { index ->
+            if (index in rate until rate * 3 / 2) {
+                alternating(index, 0.012f)
+            } else 0f
+        }
+
+        assertNull(gate.findSpeechRange(FloatArray(rate) { offset }, rate))
+        assertEquals(gate.speechRange(speech, rate),
+            gate.speechRange(FloatArray(speech.size) { speech[it] + offset }, rate))
+    }
+
+    @Test
+    fun scanningAnAudioPrefixMatchesScanningASeparateCapture() {
+        val prefix = FloatArray(5_001).apply { fillTone(320, 4_801, 0.01f) }
+        val capture = prefix + floatArrayOf(Float.NaN)
+        assertEquals(gate.speechRange(prefix, 16_000), gate.findSpeechRange(capture, 16_000, endExclusive = prefix.size))
+    }
+
     @Test
     fun rejectsSeparatedNoiseBursts() {
         val samples = FloatArray(16_000)
         repeat(8) { burst ->
             val start = burst * 640
-            for (index in start until start + 320) samples[index] = 0.1f
+            samples.fillTone(start, start + 320, 0.1f)
         }
 
         assertFailsWith<IllegalArgumentException> {
@@ -27,19 +90,199 @@ class SpeechGateTest {
         }
     }
 
+    @Test fun preparationStartsAtSpeechOnsetWithoutConsumingLaterAudio() = runBlocking<Unit> {
+        val continuation = FloatArray(4_096) { 0.04f }
+        val input = Channel<FloatArray>(4).apply {
+            send(FloatArray(4_096))
+            send(tone(1_280, 0.1f))
+            send(tone(1_280, 0.1f))
+            send(continuation)
+            close()
+        }
+
+        assertTrue(gate.awaitSpeech(16_000) { input.receiveCatching().getOrNull() })
+        assertSame(continuation, input.receive())
+    }
+
+    @Test fun preparationSkipsBriefNoiseInAnOtherwiseSilentRecording() = runBlocking<Unit> {
+        val input = Channel<FloatArray>(1).apply {
+            send(FloatArray(8_000).also { it.fillTone(3_200, 4_160, 0.1f) })
+            close()
+        }
+
+        assertFalse(gate.awaitSpeech(16_000) { input.receiveCatching().getOrNull() })
+    }
+
+    @Test fun previewPublishesSeparatePhrasesAfterPauses() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val preview = gate.PreviewPhrases(rate)
+        val first = tone(rate, 0.05f)
+        val second = tone(rate, 0.08f)
+        val samples = FloatArray(rate * 9) + first + FloatArray(rate) + second + FloatArray(rate)
+        val phrases = samples.indices.step(4_096).mapNotNull { start ->
+            preview.accept(samples.copyOfRange(start, minOf(start + 4_096, samples.size)))
+        }.toList()
+
+        assertEquals(2, phrases.size)
+        assertContentEquals(first, phrases[0].filter { it != 0f }.toFloatArray())
+        assertContentEquals(second, phrases[1].filter { it != 0f }.toFloatArray())
+        assertNull(preview.accept(FloatArray(rate)))
+    }
+
+    @Test fun previewMakesProgressWithoutAPauseAndKeepsAudioAcrossTheCut() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val preview = gate.PreviewPhrases(rate)
+        val samples = FloatArray(rate * 12 + 8_192) { alternating(it, 0.02f + it / 10_000_000f) }
+        val phrases = samples.indices.step(4_096).mapNotNull { start ->
+            preview.accept(samples.copyOfRange(start, minOf(start + 4_096, samples.size)))
+        }.toList()
+
+        assertEquals(2, phrases.size)
+        val published = phrases[0] + phrases[1]
+        assertContentEquals(samples.copyOf(published.size), published)
+        assertTrue(published.size < samples.size)
+    }
+
+    @Test fun previewCarriesAShortPhraseIntoTheNextUpdate() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val preview = gate.PreviewPhrases(rate)
+        val short = tone(rate / 3, 0.05f)
+        val next = tone(rate, 0.08f)
+        assertNull(preview.accept(short + FloatArray(rate)))
+        val combined = checkNotNull(preview.accept(next + FloatArray(rate)))
+        assertContentEquals(short + next, combined.filter { it != 0f }.toFloatArray())
+    }
+
     @Test
     fun trimsSilenceAroundContiguousSpeech() {
         val samples = FloatArray(32_000)
-        for (index in 8_000 until 24_000) {
-            samples[index] = if (index % 2 == 0) 0.1f else -0.1f
-        }
+        samples.fillTone(8_000, 24_000, 0.1f)
 
         assertEquals(19_840, gate.trim(samples, 16_000).size)
+    }
+
+    @Test fun quieterFramesCanContinueAClearSpeechOnset() = runBlocking<Unit> {
+        val samples = FloatArray(98_304)
+        samples.fillTone(32_000, 33_920, 0.006f)
+        samples.fillTone(33_920, 34_560, 0.004f)
+        val input = Channel<FloatArray>(Channel.UNLIMITED)
+        for (start in samples.indices step 4_096) input.send(samples.copyOfRange(start, minOf(start + 4_096, samples.size)))
+        input.close()
+
+        val expected = 14_080 until 52_480
+        val bounds = gate.speechRange(samples, 16_000)
+        assertEquals(expected, bounds.audio)
+        assertEquals(22_400, bounds.routingSamples)
+        val prefix = gate.readLanguagePrefix(16_000) { input.receiveCatching().getOrNull() }
+        assertContentEquals(samples.copyOfRange(expected.first, 81_920), prefix)
+    }
+
+    @Test fun aShortBurstDoesNotLetQuietBackgroundStartSpeech() {
+        val samples = tone(8_000, 0.004f)
+        samples.fillTone(3_200, 4_160, 0.006f)
+
+        assertFailsWith<IllegalArgumentException> { gate.trim(samples, 16_000) }
     }
 
     @Test
     fun rejectsInvalidSamples() {
         assertFailsWith<IllegalArgumentException> { gate.trim(FloatArray(1), 0) }
         assertFailsWith<IllegalArgumentException> { gate.trim(floatArrayOf(Float.NaN), 16_000) }
+    }
+
+    @Test fun routingWaitsForSpeechAfterLongSilenceAndLeavesLaterAudioInTheChannel() = runBlocking<Unit> {
+        val input = Channel<FloatArray>(Channel.UNLIMITED)
+        repeat(23) { input.send(FloatArray(3_840)) }
+        input.send(tone(3_840, 0.002f))
+        repeat(12) { input.send(tone(3_840, 0.1f)) }
+        val continuation = FloatArray(3_840) { 0.2f }
+        input.send(continuation)
+        input.close()
+
+        val routedPrefix = gate.readRoutedPrefix(16_000) { input.receiveCatching().getOrNull() }
+        val prefix = routedPrefix.languageAudio()
+        assertEquals(48_000, prefix.size)
+        assertEquals(46_080, prefix.count { abs(it) == 0.1f })
+        assertContentEquals(tone(1_920, 0.002f) + tone(46_080, 0.1f), prefix)
+        val beforeLanguageWindow = FloatArray(32_000).apply { fillTone(30_080, size, 0.002f) }
+        assertContentEquals(beforeLanguageWindow + prefix, routedPrefix.previewAudio)
+        assertSame(continuation, input.receive())
+    }
+
+    @Test fun stoppingEarlyUsesAnyAvailableSpeechAndRejectsAnEntirelySilentRecording() = runBlocking<Unit> {
+        val silence = Channel<FloatArray>(1).apply {
+            send(FloatArray(16_000))
+            close()
+        }
+        assertFailsWith<IllegalArgumentException> { gate.readLanguagePrefix(16_000) { silence.receiveCatching().getOrNull() } }
+
+        val phrase = tone(8_000, 0.1f)
+        val short = Channel<FloatArray>(1).apply {
+            send(phrase)
+            close()
+        }
+        assertContentEquals(phrase, gate.readLanguagePrefix(16_000) { short.receiveCatching().getOrNull() })
+    }
+
+    @Test fun routingAndFinalDetectionAgreeWhenChunksStraddleAudioFrames() = runBlocking<Unit> {
+        val samples = FloatArray(4 * 4_096)
+        samples.fillTone(10_420, 12_724, 0.01f)
+        val biased = FloatArray(samples.size) { samples[it] + 0.02f }
+        val input = Channel<FloatArray>(4)
+        for (start in biased.indices step 4_096) input.send(biased.copyOfRange(start, start + 4_096))
+        input.close()
+
+        val onset = gate.speechRange(samples, 16_000).audio.first
+        val prefix = gate.readRoutedPrefix(16_000) { input.receiveCatching().getOrNull() }
+        assertEquals(onset, gate.speechRange(biased, 16_000).audio.first)
+        assertContentEquals(biased.copyOfRange(onset, biased.size), prefix.languageAudio())
+        assertContentEquals(biased, prefix.previewAudio)
+    }
+
+    @Test fun routingWindowNeedsSpeechNearItsEndAndMatchesFinalAudioAcrossChunkBoundaries() = runBlocking<Unit> {
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(rate * 16)
+        samples.fillTone(rate * 2, rate * 7, 0.01f)
+        samples.fillTone(rate * 13, rate * 14, 0.02f)
+
+        suspend fun window(endSample: Int): FloatArray? {
+            val input = Channel<FloatArray>(Channel.UNLIMITED)
+            for (start in 0 until endSample step 4_096) {
+                input.send(samples.copyOfRange(start, minOf(start + 4_096, endSample)))
+            }
+            input.close()
+            val prefix = gate.readLanguagePrefix(rate) { input.receiveCatching().getOrNull() }
+            return gate.readFinalLanguageWindow(prefix, rate, ROUTING_FINAL_SAMPLES) { input.receiveCatching().getOrNull() }
+        }
+
+        // Enough recorded samples, but the final gate trims the trailing silence.
+        assertNull(window(rate * 12))
+        val bounds = gate.speechRange(samples, rate)
+        assertContentEquals(
+            samples.copyOfRange(bounds.audio.first, bounds.audio.first + ROUTING_FINAL_SAMPLES),
+            window(samples.size),
+        )
+    }
+
+    @Test fun routingKeepsThePaddedOnsetWhenTheSpeechThresholdExceedsHalfASecond() = runBlocking<Unit> {
+        val gate = SpeechGate(minimumSpeechMs = 700)
+        val samples = FloatArray(24_576)
+        samples.fillTone(8_000, samples.size, 0.04f)
+        val input = Channel<FloatArray>(6)
+        for (start in samples.indices step 4_096) input.send(samples.copyOfRange(start, start + 4_096))
+        input.close()
+
+        val onset = gate.speechRange(samples, 16_000).audio.first
+        val prefix = gate.readLanguagePrefix(16_000) { input.receiveCatching().getOrNull() }
+        assertContentEquals(samples.copyOfRange(onset, samples.size), prefix)
+    }
+
+    @Test fun routingRejectsTooLittleAudioWithALargeThreshold() = runBlocking<Unit> {
+        val brief = Channel<FloatArray>(1).apply {
+            send(floatArrayOf(0.04f))
+            close()
+        }
+        val longGate = SpeechGate(minimumSpeechMs = Int.MAX_VALUE)
+        assertFailsWith<IllegalArgumentException> { longGate.readLanguagePrefix(16_000) { brief.receiveCatching().getOrNull() } }
     }
 }

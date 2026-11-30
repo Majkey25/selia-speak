@@ -1,0 +1,131 @@
+package cz.localvoice.app
+
+import android.os.Bundle
+import android.text.InputFilter
+import android.view.View
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class FieldInsertionInstrumentedTest {
+    @Test
+    fun lengthLimitedEditorKeepsItsTextAndCaretWhenInsertionWouldTruncateTheSuffix() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            automation.executeAndWaitForEvent({
+                scenario.onActivity { activity ->
+                    val editor = EditText(activity).apply {
+                        filters = arrayOf(InputFilter.LengthFilter(6))
+                        setText("abWXYZ")
+                    }
+                    activity.setContentView(editor)
+                    editor.requestFocus()
+                    editor.setSelection(2)
+                }
+            }, { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }, 5_000)
+            instrumentation.waitForIdleSync()
+            val root = checkNotNull(automation.rootInActiveWindow)
+            val node = root.findAccessibilityNodeInfosByText("abWXYZ").single { it.isEditable }
+            assertEquals(6, node.maxTextLength)
+            val service = VoiceAccessibilityService()
+            val original = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            assertEquals(2, original.selectionStart)
+            assertEquals(2, original.selectionEnd)
+            val draft = FieldDraft(FieldSnapshot.from(original))
+            val edit = checkNotNull(draft.replacement("1234", original, final = true))
+            assertEquals("ab1234WXYZ", edit.text)
+
+            assertFalse(service.setField(node, edit.text, edit.cursor, edit.cursor, emptySet(), draft))
+            assertTrue(node.refresh())
+            val unchanged = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            assertEquals("abWXYZ", unchanged.text)
+            assertEquals(2, unchanged.selectionStart)
+            assertEquals(2, unchanged.selectionEnd)
+        }
+    }
+
+    @Test
+    fun accessibilityWritesAcceptAnAlreadySatisfiedCursorAndRestoreTheField() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var editor: EditText
+            automation.executeAndWaitForEvent({
+                scenario.onActivity { activity ->
+                    editor = EditText(activity).apply {
+                        hint = "Message"
+                        setText("Before")
+                        setSelection(text.length)
+                        requestFocus()
+                    }
+                    activity.setContentView(editor)
+                }
+            }, { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }, 5_000)
+            instrumentation.waitForIdleSync()
+            val root = checkNotNull(automation.rootInActiveWindow)
+            val node = root.findAccessibilityNodeInfosByText("Before").single { it.isEditable }
+            val service = VoiceAccessibilityService()
+
+            for ((step, replacement) in listOf("Before Hello" to 12, "Before" to 6, "" to 0, "Hello" to 5, "Before" to 6).withIndex()) {
+                val (text, cursor) = replacement
+                val applied = service.setField(node, text, cursor, cursor, emptySet())
+                val refreshed = node.refresh()
+                assertTrue("Write $step failed: refreshed=$refreshed selection=${node.textSelectionStart}:${node.textSelectionEnd} textLength=${node.text?.length} hint=${node.isShowingHintText}", applied)
+                assertTrue("Field became unavailable", refreshed)
+                val current = with(service) { checkNotNull(node.toFacts(emptySet())) }
+                assertEquals(text, current.text)
+                assertEquals(cursor, current.selectionStart)
+                assertEquals(cursor, current.selectionEnd)
+            }
+
+            scenario.onActivity {
+                editor.setText("Before After")
+                editor.setSelection(7)
+            }
+            assertTrue(node.refresh())
+            val beforeSpacedInsert = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            val spacedInsert = checkNotNull(FieldDraft(FieldSnapshot.from(beforeSpacedInsert))
+                .replacement("Hotovo.", beforeSpacedInsert, final = true))
+            assertTrue(service.setField(node, spacedInsert.text, spacedInsert.cursor, spacedInsert.cursor, emptySet()))
+            assertTrue(node.refresh())
+            assertEquals("Before Hotovo. After", node.text.toString())
+            assertEquals(14, node.textSelectionStart)
+            assertEquals(14, node.textSelectionEnd)
+            assertTrue(service.setField(node, "Before", 6, 6, emptySet()))
+
+            scenario.onActivity {
+                editor.setSelection(1, 3)
+                editor.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+                        if (action == AccessibilityNodeInfo.ACTION_SET_SELECTION) return false
+                        val applied = super.performAccessibilityAction(host, action, args)
+                        if (applied && action == AccessibilityNodeInfo.ACTION_SET_TEXT) editor.setSelection(1, 3)
+                        return applied
+                    }
+                }
+            }
+            assertTrue(node.refresh())
+            val original = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            assertEquals(1, original.selectionStart)
+            assertEquals(3, original.selectionEnd)
+            val draft = FieldDraft(FieldSnapshot.from(original))
+            val edit = checkNotNull(draft.replacement("Hello", original, final = true))
+            assertFalse(service.setField(node, edit.text, edit.cursor, edit.cursor, emptySet(), draft))
+            assertTrue(node.refresh())
+            assertTrue(draft.canRestore(with(service) { checkNotNull(node.toFacts(emptySet())) }))
+            assertTrue(service.setField(node, original.text, original.selectionStart, original.selectionEnd, emptySet()))
+            assertTrue(node.refresh())
+            assertTrue(FieldTargetPolicy.isFresh(draft.original, with(service) { checkNotNull(node.toFacts(emptySet())) }))
+        }
+    }
+}

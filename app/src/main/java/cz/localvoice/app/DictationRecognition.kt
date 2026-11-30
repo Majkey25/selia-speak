@@ -1,0 +1,316 @@
+package cz.localvoice.app
+
+import android.app.ActivityManager
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
+
+internal class ModelIntegrityException : IllegalStateException("Model integrity check failed")
+internal class LanguageDetectorException(cause: Throwable) : IllegalStateException("Language detection failed", cause)
+
+internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
+private const val VOX_ROUTING_PADDING_SAMPLES = 800 * AudioCapture.SAMPLE_RATE / 1_000
+private const val ORUKEET_HANDOFF_LEAD_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
+
+/** The session dispatcher owns these leases. Each open native engine takes its own lease. */
+internal class DictationModelFiles(
+    private val acquireVerified: suspend (ModelSpec) -> AutoCloseable?,
+) : AutoCloseable {
+    private val speechVerification = Mutex()
+    private val cleanupVerification = Mutex()
+    private val leases = mutableMapOf<ModelSpec, AutoCloseable>()
+    private var closed = false
+
+    suspend fun verify(
+        model: ModelSpec,
+        acquire: suspend (ModelSpec) -> AutoCloseable? = acquireVerified,
+    ) {
+        val verification = if (model.role == ModelRole.SEMANTIC) cleanupVerification else speechVerification
+        verification.withLock {
+            if (closed) throw CancellationException()
+            if (model !in leases) {
+                val lease = acquire(model) ?: throw ModelIntegrityException()
+                if (closed || !coroutineContext.isActive) {
+                    lease.close()
+                    throw CancellationException()
+                }
+                leases[model] = lease
+            }
+        }
+    }
+
+    override fun close() {
+        closed = true
+        leases.values.forEach(AutoCloseable::close)
+        leases.clear()
+    }
+}
+
+internal data class RecognitionChoice(val model: ModelSpec, val language: String?)
+
+internal data class SessionRecognition(
+    val choice: RecognitionChoice,
+    val result: RecognitionResult?,
+    val languageContextSamples: Int = 0,
+)
+
+internal data class CapturedSpeech(val samples: FloatArray, val bounds: SpeechGate.Bounds) {
+    fun trimmed(): FloatArray = bounds.trim(samples)
+
+    fun matches(window: FloatArray): Boolean = bounds.routingSamples >= window.size &&
+        window.indices.all { samples[bounds.routingStart + it] == window[it] }
+
+    fun routingRange(detector: ModelSpec?): IntRange {
+        val count = minOf(bounds.routingSamples, ROUTING_FINAL_SAMPLES)
+        val padding = if (detector?.family == ModelFamily.VOXLINGUA && count >= AudioCapture.SAMPLE_RATE) {
+            minOf(VOX_ROUTING_PADDING_SAMPLES, (ROUTING_FINAL_SAMPLES - count) / 2)
+        } else 0
+        val first = (bounds.routingStart - padding).coerceAtLeast(0)
+        val end = minOf(bounds.routingStart + count + padding, samples.size, bounds.routingEndLimit)
+        return first until end
+    }
+}
+
+internal class DictationRecognition(
+    private val context: Context,
+    private val openRecognizer: (ModelSpec, String?) -> LocalRecognizer = { model, language ->
+        LocalRecognizer(context, model, language)
+    },
+) {
+    val nativeWork: Mutex get() = recognitionWork
+
+    fun selectModel(
+        config: SpeakConfig, detected: String?, allowAutomaticFallback: Boolean = true, previewLanguage: String? = null,
+    ): RecognitionChoice {
+        val repository = ModelRepository(context)
+        return SpeakSettings.selectRecognition(config, detected, allowAutomaticFallback, previewLanguage, repository::isInstalled)
+    }
+
+    fun allowsLiveCleanup(config: SpeakConfig, speech: ModelSpec): Boolean {
+        val memory = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+        return ModelCatalog.allowsLiveCleanup(speech, SpeakSettings.semanticModel(config), memory.totalMem)
+    }
+
+    fun canCheckVoxLinguaWhileOrukeetIsOpen(): Boolean {
+        val memory = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+        // Leave room for a short detector session above Android's low-memory threshold.
+        return !memory.lowMemory && memory.availMem - memory.threshold >= 1_024L * 1_024 * 1_024
+    }
+
+    suspend fun recognizeBatch(
+        choice: RecognitionChoice,
+        verifyModel: suspend (ModelSpec) -> Unit,
+        awaitAudio: suspend (LocalRecognizer) -> CapturedSpeech?,
+    ): SessionRecognition = nativeWork.withLock {
+        transcribe(choice, verifyModel, awaitAudio)
+    }
+
+    // The preview worker holds nativeWork for this stream.
+    suspend fun recognizeStreamingPreview(
+        choice: RecognitionChoice,
+        routedPrefix: SpeechGate.RoutedPrefix?,
+        input: ReceiveChannel<ShortArray>,
+        overflow: () -> Boolean,
+        verifyModel: suspend (ModelSpec) -> Unit,
+        publish: suspend (RecognitionResult) -> Unit,
+    ): SessionRecognition {
+        val contextSamples = routedPrefix?.let { it.previewAudio.size - it.languageOffset } ?: 0
+        val incomplete = SessionRecognition(choice, null, contextSamples)
+        suspend fun <T : Any> tryPreview(operation: suspend () -> T): T? = try {
+            operation()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // The provisional route may change when Stop checks the full recording.
+            if (routedPrefix == null) throw error
+            null
+        }
+
+        val recognizer = tryPreview {
+            verifyModel(choice.model)
+            openSpeechModel(choice)
+        } ?: return incomplete
+        val result = recognizer.use {
+            val stream = tryPreview { it.openStream() } ?: return incomplete
+            stream.use streamUse@{
+                if (BuildConfig.DEBUG && routedPrefix != null) {
+                    Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
+                }
+                if (routedPrefix != null) {
+                    val partial = tryPreview { stream.accept(routedPrefix.previewAudio) } ?: return incomplete
+                    publish(partial)
+                }
+                for (chunk in input) {
+                    coroutineContext.ensureActive()
+                    if (overflow()) return@streamUse null
+                    val partial = tryPreview { stream.acceptPcm16(chunk) } ?: return incomplete
+                    publish(partial)
+                }
+                coroutineContext.ensureActive()
+                if (overflow()) null else tryPreview { stream.finish() }
+            }
+        }
+        return SessionRecognition(choice, result, contextSamples)
+    }
+
+    // The preview worker owns nativeWork so detection and preparation share one native slot.
+    suspend fun prepareRoutedOrukeet(
+        config: SpeakConfig,
+        candidate: RecognitionChoice?,
+        awaitWindow: suspend () -> FloatArray?,
+        verifyModel: suspend (ModelSpec) -> Unit,
+        detectLanguage: suspend (FloatArray) -> String?,
+        verifyCandidate: suspend (ModelSpec) -> Unit,
+        previewPrepared: (suspend (LocalRecognizer, FloatArray) -> Unit)? = null,
+        finalAudio: suspend () -> CapturedSpeech,
+    ): SessionRecognition? {
+        suspend fun checkCandidate(model: ModelSpec): Boolean = try {
+            verifyCandidate(model)
+            true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The final route owns verification failures and installation changes.
+            false
+        }
+        val rejectedCandidate = candidate?.model?.takeIf {
+            it.id == ModelCatalog.ORUKEET_MODEL_ID && !checkCandidate(it)
+        }
+        val window = awaitWindow() ?: return null
+        try {
+            val choice = selectModel(config, detectLanguage(window))
+            if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID) {
+                return SessionRecognition(choice, null, window.size).takeIf { finalAudio().matches(window) }
+            }
+            if (choice.model == rejectedCandidate || !checkCandidate(choice.model)) return null
+            return transcribe(choice, verifyModel) { recognizer ->
+                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "prepared model=${choice.model.id} language=${choice.language}")
+                try {
+                    previewPrepared?.invoke(recognizer, window)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Publishing an optional preview cannot invalidate the prepared route.
+                }
+                finalAudio().takeIf { it.matches(window) }
+            }.takeIf { it.result != null }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // A preparation error may clear before Stop even when the final audio matches.
+            return null
+        }
+    }
+
+    suspend fun finish(
+        config: SpeakConfig,
+        preview: SessionRecognition?,
+        overflow: Boolean,
+        samples: FloatArray,
+        bounds: SpeechGate.Bounds,
+        verifyModel: suspend (ModelSpec) -> Unit,
+        detectLanguage: suspend (FloatArray) -> String?,
+        previewLanguage: String? = null,
+        retireLiveCleanup: suspend () -> Unit,
+    ): SessionRecognition {
+        val reusable = preview?.takeIf { it.result != null && !overflow }
+        val contextSamples = minOf(bounds.routingSamples, ROUTING_FINAL_SAMPLES)
+        val checkLanguage = config.routingEnabled &&
+            (preview == null || contextSamples - preview.languageContextSamples >= AudioCapture.SAMPLE_RATE)
+        val routingRange = if (checkLanguage) {
+            CapturedSpeech(samples, bounds).routingRange(ModelCatalog.byId(config.detectorModelId))
+        } else null
+        if (routingRange == null && reusable != null) return reusable
+
+        return withContext(Dispatchers.Default) {
+            nativeWork.withLock {
+                val choice = if (routingRange != null) chooseRoute(config, samples, routingRange, previewLanguage, detectLanguage)
+                else preview?.choice ?: selectModel(config, null)
+                if (reusable != null && reusable.choice == choice) return@withLock reusable
+                if (config.semanticEnabled && !allowsLiveCleanup(config, choice.model)) retireLiveCleanup()
+                val decodeBounds = if (preview?.choice?.model?.streaming == true &&
+                    preview.choice.model.id != choice.model.id &&
+                    choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
+                ) {
+                    // The full capture retains the quiet opening even if the preview queue overflows.
+                    val start = (bounds.audio.first - ORUKEET_HANDOFF_LEAD_SAMPLES).coerceAtLeast(0)
+                    bounds.copy(audio = start..bounds.audio.last)
+                } else bounds
+                transcribe(choice, verifyModel) { CapturedSpeech(samples, decodeBounds) }
+            }
+        }
+    }
+
+    // The preview worker holds nativeWork and closes Orukeet before any model switch.
+    suspend fun finishWithOpenOrukeet(
+        config: SpeakConfig,
+        recognizer: LocalRecognizer,
+        speech: CapturedSpeech,
+        previewLanguage: String? = null,
+        detectLanguage: suspend (FloatArray) -> String?,
+    ): SessionRecognition {
+        val range = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
+        val choice = chooseRoute(config, speech.samples, range, previewLanguage, detectLanguage)
+        if (choice.model != recognizer.spec) {
+            return SessionRecognition(choice, null, minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES))
+        }
+        return transcribe(choice, recognizer, speech)
+    }
+
+    private suspend fun chooseRoute(
+        config: SpeakConfig,
+        samples: FloatArray,
+        range: IntRange,
+        previewLanguage: String?,
+        detectLanguage: suspend (FloatArray) -> String?,
+    ): RecognitionChoice {
+        val audio = if (range == samples.indices) samples else samples.copyOfRange(range.first, range.last + 1)
+        return selectModel(config, detectLanguage(audio), previewLanguage = previewLanguage)
+    }
+
+    private suspend fun transcribe(
+        choice: RecognitionChoice,
+        verifyModel: suspend (ModelSpec) -> Unit,
+        awaitAudio: suspend (LocalRecognizer) -> CapturedSpeech?,
+    ): SessionRecognition {
+        verifyModel(choice.model)
+        coroutineContext.ensureActive()
+        return openSpeechModel(choice).use {
+            val speech = awaitAudio(it) ?: return SessionRecognition(choice, null)
+            transcribe(choice, it, speech)
+        }
+    }
+
+    private suspend fun transcribe(
+        choice: RecognitionChoice,
+        recognizer: LocalRecognizer,
+        speech: CapturedSpeech,
+    ): SessionRecognition {
+        coroutineContext.ensureActive()
+        if (BuildConfig.DEBUG) observeBatchAudioForTest?.invoke(choice, speech)
+        return SessionRecognition(
+            choice, recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = speech.bounds.audio),
+        )
+    }
+
+    fun openSpeechModel(choice: RecognitionChoice): LocalRecognizer = try {
+        openRecognizer(choice.model, choice.language.takeIf { choice.model.manualLanguage })
+    } catch (error: LinkageError) {
+        throw IllegalStateException("Local speech runtime could not be loaded", error)
+    }
+
+    companion object {
+        private val recognitionWork = Mutex()
+        @Volatile internal var observeBatchAudioForTest: ((RecognitionChoice, CapturedSpeech) -> Unit)? = null
+    }
+}

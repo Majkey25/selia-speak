@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import android.text.InputType
+import android.view.accessibility.AccessibilityNodeInfo
 
 data class FieldFacts(
     val packageName: String,
@@ -20,6 +21,7 @@ data class FieldFacts(
     val inputType: Int,
     val className: String? = null,
     val supportsSetText: Boolean = false,
+    val node: AccessibilityNodeInfo? = null,
 )
 
 data class FieldSnapshot(
@@ -59,7 +61,9 @@ object FieldTargetPolicy {
             (inputClass == InputType.TYPE_CLASS_TEXT || compatibleText)
     }
 
-    fun isFresh(snapshot: FieldSnapshot, current: FieldFacts): Boolean = snapshot.facts == current
+    fun isFresh(snapshot: FieldSnapshot, current: FieldFacts): Boolean = snapshot.facts.copy(
+        left = current.left, top = current.top, right = current.right, bottom = current.bottom,
+    ) == current
 }
 
 internal const val MAX_FIELD_CHARS = 100_000

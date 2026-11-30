@@ -1,0 +1,165 @@
+package cz.localvoice.app
+
+import android.content.Context
+import android.content.res.AssetManager
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
+
+private const val QUIET_GAIN = 16f
+private const val VAD_WINDOW = 512
+private const val VAD_CONFIDENCE = 0.90f
+private const val VAD_SPEECH_WINDOWS = 6
+private const val VAD_CONTEXT_SAMPLES = AudioCapture.SAMPLE_RATE / 2
+private const val SHORT_QUIET_CAPTURE_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
+private const val QUIET_RMS = SpeechGate.DEFAULT_MINIMUM_RMS / QUIET_GAIN
+private const val TAIL_RECHECK_CONFIDENCE = 0.25f
+private const val ORUKEET_RETRY_CONFIDENCE = 0.50f
+private const val ORUKEET_RETRY_SPEECH_WINDOWS = 2
+private const val TAIL_PAUSE_WINDOWS = 16
+private const val MIN_TAIL_SAMPLES = AudioCapture.SAMPLE_RATE
+private const val MAX_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
+private const val TAIL_SEARCH_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
+private val quietEnergyGate = SpeechGate(minimumRms = QUIET_RMS)
+
+private fun openSpeechVad(assets: AssetManager): Vad = Vad(assets, VadModelConfig(
+    sileroVadModelConfig = SileroVadModelConfig(model = "vad/silero_vad.int8.onnx", windowSize = VAD_WINDOW),
+    sampleRate = AudioCapture.SAMPLE_RATE,
+))
+
+internal fun supportsOrukeetSpeechRetry(
+    assets: AssetManager, samples: FloatArray, range: IntRange, requireValidScore: Boolean = false,
+    checkpoint: () -> Unit,
+): Boolean {
+    checkpoint()
+    val vad = openSpeechVad(assets)
+    val window = FloatArray(VAD_WINDOW)
+    val end = range.last + 1
+    try {
+        // Give quiet speech a second chance without carrying recurrent state between gains.
+        for (gain in listOf(1f, QUIET_GAIN)) {
+            vad.reset()
+            var consecutive = 0
+            for (offset in range step VAD_WINDOW) {
+                checkpoint()
+                for (index in window.indices) {
+                    val position = offset + index
+                    window[index] = if (position < end) (samples[position] * gain).coerceIn(-1f, 1f) else 0f
+                }
+                val confidence = vad.compute(window)
+                if (!confidence.isFinite()) return !requireValidScore
+                consecutive = if (confidence >= ORUKEET_RETRY_CONFIDENCE) consecutive + 1 else 0
+                if (consecutive >= ORUKEET_RETRY_SPEECH_WINDOWS) return true
+            }
+        }
+        return false
+    } finally {
+        vad.release()
+    }
+}
+
+// The caller owns the captured PCM. Only confirmed speech is amplified for decoding.
+internal suspend fun recoverQuietSpeech(context: Context, samples: FloatArray): SpeechGate.Bounds? {
+    requireWorkerThread()
+    val rate = AudioCapture.SAMPLE_RATE
+    val caller = coroutineContext
+    val bounds = quietEnergyGate.findSpeechRange(samples, rate, checkpoint = caller::ensureActive) ?: return null
+    caller.ensureActive()
+    val vad = openSpeechVad(context.assets)
+    var consecutive = 0
+    var confirmed: IntRange? = null
+    val window = FloatArray(VAD_WINDOW)
+    fun score(offset: Int, end: Int = samples.size): Float {
+        caller.ensureActive()
+        for (index in window.indices) {
+            val position = offset + index
+            window[index] = if (position < end) (samples[position] * QUIET_GAIN).coerceIn(-1f, 1f) else 0f
+        }
+        return vad.compute(window)
+    }
+    fun rejects(start: Int, end: Int): Boolean {
+        vad.reset()
+        return (start until end step VAD_WINDOW).all { offset ->
+            val windowEnd = minOf(offset + VAD_WINDOW, end)
+            (offset until windowEnd).all { samples[it] == 0f } || score(offset, end) < TAIL_RECHECK_CONFIDENCE
+        }
+    }
+    val retained: SpeechGate.Bounds
+    try {
+        for (offset in samples.indices step VAD_WINDOW) {
+            consecutive = if (score(offset) >= VAD_CONFIDENCE) consecutive + 1 else 0
+            if (consecutive >= VAD_SPEECH_WINDOWS) {
+                val onset = offset - (VAD_SPEECH_WINDOWS - 1) * VAD_WINDOW
+                confirmed = onset until minOf(offset + VAD_WINDOW, samples.size)
+                break
+            }
+        }
+        val speech = confirmed ?: return null
+        val keepShortOnset = samples.size <= SHORT_QUIET_CAPTURE_SAMPLES
+        val original = boundsIncludingQuietSpeech(bounds, speech, samples.size, keepShortOnset)
+        val originalEnd = original.audio.last + 1
+        val tailStart = separatedQuietTail(samples, speech.last + 1, originalEnd)
+        retained = if (tailStart != null && rejects(tailStart, originalEnd)) {
+            val prefix = quietEnergyGate.findSpeechRange(samples, rate, endExclusive = tailStart, checkpoint = caller::ensureActive)
+                ?.let { boundsIncludingQuietSpeech(it, speech, tailStart, keepShortOnset) }
+            // Very quiet speech can still occur during the energy-based pause.
+            prefix?.takeIf {
+                val proposedEnd = it.audio.last + 1
+                it.audio.first == original.audio.first && it.routingStart == original.routingStart &&
+                    originalEnd - proposedEnd <= TAIL_SEARCH_SAMPLES && rejects(proposedEnd, tailStart)
+            }?.copy(routingEndLimit = tailStart) ?: original
+        } else original
+    } finally {
+        vad.release()
+    }
+    for (offset in samples.indices step VAD_WINDOW) {
+        caller.ensureActive()
+        for (index in offset until minOf(offset + VAD_WINDOW, samples.size)) {
+            samples[index] = (samples[index] * QUIET_GAIN).coerceIn(-1f, 1f)
+        }
+    }
+    return retained
+}
+
+private fun separatedQuietTail(samples: FloatArray, speechEnd: Int, end: Int): Int? {
+    var tailEnd = 0
+    var tailStart = 0
+    var quietWindows = 0
+    val firstWindow = maxOf(speechEnd, end - TAIL_SEARCH_SAMPLES)
+    val lastWindow = (end - 1) / VAD_WINDOW * VAD_WINDOW
+    for (offset in lastWindow downTo firstWindow step VAD_WINDOW) {
+        val windowEnd = minOf(offset + VAD_WINDOW, end)
+        var energy = 0.0
+        for (index in offset until windowEnd) energy += samples[index] * samples[index]
+        if (energy >= (windowEnd - offset) * QUIET_RMS * QUIET_RMS) {
+            if (quietWindows >= TAIL_PAUSE_WINDOWS) {
+                return tailStart.takeIf { tailEnd - it >= MIN_TAIL_SAMPLES && end - it <= MAX_TAIL_SAMPLES }
+            }
+            if (tailEnd == 0) tailEnd = windowEnd
+            tailStart = offset
+            quietWindows = 0
+        } else if (tailEnd != 0) {
+            quietWindows++
+        }
+    }
+    return null
+}
+
+internal fun boundsIncludingQuietSpeech(
+    energy: SpeechGate.Bounds,
+    speech: IntRange,
+    sampleCount: Int,
+    keepShortOnset: Boolean = false,
+): SpeechGate.Bounds {
+    val onset = (speech.first - VAD_CONTEXT_SAMPLES).coerceAtLeast(0)
+    val energyStart = if (speech.first in energy.audio) energy.audio.first else onset
+    // In short captures, trimming the opening can remove most of the first word.
+    val first = if (keepShortOnset) minOf(energyStart, onset) else energyStart
+    val tail = (speech.last + 1 + VAD_CONTEXT_SAMPLES).coerceAtMost(sampleCount)
+    val end = if (speech.last > energy.audio.last) tail else energy.audio.last + 1
+    val routingStart = maxOf(energyStart, onset)
+    val routingEnd = maxOf(energy.routingStart + energy.routingSamples, tail).coerceAtMost(end)
+    return SpeechGate.Bounds(first until end, routingEnd - routingStart, routingStart)
+}

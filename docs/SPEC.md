@@ -10,6 +10,10 @@ a visible keyboard, eligible focused field, accepted disclosure, and enabled
 dictation. Tap toggles recording; holding supports push-to-talk. Cancel and an
 eight-second Undo are separate controls.
 
+The idle microphone checks eligibility on focus, window and text changes.
+During recording or processing, caret changes also check field ownership.
+Starting a recording reads a fresh field snapshot.
+
 Reported password, numeric and phone input types are refused. Some Compose editors
 report no input type. Compatibility requires an editable Android EditText with a
 text replacement action, plus every existing visibility, password and package
@@ -22,13 +26,28 @@ guard. Opaque numeric intent cannot be inferred and is not claimed to be blocked
   and optional comparable evaluation records.
 * ModelRepository owns installation, hashes, readiness, resumable partials,
   mutation exclusion, shared assets, deletion, and runtime leases.
+  A runtime lease can reuse a successful SHA-256 check for up to one minute
+  in the same process. The repository checks the installation marker and file
+  versions first. Explicit verification, installation and model benchmarks
+  still check file hashes.
+* DictationModelFiles holds a verified file lease across native opens in the
+  same dictation and releases it when the session ends. A dictation and a
+  model trial can verify the same installed files under independent read
+  leases. Installation and deletion require all read leases to be closed.
 * LocalRecognizer and SpeechLanguageDetector own native resources. One ASR or
-  language detector holds the process speech slot.
-* VoiceAccessibilityService owns recording sessions, native work ordering,
-  targets, provisional writes, cancellation, and final insertion.
+  language detector holds the process speech slot. Orukeet can run a temporary
+  VoxLingua check while holding that slot.
+* DictationRecognition serializes recognition for the service and owns final
+  language selection, preview reuse, and opening a replacement recognizer.
+* VoiceAccessibilityService owns recording sessions, targets, provisional
+  writes, cancellation, and final insertion.
 * FieldDraft owns only the current dictation span and expected post-write field.
+* LiveTextCleanup owns the preview queue and worker until native cleanup closes.
+  Final editing uses a fresh worker when the preview worker has retired.
 * SemanticEngine owns optional local text inference. Parsed output always passes
   through field guards; it has no direct document editing authority.
+  LiteRT stores compiled files in a separate Android cache directory for each
+  cleanup model. Model deletion also attempts to reclaim this disposable cache.
 
 ## Language selection
 
@@ -36,30 +55,148 @@ Normal mode uses one installed recognizer and a supported manual hint or automat
 transcription. A model that accepts no language hint receives none. Multilingual
 recognition and explicit language identification are distinct.
 
-Advanced routing identifies approximately the first three seconds, closes the
-detector, and selects an explicitly configured installed recognizer. The captured
-prefix is replayed. Missing, unknown, unmapped, and unsupported languages fail
-explicitly. The current detector exposes no confidence score.
+Advanced routing waits for speech before collecting about three seconds of
+context. It keeps a short lead-in while waiting, then closes the detector and
+selects an explicitly configured installed recognizer. A streaming recognizer
+replays the collected prefix. If Stop arrives before preview language detection
+begins, the final route uses the trimmed recording already captured.
+The app keeps recording when the prefix has no usable route. At Stop, it checks
+up to ten seconds of captured speech if no route was selected or at least a
+second of additional context is available. It reuses a live result when the
+route still matches. Turning off live preview postpones detection until Stop.
+The current detector exposes no confidence score.
+The Whisper detector uses up to two CPU threads.
+
+Advanced settings can select a separate installed fallback model with automatic
+language selection. When automatic fallback is enabled and the final detector
+result has no configured route, this model transcribes the recording without a
+language hint. The fallback can also follow the default speech model when it
+supports automatic language selection. Fallback is off by default. An assigned
+model that becomes unavailable still reports a routing error.
+An independent opt-in uses the selected automatic fallback when the initial
+and final checks choose different configured languages. Both assigned models
+and the fallback must be installed. The fallback must support both languages.
+This applies when the service makes both checks during a recording with live
+preview enabled and a streaming route. An unchanged language uses its route.
+
+The session lease lets a second language check or a restarted recognizer or
+cleanup engine reopen the same files. Native engines still close independently
+and hold their own leases until they finish.
+
+The speech gate permits a 3 dB dip in the last 40 ms of an otherwise clear
+onset. For those quiet onsets, recognition keeps up to one extra second of
+audio at each edge. The extra trailing audio does not count toward the final
+language check.
 
 ## Recording and editing
 
 Audio is mono 16 kHz PCM held in bounded RAM, with a 900-second ceiling. Native
-streaming produces provisional text during recording. Batch transcription finishes
-after Stop. Simulated streaming is not advertised as native streaming.
+streaming produces provisional text during recording. The bundled English formatter
+restores casing and punctuation for the English Zipformer during preview and at Stop.
+At Stop, Nemotron receives one additional 560 ms block of digital silence so
+its last chunk can emit trailing tokens. Recording ends before this padding.
+Batch transcription finishes after Stop.
+With Orukeet selected directly, the service verifies and opens the recognizer
+after the speech gate confirms an onset. With live preview on and no selected
+text, it decodes provisional phrases at pauses or after about six seconds of
+continuous speech. Stop drops queued preview audio and decodes the full trimmed
+recording. Overflow releases the preview recognizer and uses the ordinary batch
+path. If a field's reported length limit rejects a preview, the recording
+continues to Stop. Cancellation waits for native release before restarting.
+With live preview enabled, an empty selection, and a streaming model on
+another route, an initial Orukeet route previews phrases using the same
+bounded audio queue and editor safeguards as direct Orukeet. Stop routes the
+full trimmed recording. With an ordinary speech-gate result, VoxLingua
+selected, cleanup off, and enough available memory, Stop can run the final
+language check while Orukeet stays loaded. The temporary detector closes
+before Orukeet decodes. A route change closes Orukeet before the final
+recognizer opens. An inconclusive prefix can show a provisional transcript
+once the detector confirms Orukeet on the full 10-second routing window. At Stop
+the service compares that window sample for sample
+before using any prepared route or transcript. If the window is short or
+has changed, Stop follows the ordinary routing path.
+With live preview enabled and an empty selection, a batch-only Orukeet route
+can also prepare from the full window during recording. It skips detection on
+the initial short prefix and retries through the normal Stop path if preparation
+fails. An already streaming route keeps its preview.
+When every configured route and any enabled fallback point to Orukeet, the
+service can verify its files after the initial prefix while it collects the
+rest of the routing window. Stop reuses a completed verification. Abandoning
+the preparation cancels an unfinished check. The detector still selects the
+language and the final model from the existing routing policy.
+Orukeet uses two CPU threads for decoding when both are available.
+Orukeet opens a fresh decoder stream across qualifying quiet pauses of at
+least 900 ms so separate clauses can use different languages. The model stays
+loaded. Every sample is retained, and each native decode remains bounded to
+20 seconds. A pause can contain up to two noisy 20 ms frames with at least
+300 ms of quiet on each side. This fallback is considered when the recording
+has no qualifying uninterrupted pause.
+Orukeet can retry one omitted edge per final recording. It first considers
+the suffix 120 ms after the last emitted token. For a recording decoded as
+one range, it can also consider the opening if the first token starts at
+least two seconds in. The candidate needs at least 600 ms of nonquiet audio.
+A fresh Silero state checks the candidate for speech at its original level
+and, if needed, at higher gain. If the detector fails, Orukeet can still
+attempt the retry. The retry uses the loaded recognizer and splices the
+result into its original position if it fits within the transcript limit.
+An empty or failed retry leaves the first decode intact.
 
-Semantic editing runs after Stop in bounded UTF-8 chunks with a recent draft tail.
+Semantic editing uses bounded UTF-8 chunks with a recent cleaned draft tail.
+Chunk and tail boundaries follow platform ICU character boundaries without
+normalizing the text. The tail starts at a word boundary when one fits. A single character cluster larger than the 1,000-byte
+chunk budget fails explicitly rather than being split.
+With native streaming and live previews, provisional recognition appears while
+one cleanup worker processes complete hypotheses independently. Only the latest
+pending hypothesis is retained. While recording, a completed edit can update an
+exactly unchanged prefix in the same language when the newer text extends it at
+a whitespace boundary. The remaining words come from the newest hypothesis.
+Changes within that prefix or to its language prevent reuse. Stop submits the
+complete final transcript. If its text or language differs from the running
+preview edit, Stop cancels that edit and waits for native completion before
+starting the final edit. Matching text and language can reuse the running edit.
+Cancellation suppresses publication immediately. Local text generation requests
+native cancellation and waits for its terminal callback before releasing the
+conversation. If decoding begins after the first cancellation request, the
+first streamed message triggers another request. Synchronous model loading,
+conversation setup and native speech decoding release resources after returning.
+On devices that report less than 6 GiB of RAM to Android, Nemotron streams raw
+recognition and Qwen3 1.7B starts cleanup after the recognizer closes. If final
+language detection switches to Nemotron, the service first closes any existing
+live cleanup worker for this combination and starts fresh cleanup after recognition.
+After cancellation, a new dictation waits for field rollback and any remaining
+cleanup work from the cancelled session. A replacement accessibility service
+also waits for the old instance's native workers to finish.
+Failed provisional cleanup is skipped without ending recording; failed final
+cleanup is reported rather than replaced with an earlier successful hypothesis.
+Orukeet phrase previews run any enabled text cleanup at Stop. In direct Orukeet
+dictation, the service can verify the cleanup model's files while recording.
+Speech and cleanup checks can run independently. Final cleanup reuses a
+completed check from the same session and starts its engine after recognition.
+Cancellation releases the verified files and cancels a check still in progress.
+After Stop, the user can choose the original transcript while final recognition
+is still running. This cancels cleanup work and uses the final recognized text.
+Selected-text replacement also waits until Stop.
+With live preview enabled and an empty selection, final recognition can update
+the visible draft while cleanup runs. This remains a provisional write covered
+by the same target checks and cancellation as the recording preview. If the
+editor accepts that write but does not acknowledge it in time, the service
+cancels the session and checks for the delayed write before attempting rollback.
+When a final write times out, the service checks briefly whether the accepted
+edit appears in the same field. It rolls back a matching late write before
+offering Copy.
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
 Unseen older content cannot be rewritten. Semantic failure does not silently
 insert raw text; explicit Copy remains available.
 
-Text is bounded to 50,000 UTF-16 characters. Parsers consume complete values and
+Transcripts are bounded to 50,000 UTF-16 code units. Parsers consume complete values and
 reject malformed syntax, duplicate/unknown fields, and wrong types without echoing
 private payloads in errors.
 
 ## Distribution
 
 Minimum API 28. Internal namespace remains cz.localvoice.app. New install identity
-is com.majkeylab.seliaspeak. Google Play setup is a draft. Production publication,
-cloud inference, accounts, desktop clients, voice cloning, and acoustic fine-tuning
-are outside this Android iteration.
+is com.majkeylab.seliaspeak. Google Play version 0.1.0 (1) is published to internal
+testing. Production access remains gated by app setup and closed testing. Cloud
+inference, accounts, desktop clients, voice cloning, and acoustic fine-tuning are
+outside this Android iteration.

@@ -1,12 +1,18 @@
 package cz.localvoice.app
 
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.json.JSONObject
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
 class SemanticDraftTest {
     @Test
     fun globalReplacementCanDiscardALongSessionWithoutSendingItsPrefix() {
@@ -22,6 +28,89 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun echoedWholeDraftReplacementRetriesWithoutDraftContext() = runBlocking<Unit> {
+        val previous = "Earlier sentence. ".repeat(200)
+        for ((language, spoken, expected) in listOf(
+            Triple("cs", "Celé to zahoď a napiš jen hotovo.", "hotovo"),
+            Triple("en", "Discard all of that and just write OK.", "OK"),
+        )) {
+            val requests = mutableListOf<JSONObject>()
+            val result = SemanticDraft.edit(previous, spoken, language) { json ->
+                requests += JSONObject(json)
+                JSONObject().put("op", "replace_draft")
+                    .put("text", if (requests.size == 1) spoken.removeSuffix(".") else expected).toString()
+            }
+            assertEquals(expected, result)
+            assertEquals(2, requests.size)
+            assertTrue(requests[0].getInt("earlier_characters") > 0)
+            assertTrue(requests[0].getString("draft_tail").isNotBlank())
+            assertEquals("", requests[1].getString("draft_tail"))
+            assertEquals(0, requests[1].getInt("earlier_characters"))
+            assertEquals(spoken, requests[1].getString("spoken_input"))
+            assertEquals(language, requests[1].getString("language"))
+        }
+    }
+
+    @Test
+    fun retryMustConfirmAChangedNonblankReplacement() = runBlocking<Unit> {
+        val spoken = "Discard the draft and write OK."
+        val echo = """{"op":"replace_draft","text":"$spoken"}"""
+        for (retry in listOf(echo, """{"op":"append","text":"OK"}""", """{"op":"replace_draft","text":" "}""")) {
+            var calls = 0
+            assertFailsWith<IllegalStateException> {
+                SemanticDraft.edit("Earlier draft.", spoken, "en") { if (++calls == 1) echo else retry }
+            }
+            assertEquals(2, calls)
+        }
+    }
+
+    @Test
+    fun literalAppendDoesNotRetryOrDiscardTheDraft() = runBlocking<Unit> {
+        var calls = 0
+        val result = SemanticDraft.edit("Keep this.", "Napiš doslova \"/stop\".", "cs") {
+            calls++
+            """{"op":"append","text":"/stop"}"""
+        }
+        assertEquals("Keep this. /stop", result)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun wholeDraftReplacementUsesAnIndependentCheckWithoutSendingTheDraft() = runBlocking<Unit> {
+        val previous = "Please keep the current draft."
+        data class Case(
+            val spoken: String,
+            val text: String,
+            val confirmedOp: String,
+            val confirmedText: String,
+            val expected: String?,
+        )
+        val cases = listOf(
+            Case("Write exactly \"/stop\".", "/stop", "append", "/stop", "$previous /stop"),
+            Case("Discard the draft and write OK.", "OK", "replace_draft", "OK.", "OK"),
+            Case("Discard the draft.", "", "replace_draft", "", ""),
+            Case("Discard the draft.", " ", "replace_draft", " ", null),
+            Case("Write exactly \"/stop\".", "/stop", "append", "/stop.", null),
+            Case("Discard the draft and write OK.", "OK", "replace_draft", "Later", null),
+        )
+        for (case in cases) {
+            val requests = mutableListOf<JSONObject>()
+            suspend fun edit() = SemanticDraft.edit(previous, case.spoken, "en") { json ->
+                requests += JSONObject(json)
+                if (requests.size == 1) {
+                    JSONObject().put("op", "replace_draft").put("text", case.text).toString()
+                } else {
+                    JSONObject().put("op", case.confirmedOp).put("text", case.confirmedText).toString()
+                }
+            }
+            if (case.expected == null) assertFailsWith<IllegalStateException> { edit() }
+            else assertEquals(case.expected, edit())
+            assertEquals(listOf(previous, ""), requests.map { it.getString("draft_tail") })
+            assertTrue(requests.all { it.getString("spoken_input") == case.spoken })
+        }
+    }
+
+    @Test
     fun recentCorrectionPreservesTheUnseenSessionPrefix() {
         val original = "Original sentence. ".repeat(300) + "Meeting at five."
         val request = SemanticDraft.request(original, "Actually at six.", "en")
@@ -30,6 +119,18 @@ class SemanticDraftTest {
         assertEquals(original.take(request.tailStart) + tail, SemanticDraft.apply(
             request, JSONObject().put("op", "replace_tail").put("text", tail).toString(),
         ))
+    }
+
+    @Test
+    fun longDraftTailStartsAtAWordSoTailCorrectionsCannotDuplicateAFragment() {
+        val original = "Original sentence. ".repeat(300) + "Meeting at five."
+        val request = SemanticDraft.request(original, "Actually at six.", "en")
+        val tail = JSONObject(request.json).getString("draft_tail")
+
+        assertTrue(original[request.tailStart - 1].isWhitespace())
+        assertTrue(tail.startsWith("sentence. Original"))
+        assertEquals(original.substring(request.tailStart), tail)
+        assertTrue(tail.toByteArray(Charsets.UTF_8).size <= 1_000)
     }
 
     @Test
@@ -65,6 +166,29 @@ class SemanticDraftTest {
         }
         val request = SemanticDraft.request(transcript, "Přidej 😀.", "cs")
         assertFalse(transcript[request.tailStart].isLowSurrogate())
+    }
+
+    @Test
+    fun chunkAndContextBoundariesKeepAccentsFlagsAndJoinedEmojiTogether() {
+        for (character in listOf("e\u0301", "🇨🇿", "👩🏽‍💻", "👨‍👩‍👧‍👦")) {
+            val prefix = "a".repeat(1_001 - character.toByteArray(Charsets.UTF_8).size)
+            val transcript = prefix + character + "z"
+            assertEquals(listOf(prefix, character + "z"), SemanticDraft.chunks(transcript))
+
+            val firstPoint = String(Character.toChars(character.codePointAt(0)))
+            val suffix = "a".repeat(1_000 - character.toByteArray(Charsets.UTF_8).size +
+                firstPoint.toByteArray(Charsets.UTF_8).size)
+            val request = SemanticDraft.request(character + suffix, "Continue.", "en")
+            assertEquals(suffix, JSONObject(request.json).getString("draft_tail"))
+            assertEquals(character.length, request.tailStart)
+        }
+    }
+
+    @Test
+    fun oversizedSingleCharacterFailsInsteadOfBeingSplit() {
+        assertFailsWith<IllegalArgumentException> {
+            SemanticDraft.chunks("e" + "\u0301".repeat(600))
+        }
     }
 
     @Test

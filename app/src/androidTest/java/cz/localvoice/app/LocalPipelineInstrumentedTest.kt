@@ -1,5 +1,8 @@
 package cz.localvoice.app
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,29 +14,35 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.Locale
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class LocalPipelineInstrumentedTest {
     @Test
     fun legacyProfileSurvivesLanguageRoundTrip() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val preferences = context.getSharedPreferences(
-            VoiceAccessibilityService.PREFERENCES,
-            android.content.Context.MODE_PRIVATE,
-        )
+        val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferenceName = "test_legacy_profile_${UUID.randomUUID()}"
+        val fixturePreferences = targetContext.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
+        val context = object : ContextWrapper(targetContext) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                check(name == VoiceAccessibilityService.PREFERENCES) { "Unexpected preference store: $name" }
+                return fixturePreferences
+            }
+        }
         val dictionary = listOf(DictionaryEntry("lokal vojs", "Local Voice"))
         val snippets = listOf(TextSnippet("podpis", "S pozdravem"))
-        preferences.edit()
-            .clear()
-            .putString("language_tag", "cs-CZ")
-            .putString("style", UserSettings.CUSTOM)
-            .putString("writing_sample", "Legacy Czech writing sample")
-            .putString("cleanup_cs-cz", CleanupLevel.LIGHT.name)
-            .putString("dictionary_cs-cz", Personalization.encodeDictionary(dictionary))
-            .putString("snippets_cs-cz", Personalization.encodeSnippets(snippets))
-            .commit()
 
         try {
+            val saved = fixturePreferences.edit()
+                .putString("language_tag", "cs-CZ")
+                .putString("style", UserSettings.CUSTOM)
+                .putString("writing_sample", "Legacy Czech writing sample")
+                .putString("cleanup_cs-cz", CleanupLevel.LIGHT.name)
+                .putString("dictionary_cs-cz", Personalization.encodeDictionary(dictionary))
+                .putString("snippets_cs-cz", Personalization.encodeSnippets(snippets))
+                .commit()
+            assertTrue("Could not save the legacy profile fixture", saved)
+
             val initialCzech = UserSettings.load(context)
             assertEquals(UserSettings.CUSTOM, initialCzech.style)
             assertEquals("Legacy Czech writing sample", initialCzech.writingSample)
@@ -47,7 +56,9 @@ class LocalPipelineInstrumentedTest {
             assertEquals(dictionary, returnedCzech.dictionary)
             assertEquals(snippets, returnedCzech.snippets)
         } finally {
-            preferences.edit().clear().commit()
+            // Drain pending asynchronous UserSettings writes before deleting the fixture.
+            fixturePreferences.edit().commit()
+            assertTrue("Could not remove the legacy profile fixture", targetContext.deleteSharedPreferences(preferenceName))
         }
     }
 

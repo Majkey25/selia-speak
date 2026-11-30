@@ -4,9 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val sherpaAar = layout.projectDirectory.file("libs/sherpa-onnx-1.13.6.aar")
+
 android {
     namespace = "cz.localvoice.app"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.majkeylab.seliaspeak"
@@ -17,6 +20,14 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+        externalNativeBuild.cmake.arguments += "-DSELIA_SHERPA_AAR=${sherpaAar.asFile.invariantSeparatorsPath}"
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
@@ -46,6 +57,8 @@ android {
 
     packaging {
         jniLibs.useLegacyPackaging = true
+        // The app loads sherpa's JNI library; the standalone C and C++ wrappers are unused.
+        jniLibs.excludes += setOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 }
@@ -55,7 +68,7 @@ kotlin {
 }
 
 dependencies {
-    implementation(files("libs/sherpa-onnx-1.13.6.aar"))
+    implementation(files(sherpaAar))
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.0")
 
     implementation("androidx.core:core-ktx:1.17.0")

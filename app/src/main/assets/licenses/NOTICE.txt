@@ -1,11 +1,26 @@
-Local Voice third-party notices
+Selia Speak third-party notices
 
 This APK includes APACHE-2.0.txt and WHISPER-MIT.txt alongside this file.
+
+Inherited Local Voice code, Copyright (c) 2026 Majkey25, MIT License.
+See LOCAL-VOICE-MIT.txt for the copyright and permission notice.
 
 sherpa-onnx 1.13.6, k2-fsa contributors, Apache License 2.0.
 https://github.com/k2-fsa/sherpa-onnx
 
-LiteRT-LM 0.16.1, Google AI Edge contributors, Apache License 2.0.
+Silero VAD, Copyright (c) 2020-present Silero Team, MIT License. See SILERO-MIT.txt.
+Bundled INT8 conversion from the sherpa-onnx project.
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx
+
+ONNX Runtime, Microsoft Corporation, MIT License. See ONNXRUNTIME-MIT.txt.
+The language detector uses the runtime supplied by sherpa-onnx.
+https://github.com/microsoft/onnxruntime
+
+Edge-Punct-Casing, Jian You, Apache License 2.0.
+Bundled English INT8 ONNX conversion from the sherpa-onnx 2024-08-06 punctuation release.
+https://huggingface.co/frankyoujian/Edge-Punct-Casing
+
+LiteRT-LM 0.19.0, Google AI Edge contributors, Apache License 2.0.
 https://github.com/google-ai-edge/LiteRT-LM
 
 Whisper Tiny model, Copyright (c) 2022 OpenAI, MIT License.
@@ -20,4 +35,11 @@ AndroidX and Kotlin components retain their upstream Apache 2.0 notices.
 https://source.android.com/docs/setup/about/licenses
 https://github.com/JetBrains/kotlin
 
-Model files are downloaded separately, not embedded in this APK.
+Speech recognition, language detection and semantic editing models are downloaded separately.
+
+Parakeet Unified English 0.6B is downloaded from the sherpa-onnx project export of
+NVIDIA's model. Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
+https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
+
+Moonshine Tiny English weights use the MIT license. The model download includes its license.
+https://huggingface.co/moonshine-ai/moonshine-tiny

@@ -2,9 +2,17 @@ package cz.localvoice.app
 
 import java.util.Locale
 
-enum class ModelFamily { WHISPER, ZIPFORMER, OMNILINGUAL, QWEN }
+enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN }
 
 enum class ModelRole { ASR, LANGUAGE_DETECTOR, SEMANTIC }
+
+data class ModelDecodeSpeed(val secondsPer30Seconds: Double, val device: String, val decodesPerClip: Int = 1) {
+    init {
+        require(secondsPer30Seconds.isFinite() && secondsPer30Seconds > 0 && device.isNotBlank() && decodesPerClip > 0) {
+            "Invalid decode speed measurement"
+        }
+    }
+}
 
 data class ModelBenchmark(
     val language: String,
@@ -13,6 +21,9 @@ data class ModelBenchmark(
     val dataset: String,
     val methodology: String,
     val sourceUrl: String,
+    val decodeSpeed: ModelDecodeSpeed? = null,
+    val sourceIsDataset: Boolean = false,
+    val usesAudioFiles: Boolean = false,
 ) {
     init {
         require(language.isNotBlank() && metric in setOf("WER", "CER")) { "Invalid benchmark metric" }
@@ -41,14 +52,15 @@ data class ModelSpec(
     val languageVariants: Set<String> = languages,
 ) {
     val totalBytes: Long get() = files.sumOf(ModelFile::size)
+    internal val directLivePreview: Boolean get() = streaming || id == ModelCatalog.ORUKEET_MODEL_ID
 
     init {
         require(id.matches(Regex("[a-z0-9]+(?:-[a-z0-9]+)*")) && id.length <= 80) { "Invalid model ID" }
         require(name.isNotBlank() && languages.size <= 2_500 && files.size in 1..8) { "Invalid model metadata" }
-        require(languages.all { it.matches(Regex("[a-z]{2,3}")) }) { "Invalid model language" }
-        require(languageVariants.size <= 2_500 && languageVariants.all {
-            it.matches(Regex("[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-x-[a-z0-9]{1,8}(?:-[a-z0-9]{1,8})*)?"))
-        }) { "Invalid model language variant" }
+        require(languages.all(languagePattern::matches)) { "Invalid model language" }
+        require(languageVariants.size <= 2_500 && languageVariants.all(languageVariantPattern::matches)) {
+            "Invalid model language variant"
+        }
         require(minRamBytes == null || minRamBytes > 0) { "Invalid model memory requirement" }
         require(license.isNotBlank() && sourceUrl.startsWith("https://")) { "Model provenance is required" }
         require(files.map(ModelFile::name).distinct().size == files.size) { "Duplicate model file" }
@@ -64,9 +76,28 @@ data class ModelSpec(
             }
         }
     }
+
+    private companion object {
+        val languagePattern = Regex("[a-z]{2,3}")
+        val languageVariantPattern = Regex("[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-x-[a-z0-9]{1,8}(?:-[a-z0-9]{1,8})*)?")
+    }
 }
 
 object ModelCatalog {
+    internal const val ORUKEET_MODEL_ID = "orukeet-v0-1-0-int8"
+    internal const val VOXLINGUA_MODEL_ID = "voxlingua107-ecapa-int8-lid"
+    private const val VOXLINGUA_SOURCE = "https://huggingface.co/krut42/voice-lid-ecapa-voxlingua107"
+    private const val VOXLINGUA_REVISION = "f050aac33e6908a2da7a74f6dde9790b79b69673"
+    private const val QWEN_17B_MODEL_ID = "qwen3-17b-editing"
+    private const val LARGE_LIVE_CLEANUP_MIN_RAM = 6L * 1_024 * 1_024 * 1_024
+    const val DEFAULT_SEMANTIC_MODEL_ID = QWEN_17B_MODEL_ID
+
+    // Nemotron and Orukeet with Qwen3 1.7B disrupted dictation on a 5.5 GiB Huawei.
+    // Parakeet Unified has a similar weight size.
+    internal fun allowsLiveCleanup(speech: ModelSpec, cleanup: ModelSpec, totalRamBytes: Long): Boolean =
+        cleanup.id != QWEN_17B_MODEL_ID || totalRamBytes >= LARGE_LIVE_CLEANUP_MIN_RAM ||
+            (speech.id != ORUKEET_MODEL_ID && speech.family != ModelFamily.NEMOTRON &&
+                speech.family != ModelFamily.PARAKEET_UNIFIED)
     // Whisper tiny/base/small have 99 language tokens; Cantonese belongs to newer large-v3 models.
     val whisperLanguages: Set<String> = (
         "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no " +
@@ -77,6 +108,33 @@ object ModelCatalog {
 
     private const val TOKENS_SHA = "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126"
     private const val TINY_REVISION = "65176e2deb88badc814a94058666cadccc29b61c"
+    private const val PARAKEET_SOURCE = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+    private const val PARAKEET_REVISION = "ed5d745623472f97cfc2e6c2916ee248798fc5a8"
+    private const val PARAKEET_FILES = "$PARAKEET_SOURCE/resolve/$PARAKEET_REVISION"
+    private const val PARAKEET_TOKENS_SHA = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+    private const val PARAKEET_V2_SOURCE = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+    private const val PARAKEET_V2_REVISION = "84b478d541cdbf0c296a7ab5f1e20a6f8f998114"
+    private const val PARAKEET_V2_FILES = "$PARAKEET_V2_SOURCE/resolve/$PARAKEET_V2_REVISION"
+    private const val NEMOTRON_SOURCE =
+        "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11"
+    private const val NEMOTRON_REVISION = "ab43d895f5985b1bbab8b6eac8607fcdc05343f3"
+    private const val NEMOTRON_FILES = "$NEMOTRON_SOURCE/resolve/$NEMOTRON_REVISION"
+    private const val PARAKEET_UNIFIED_SOURCE =
+        "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-560ms"
+    private const val PARAKEET_UNIFIED_REVISION = "7551fd26fc810cc1e4e043e608db4d13b59be31e"
+    private const val PARAKEET_UNIFIED_FILES = "$PARAKEET_UNIFIED_SOURCE/resolve/$PARAKEET_UNIFIED_REVISION"
+    private const val MOONSHINE_SOURCE = "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27"
+    private const val MOONSHINE_REVISION = "d1e6c30921780b8508d04b492dfb3ce8a51605d4"
+    private const val MOONSHINE_FILES = "$MOONSHINE_SOURCE/resolve/$MOONSHINE_REVISION"
+    // Oruk's standalone copy of the r3 sherpa-onnx INT8 package; hashes match its archive manifest.
+    private const val ORUKEET_REVISION = "eac739d754bb171287930e6e63386f5b88f8179e"
+    private const val ORUKEET_PATH = "onnx/sherpa-v0.1.0-int8"
+    private const val ORUKEET_FILES = "https://huggingface.co/oruk/orukeet/resolve/$ORUKEET_REVISION/$ORUKEET_PATH"
+    private val parakeetLanguages: Set<String> =
+        "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".split(' ').toSet()
+    // NVIDIA's transcription-ready and broad-coverage locales, collapsed to the catalog's language codes.
+    private val nemotronLanguages: Set<String> =
+        "ar bg cs da de en es et fi fr hi hr hu it ja ko nb nl pl pt ro ru sk sv tr uk vi zh".split(' ').toSet()
 
     private val iso3ToIso2: Map<String, String> = Locale.getISOLanguages().map(Locale::forLanguageTag)
         .associate { it.isO3Language to it.language }
@@ -259,22 +317,27 @@ object ModelCatalog {
     private val omnilingualLanguages: Set<String> = omnilingualVariants.map { it.substringBefore('-') }.toSet()
 
 
+    private val whisperTiny = whisper(
+        "tiny", TINY_REVISION,
+        12_937_772, "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434",
+        89_855_401, "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
+    )
+    private val whisperBase = whisper(
+        "base", "bb53ee204431c90d314c1cc08d28d23e5b7927cc",
+        29_120_534, "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
+        130_672_026, "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
+        benchmarks = listOf(huaweiFleurs("cs", 82.63, 11.78), huaweiFleurs("en", 8.85, 7.17)),
+    )
+    private val whisperSmall = whisper(
+        "small", "8f3c18b358db4d1f2fc1eae49d75cd20989e4309",
+        112_442_483, "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+        262_226_114, "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+    )
+
     val models: List<ModelSpec> = listOf(
-        whisper(
-            "tiny", TINY_REVISION,
-            12_937_772, "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434",
-            89_855_401, "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
-        ),
-        whisper(
-            "base", "bb53ee204431c90d314c1cc08d28d23e5b7927cc",
-            29_120_534, "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
-            130_672_026, "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
-        ),
-        whisper(
-            "small", "8f3c18b358db4d1f2fc1eae49d75cd20989e4309",
-            112_442_483, "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
-            262_226_114, "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
-        ),
+        whisperTiny,
+        whisperBase,
+        whisperSmall,
         ModelSpec(
             id = "zipformer-en-streaming", name = "Zipformer English INT8", family = ModelFamily.ZIPFORMER,
             role = ModelRole.ASR, languages = setOf("en"), autoLanguage = false,
@@ -290,6 +353,125 @@ object ModelCatalog {
             ),
             license = "Apache-2.0",
             sourceUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
+            benchmarks = listOf(huaweiFleurs("en", 31.92, 3.33)),
+        ),
+        ModelSpec(
+            id = "parakeet-unified-en-560ms-int8", name = "Parakeet Unified English 560 ms INT8",
+            family = ModelFamily.PARAKEET_UNIFIED, role = ModelRole.ASR, languages = setOf("en"),
+            autoLanguage = false, languageIdentification = false, streaming = true, minRamBytes = null,
+            files = listOf(
+                transducerFile(PARAKEET_UNIFIED_FILES, "encoder", 654_046_389, "e566c3f014598a41724f2df028779a2d4cf7943cbefa324964f6a72e8ee255fb"),
+                transducerFile(PARAKEET_UNIFIED_FILES, "decoder", 7_257_777, "34fea72425d2506600772ba191a6d3f99c0710abdb68d9a3dc89fa8cb2aa473a"),
+                transducerFile(PARAKEET_UNIFIED_FILES, "joiner", 1_735_860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
+                ModelFile("tokens.txt", "$PARAKEET_UNIFIED_FILES/tokens.txt", 8_952,
+                    "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"),
+            ),
+            license = "NVIDIA Open Model License", sourceUrl = "$PARAKEET_UNIFIED_SOURCE/tree/$PARAKEET_UNIFIED_REVISION",
+        ),
+        ModelSpec(
+            id = "moonshine-tiny-en-quantized", name = "Moonshine Tiny English Quantized",
+            family = ModelFamily.MOONSHINE, role = ModelRole.ASR, languages = setOf("en"),
+            autoLanguage = false, languageIdentification = false, streaming = false, minRamBytes = null,
+            files = listOf(
+                ModelFile("encoder_model.ort", "$MOONSHINE_FILES/encoder_model.ort", 13_281_600,
+                    "94e90a4654fc45cdfedb77c4c08e1739f48862998e58fada384b25118134f221"),
+                ModelFile("decoder_model_merged.ort", "$MOONSHINE_FILES/decoder_model_merged.ort", 30_412_256,
+                    "cf524c4862d36e9e5ab032eddc73637efd822d70e868ac575cf1a46e1e4708a0"),
+                ModelFile("tokens.txt", "$MOONSHINE_FILES/tokens.txt", 549_350,
+                    "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049"),
+                ModelFile("license.txt", "$MOONSHINE_FILES/LICENSE", 13_344,
+                    "6148d7574a6554b7379b633cfd4c4fe5840c3f548d13bc83e00b52dc6fa00abd"),
+            ),
+            license = "MIT", sourceUrl = "$MOONSHINE_SOURCE/tree/$MOONSHINE_REVISION",
+        ),
+        // Cache-aware NeMo transducer with per-stream language prompts.
+        // Native output is cased and punctuated, and sherpa-onnx strips the auto-detected language tag.
+        ModelSpec(
+            id = "nemotron-3-5-streaming-560ms-int8", name = "Nemotron 3.5 ASR Streaming 560 ms INT8",
+            family = ModelFamily.NEMOTRON, role = ModelRole.ASR, languages = nemotronLanguages,
+            autoLanguage = true, languageIdentification = false, streaming = true, minRamBytes = null,
+            files = listOf(
+                transducerFile(NEMOTRON_FILES, "encoder", 657_601_403, "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68"),
+                transducerFile(NEMOTRON_FILES, "decoder", 14_978_075, "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0"),
+                transducerFile(NEMOTRON_FILES, "joiner", 9_504_438, "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce"),
+                ModelFile(
+                    "tokens.txt", "$NEMOTRON_FILES/tokens.txt", 131_440,
+                    "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a",
+                ),
+            ),
+            license = "OpenMDW-1.1", sourceUrl = "$NEMOTRON_SOURCE/tree/$NEMOTRON_REVISION",
+            benchmarks = listOf(huaweiFleurs("cs", 33.16, 14.92), huaweiFleurs("en", 14.23, 14.74)),
+        ),
+        ModelSpec(
+            id = "parakeet-tdt-v3-int8", name = "Parakeet TDT 0.6B v3 INT8", family = ModelFamily.PARAKEET,
+            role = ModelRole.ASR,
+            languages = parakeetLanguages,
+            autoLanguage = true, languageIdentification = false, streaming = false, minRamBytes = null,
+            files = listOf(
+                transducerFile(PARAKEET_FILES, "encoder", 652_282_294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+                transducerFile(PARAKEET_FILES, "decoder", 11_845_274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+                transducerFile(PARAKEET_FILES, "joiner", 6_355_277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+                ModelFile("tokens.txt", "$PARAKEET_FILES/tokens.txt", 93_939, PARAKEET_TOKENS_SHA),
+            ),
+            license = "CC-BY-4.0", sourceUrl = "$PARAKEET_SOURCE/tree/$PARAKEET_REVISION",
+            benchmarks = listOf(huaweiFleurs("cs", 26.84, 5.87), huaweiFleurs("en", 11.92, 5.87)) +
+                listOf("en" to 11.16, "de" to 6.84, "fr" to 8.69, "es" to 4.55).map { (language, error) ->
+                    ModelBenchmark(
+                        language, "WER", error, "FLEURS test (300 clips per language)",
+                        "sherpa-onnx project evaluation, ignoring punctuation and case",
+                        "$PARAKEET_SOURCE/blob/$PARAKEET_REVISION/README.md#evaluation",
+                    )
+                },
+            manualLanguage = false,
+        ),
+        // English-only TDT; its README scores the same 300 FLEURS clips with the harness behind v3's results.
+        ModelSpec(
+            id = "parakeet-tdt-v2-int8", name = "Parakeet TDT 0.6B v2 INT8", family = ModelFamily.PARAKEET,
+            role = ModelRole.ASR, languages = setOf("en"),
+            autoLanguage = false, languageIdentification = false, streaming = false, minRamBytes = null,
+            files = listOf(
+                transducerFile(PARAKEET_V2_FILES, "encoder", 652_282_309, "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b"),
+                transducerFile(PARAKEET_V2_FILES, "decoder", 7_257_753, "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41"),
+                transducerFile(PARAKEET_V2_FILES, "joiner", 1_739_080, "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428"),
+                ModelFile(
+                    "tokens.txt", "$PARAKEET_V2_FILES/tokens.txt", 9_384,
+                    "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
+                ),
+            ),
+            license = "CC-BY-4.0", sourceUrl = "$PARAKEET_V2_SOURCE/tree/$PARAKEET_V2_REVISION",
+            benchmarks = listOf(
+                huaweiFleurs("en", 4.62, 5.82),
+                ModelBenchmark(
+                    "en", "WER", 6.48, "FLEURS test (300 clips per language)",
+                    "sherpa-onnx project evaluation, ignoring punctuation and case",
+                    "$PARAKEET_V2_SOURCE/blob/$PARAKEET_V2_REVISION/README.md#evaluation",
+                ),
+            ),
+        ),
+        // Orukeet r3 keeps the Parakeet TDT v3 graph interface and byte-identical tokens.
+        ModelSpec(
+            id = ORUKEET_MODEL_ID, name = "Orukeet v0.1.0 INT8", family = ModelFamily.PARAKEET,
+            role = ModelRole.ASR, languages = parakeetLanguages,
+            autoLanguage = true, languageIdentification = false, streaming = false, minRamBytes = null,
+            files = listOf(
+                transducerFile(ORUKEET_FILES, "encoder", 653_182_378, "7b55f2a504a20a8e462899f5befd45f4a1784948d76ed0127902d9cf39405487"),
+                transducerFile(ORUKEET_FILES, "decoder", 11_845_332, "c185c2afb4c77c94bb1314807ecb3dc1623057a3dc540b83e10301af9bf4cfca"),
+                transducerFile(ORUKEET_FILES, "joiner", 6_355_335, "1a7e90abf7172d926dd7e2edac2a5d5035c24dfb641a15e131d57b6a5f63cdd3"),
+                ModelFile("tokens.txt", "$ORUKEET_FILES/tokens.txt", 93_939, PARAKEET_TOKENS_SHA),
+            ),
+            license = "CC-BY-SA-4.0",
+            sourceUrl = "https://huggingface.co/oruk/orukeet/tree/$ORUKEET_REVISION/$ORUKEET_PATH",
+            benchmarks = listOf(
+                huaweiFleurs("cs", 20.53, 3.08, decodesPerClip = 2),
+                huaweiFleurs("en", 15.00, 3.01, decodesPerClip = 2),
+                ModelBenchmark(
+                    "en", "WER", 11.40, "640 English clips from 10 corpora (orukeet-app-eval-v1)",
+                    "Oruk evaluation through OpenWhispr's sherpa-onnx CPU path with 15-second segments and " +
+                        "the Whisper English normalizer. This optimized encoder's 640 transcripts match the scored export.",
+                    "https://github.com/Oruk-AI/orukeet/blob/0c492b173a6a4fc14360ccb11f506d130ba646f7/integrations/openwhispr/APP_BENCHMARKS.md#recognition",
+                ),
+            ),
+            manualLanguage = false,
         ),
         ModelSpec(
             id = "omnilingual-300m-int8", name = "Omnilingual ASR 300M INT8", family = ModelFamily.OMNILINGUAL,
@@ -311,18 +493,29 @@ object ModelCatalog {
             sourceUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12",
             manualLanguage = false, languageVariants = omnilingualVariants,
         ),
+        languageDetector(whisperTiny),
+        languageDetector(whisperBase),
+        languageDetector(whisperSmall),
         ModelSpec(
-            id = "whisper-tiny-lid", name = "Whisper Tiny language detector", family = ModelFamily.WHISPER,
-            role = ModelRole.LANGUAGE_DETECTOR, languages = whisperLanguages, autoLanguage = true,
-            languageIdentification = true, streaming = false, minRamBytes = null,
+            id = VOXLINGUA_MODEL_ID, name = "VoxLingua107 INT8 language detector", family = ModelFamily.VOXLINGUA,
+            role = ModelRole.LANGUAGE_DETECTOR, autoLanguage = true, languageIdentification = true,
+            streaming = false, minRamBytes = null, manualLanguage = false,
+            // The pinned label file spells Hebrew as iw. The app uses he.
+            languages = ("ab af am ar as az ba be bg bn bo br bs ca ceb cs cy da de el en eo es et eu fa fi fo fr " +
+                "gl gn gu gv ha haw he hi hr ht hu hy ia id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi " +
+                "mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sco sd si sk sl sn so sq sr su sv " +
+                "sw ta te tg th tk tl tr tt uk ur uz vi war yi yo zh").split(' ').toSet(),
             files = listOf(
-                whisperFile("tiny", TINY_REVISION, "encoder", 12_937_772,
-                    "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434"),
-                whisperFile("tiny", TINY_REVISION, "decoder", 89_855_401,
-                    "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925"),
-                whisperTokens("tiny", TINY_REVISION),
+                ModelFile(
+                    "model.onnx", "$VOXLINGUA_SOURCE/resolve/$VOXLINGUA_REVISION/lid-ecapa-voxlingua107.int8.onnx",
+                    26_602_386, "3f1504000353f1da5015ae0df0bdae8d1fd7064680e45a8c9cb02740d78c4fa9",
+                ),
+                ModelFile(
+                    "labels.txt", "$VOXLINGUA_SOURCE/resolve/$VOXLINGUA_REVISION/lid-labels.txt",
+                    432, "8be3791b6a1dfe2db769f32e93d6e7571a42662f3336a33ad837409745d5af04",
+                ),
             ),
-            license = "MIT", sourceUrl = "https://k2-fsa.github.io/sherpa/onnx/spoken-language-identification/pretrained_models.html",
+            license = "Apache-2.0", sourceUrl = "$VOXLINGUA_SOURCE/tree/$VOXLINGUA_REVISION",
         ),
         ModelSpec(
             id = "qwen3-06b-editing", name = "Qwen3 0.6B local editing", family = ModelFamily.QWEN,
@@ -337,6 +530,19 @@ object ModelCatalog {
             ),
             license = "Apache-2.0", sourceUrl = "https://huggingface.co/litert-community/Qwen3-0.6B",
         ),
+        ModelSpec(
+            id = QWEN_17B_MODEL_ID, name = "Qwen3 1.7B local editing", family = ModelFamily.QWEN,
+            role = ModelRole.SEMANTIC, languages = emptySet(), autoLanguage = false,
+            languageIdentification = false, streaming = false, minRamBytes = null,
+            files = listOf(
+                ModelFile(
+                    "model.litertlm",
+                    "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/c421cc3775575372ac2ca4aa1bebc97300ae36b6/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+                    977_184_032, "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8",
+                ),
+            ),
+            license = "Apache-2.0", sourceUrl = "https://huggingface.co/litert-community/Qwen3-1.7B",
+        ),
     )
 
     val asrModels: List<ModelSpec> = models.filter { it.role == ModelRole.ASR }
@@ -346,8 +552,21 @@ object ModelCatalog {
 
     fun byId(id: String?): ModelSpec? = models.firstOrNull { it.id == id }
 
+    private fun huaweiFleurs(language: String, errorRate: Double, decodeSeconds: Double, decodesPerClip: Int = 1) =
+        ModelBenchmark(
+            language, "WER", errorRate, "FLEURS test sample (12 clips per language)",
+            "Selia Speak on Huawei YAL-L21, Android 10. Whole audio files decoded with a language hint when supported. " +
+                "Timing uses total decode time divided by total audio duration. Male speakers only. " +
+                "References and output use NFC and lowercase. The scorer compares letters, marks and digits.",
+            "https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data",
+            decodeSpeed = ModelDecodeSpeed(decodeSeconds, "Huawei YAL-L21", decodesPerClip),
+            sourceIsDataset = true,
+            usesAudioFiles = true,
+        )
+
     private fun whisper(
         size: String, revision: String, encoderBytes: Long, encoderSha: String, decoderBytes: Long, decoderSha: String,
+        benchmarks: List<ModelBenchmark> = emptyList(),
     ) = ModelSpec(
         id = "whisper-$size-int8", name = "Whisper ${size.replaceFirstChar(Char::uppercase)} INT8",
         family = ModelFamily.WHISPER, role = ModelRole.ASR, languages = whisperLanguages,
@@ -358,6 +577,16 @@ object ModelCatalog {
             whisperTokens(size, revision),
         ),
         license = "MIT", sourceUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-$size",
+        benchmarks = benchmarks,
+    )
+
+    private fun languageDetector(whisper: ModelSpec) = whisper.copy(
+        id = "${whisper.id.removeSuffix("-int8")}-lid",
+        name = "${whisper.name.removeSuffix(" INT8")} language detector",
+        role = ModelRole.LANGUAGE_DETECTOR,
+        languageIdentification = true,
+        sourceUrl = "https://k2-fsa.github.io/sherpa/onnx/spoken-language-identification/pretrained_models.html",
+        benchmarks = emptyList(),
     )
 
     private fun whisperFile(size: String, revision: String, part: String, bytes: Long, sha: String) = ModelFile(
@@ -373,6 +602,9 @@ object ModelCatalog {
     private fun zipformerFile(part: String, bytes: Long, sha: String) = ModelFile(
         "$part.onnx", zipformerUrl("$part-epoch-99-avg-1-chunk-16-left-64.int8.onnx"), bytes, sha,
     )
+
+    private fun transducerFile(base: String, part: String, bytes: Long, sha: String) =
+        ModelFile("$part.onnx", "$base/$part.int8.onnx", bytes, sha)
 
     private fun zipformerUrl(filename: String) =
         "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/$filename"

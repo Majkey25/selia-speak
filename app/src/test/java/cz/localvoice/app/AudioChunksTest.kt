@@ -2,8 +2,24 @@ package cz.localvoice.app
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class AudioChunksTest {
+    @Test
+    fun orukeetGapRecoveryAddsWordsWithoutReplacingOriginalText() {
+        val primary = "Platí už 128 Kč a jeden podpis. Ask what we can do."
+        val retry = "Platí už 120 Kč a jeden podpis. Přines doklad. Ask what we can do."
+        assertEquals(
+            "Platí už 128 Kč a jeden podpis. Přines doklad. Ask what we can do.",
+            addOrukeetInteriorWords(primary, retry),
+        )
+        assertNull(addOrukeetInteriorWords(primary, retry.replace("jeden podpis", "dva podpisy")))
+        assertNull(addOrukeetInteriorWords(primary, primary.replace("Ask what", "Ask what. Ask what")))
+        assertNull(addOrukeetInteriorWords(primary, "$primary Další věta."))
+        assertNull(addOrukeetInteriorWords(primary, "Nová věta. $primary"))
+    }
+
     @Test
     fun coversLongAudioWithoutOverlapOrLoss() {
         assertEquals(
@@ -11,5 +27,110 @@ class AudioChunksTest {
             AudioChunks.ranges(totalSamples = 61, maxSamples = 29),
         )
         assertEquals(emptyList(), AudioChunks.ranges(totalSamples = 0, maxSamples = 29))
+    }
+
+    @Test
+    fun parakeetSplitsLongAudioAtAQuietWindowAndLeavesShortClipsWhole() {
+        val second = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(second * 27) { 0.1f }
+        val silenceStart = second * 16
+        val silenceEnd = silenceStart + second / 50
+        samples.fill(0f, silenceStart, silenceEnd)
+        val split = (silenceStart + silenceEnd) / 2
+        assertEquals(listOf(0 until split, split until samples.size), parakeetRanges(samples).toList())
+        assertEquals(listOf(0 until second), parakeetRanges(FloatArray(second)).toList())
+    }
+
+    @Test
+    fun decodingASpanUsesTheSameBoundariesAsDecodingItsCopy() {
+        val second = AudioCapture.SAMPLE_RATE
+        val start = 137
+        val span = start until start + second * 27 + 53
+        val samples = FloatArray(span.last + 205) { 0.1f }
+        samples.fill(0f, start + second * 2, start + second * 3)
+        samples.fill(0f, start + second * 18, start + second * 18 + second / 50)
+        val copy = samples.copyOfRange(span.first, span.last + 1)
+        fun relative(ranges: Sequence<IntRange>) = ranges.map { (it.first - start)..(it.last - start) }.toList()
+
+        assertEquals(parakeetRanges(copy).toList(), relative(parakeetRanges(samples, span)))
+        for (tolerateClicks in listOf(false, true)) {
+            assertEquals(orukeetRanges(copy, tolerateClicks).toList(), relative(orukeetRanges(samples, tolerateClicks, span)))
+        }
+    }
+
+    @Test
+    fun audioValidationReadsOnlyTheSelectedSpan() {
+        val samples = floatArrayOf(Float.NaN, -1f, 0f, 1f, Float.POSITIVE_INFINITY)
+        validateAudio(samples, 3, 1..3)
+        for (span in listOf(0..2, 2..4, 1..4, 3..2, -1..1, 2..5)) {
+            assertFailsWith<IllegalArgumentException> { validateAudio(samples, 3, span) }
+        }
+        assertFailsWith<IllegalArgumentException> { validateAudio(samples, 2, 1..3) }
+    }
+
+    @Test
+    fun orukeetDoesNotCountSamplesAfterAnIncompleteFinalFrame() {
+        val start = 137
+        val span = start until start + 8_000 + 14_400 + 7_999
+        val samples = FloatArray(span.last + 2) { 0.1f }
+        samples.fill(0f, start + 8_000, start + 22_400)
+
+        assertEquals(listOf(span), orukeetRanges(samples, span = span).toList())
+        assertEquals(2, orukeetRanges(samples, span = span.first..samples.lastIndex).count())
+    }
+
+    @Test
+    fun orukeetSplitsOnlyAfterAQuietGapWithActivityOnBothSides() {
+        val frame = AudioCapture.SAMPLE_RATE / 50
+        val samples = FloatArray(frame * 290)
+        samples.fill(0.1f, frame * 10, frame * 45)
+        samples.fill(0.1f, frame * 95, frame * 130)
+        samples.fill(0.1f, frame * 170, frame * 200)
+        samples.fill(0.1f, frame * 252, frame * 255)
+        val split = frame * 70
+        assertEquals(listOf(0 until split, split until samples.size), orukeetRanges(samples).toList())
+    }
+
+    @Test
+    fun orukeetDoesNotAddABoundaryInsideAnAlreadyBoundedQuietGap() {
+        val second = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(second * 42)
+        samples.fill(0.1f, 0, second)
+        samples.fill(0.1f, second * 41, samples.size)
+        assertEquals(parakeetRanges(samples).toList(), orukeetRanges(samples).toList())
+    }
+
+    @Test
+    fun orukeetKeepsAPauseAcrossAtMostTwoNoisyFrames() {
+        val frame = AudioCapture.SAMPLE_RATE / 50
+        val samples = FloatArray(frame * 150)
+        samples.fill(0.1f, 0, frame * 50)
+        samples.fill(0.1f, frame * 100, samples.size)
+        samples.fill(0.05f, frame * 65, frame * 67)
+        val split = frame * 75
+        assertEquals(listOf(0 until split, split until samples.size), orukeetRanges(samples).toList())
+        samples.fill(0.05f, frame * 67, frame * 68)
+        assertEquals(listOf(samples.indices), orukeetRanges(samples).toList())
+
+        val shorterPause = FloatArray(frame * 144)
+        shorterPause.fill(0.1f, 0, frame * 50)
+        shorterPause.fill(0.1f, frame * 94, shorterPause.size)
+        assertEquals(listOf(shorterPause.indices), orukeetRanges(shorterPause).toList())
+
+        samples.fill(0f, frame * 65, frame * 68)
+        samples.fill(0.05f, frame * 93, frame * 94)
+        assertEquals(listOf(samples.indices), orukeetRanges(samples).toList())
+    }
+
+    @Test
+    fun orukeetUsesCleanPausesBeforeConsideringClickTolerance() {
+        val frame = AudioCapture.SAMPLE_RATE / 50
+        val samples = FloatArray(frame * 250)
+        samples.fill(0.1f, 0, frame * 50)
+        samples.fill(0.05f, frame * 75, frame * 76)
+        samples.fill(0.1f, frame * 100, frame * 150)
+        samples.fill(0.1f, frame * 200, samples.size)
+        val cleanSplit = frame * 175
+        assertEquals(listOf(0 until cleanSplit, cleanSplit until samples.size), orukeetRanges(samples).toList())
     }
 }
