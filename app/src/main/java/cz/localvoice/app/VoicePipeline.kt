@@ -553,11 +553,14 @@ class SemanticEngine(
     private val context: Context,
     private val model: ModelSpec = ModelCatalog.semanticModels.first(),
 ) {
+    private data class EditedPrefix(val chunks: List<String>, val language: String, val text: String)
+
     private val nativeLock = Mutex()
     private var lease: AutoCloseable? = null
     private var engine: Engine? = null
     private var cpuOnly = Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a"
     private var closed = false
+    private var editedPrefix: EditedPrefix? = null
 
     init {
         require(model.role == ModelRole.SEMANTIC && model.family == ModelFamily.QWEN) { "Selected model cannot edit dictation" }
@@ -567,45 +570,64 @@ class SemanticEngine(
         withContext(Dispatchers.Default) { nativeLock.withLock { getEngine() } }
     }
 
-    suspend fun editSession(transcript: String, language: String, checkpoint: () -> Unit = {}): String {
-        var draft = ""
-        for (chunk in SemanticDraft.chunks(transcript)) {
-            coroutineContext.ensureActive()
-            if (chunk.isBlank()) continue
-            draft = editDraft(draft, chunk, language, checkpoint)
-            coroutineContext.ensureActive()
-            checkpoint()
+    suspend fun editSession(transcript: String, language: String, checkpoint: () -> Unit = {}): String =
+        withContext(Dispatchers.Default) {
+            nativeLock.withLock {
+                check(!closed) { "Local editing engine is closed" }
+                val chunks = SemanticDraft.chunks(transcript)
+                val previous = editedPrefix?.takeIf {
+                    it.language == language && it.chunks.size < chunks.size &&
+                        chunks.subList(0, it.chunks.size) == it.chunks
+                }
+                editedPrefix = previous
+                val startedOnCpu = cpuOnly
+                var draft = previous?.text.orEmpty()
+                for (index in (previous?.chunks?.size ?: 0)..chunks.lastIndex) {
+                    coroutineContext.ensureActive()
+                    val chunk = chunks[index]
+                    if (chunk.isBlank()) continue
+                    draft = editChunk(draft, chunk, language, checkpoint)
+                    // The last chunk can grow or gain context in the next hypothesis.
+                    if (index < chunks.lastIndex && cpuOnly == startedOnCpu) {
+                        editedPrefix = EditedPrefix(chunks.take(index + 1), language, draft)
+                    }
+                    checkpoint()
+                }
+                draft
+            }
         }
-        return draft
-    }
 
     suspend fun editDraft(
         previousDraft: String, newTranscript: String, language: String, checkpoint: () -> Unit = {},
     ): String =
         withContext(Dispatchers.Default) {
-            nativeLock.withLock {
-                requireWorkerThread()
-                val text = withCpuRetry {
-                    SemanticDraft.edit(previousDraft, newTranscript, language) { json ->
-                        coroutineContext.ensureActive()
-                        checkpoint()
-                        val activeEngine = getEngine()
-                        coroutineContext.ensureActive()
-                        checkpoint()
-                        val config = draftConversationConfigFor(model)
-                        val response = activeEngine.createConversation(config).use { conversation ->
-                            coroutineContext.ensureActive()
-                            checkpoint()
-                            conversation.generateText(json)
-                        }
-                        coroutineContext.ensureActive()
-                        response
-                    }
+            nativeLock.withLock { editChunk(previousDraft, newTranscript, language, checkpoint) }
+        }
+
+    private suspend fun editChunk(
+        previousDraft: String, newTranscript: String, language: String, checkpoint: () -> Unit,
+    ): String {
+        requireWorkerThread()
+        val text = withCpuRetry {
+            SemanticDraft.edit(previousDraft, newTranscript, language) { json ->
+                coroutineContext.ensureActive()
+                checkpoint()
+                val activeEngine = getEngine()
+                coroutineContext.ensureActive()
+                checkpoint()
+                val config = draftConversationConfigFor(model)
+                val response = activeEngine.createConversation(config).use { conversation ->
+                    coroutineContext.ensureActive()
+                    checkpoint()
+                    conversation.generateText(json)
                 }
                 coroutineContext.ensureActive()
-                text
+                response
             }
         }
+        coroutineContext.ensureActive()
+        return text
+    }
 
     suspend fun edit(transcript: String, selection: String, profile: UserProfile): EditPlan =
         withContext(Dispatchers.Default) {
@@ -642,6 +664,7 @@ class SemanticEngine(
     } catch (error: LiteRtLmJniException) {
         coroutineContext.ensureActive()
         if (cpuOnly || !hasCpuCapacity(context)) throw error
+        editedPrefix = null
         engine?.close()
         engine = null
         cpuOnly = true
@@ -696,6 +719,7 @@ class SemanticEngine(
     suspend fun close() = withContext(NonCancellable + Dispatchers.Default) {
         nativeLock.withLock {
             closed = true
+            editedPrefix = null
             try {
                 engine?.close()
                 engine = null

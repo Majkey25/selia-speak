@@ -48,6 +48,59 @@ import java.util.concurrent.atomic.AtomicLong
 @RunWith(AndroidJUnit4::class)
 class SemanticModelInstrumentedTest {
     @Test
+    fun updatesLongCzechDictationOnTheSameEngine() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("cleanupPrefixProbe") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = requireNotNull(ModelCatalog.byId(args.getString("semanticModel", "qwen3-17b-editing")))
+        val repository = ModelRepository(context)
+        val prefix = """
+            V pondělí dopoledne přijede dodávka dřeva. Na dvoře necháme místo pro řidiče a zameteme kus chodníku.
+            Sousedka si kolem desáté vyzvedne klíče, protože bude do pátku zalévat květiny v horním patře.
+            V kuchyni zbývá doplnit čaj a v kanceláři sepsat seznam věcí, které potřebujeme na schůzi.
+            Přinesu velkou tašku s deskami a dva nové sešity. Starou tabuli můžeme nechat za dveřmi.
+            Na oběd bude polévka a chleba. Kdo půjde dřív domů, může vzít po cestě balík z pošty.
+            V úterý ráno zavolám správci domu a domluvím s ním náhradní termín prohlídky sklepa.
+            Potom zkontrolujeme zábradlí u schodů, opravíme uvolněnou kliku a vyvěsíme nový rozpis úklidu.
+            Ve středu má přijít technik zkontrolovat motor od brány. Bude také potřebovat vypnout hlavní vypínač.
+            Na čtvrtek si připravíme seznam náhradních dílů, počty kusů a adresy dodavatelů, kteří je mají skladem.
+            Na pátek připadá pravidelná kontrola hasicích přístrojů a odpoledne uzavřeme sklad.
+        """.trimIndent().replace('\n', ' ')
+        val first = "$prefix Na závěr pošlu krátkou zprávu."
+        val longer = "$first A ještě připomínku k termínu."
+        val revised = longer.replaceFirst("V pondělí", "Ve středu")
+        val sameOpening = SemanticDraft.chunks(first)
+        assertEquals(2, sameOpening.size)
+        assertEquals(sameOpening.first(), SemanticDraft.chunks(longer).first())
+        assertTrue(sameOpening.first() != SemanticDraft.chunks(revised).first())
+        checkNotNull(repository.acquireVerified(model)).use {
+            SemanticEngine(context, model).use { engine ->
+                engine.prepare()
+                val outputs = mutableMapOf<String, String>()
+                for ((name, input) in listOf("initial" to first, "extension" to longer, "revised_start" to revised)) {
+                    val started = SystemClock.elapsedRealtime()
+                    val cpu = Process.getElapsedCpuTime()
+                    val output = engine.editSession(input, "cs")
+                    val wallMs = SystemClock.elapsedRealtime() - started
+                    val cpuMs = Process.getElapsedCpuTime() - cpu
+                    assertTrue("$name returned empty text", output.isNotBlank())
+                    outputs[name] = output
+                    val hash = MessageDigest.getInstance("SHA-256").digest(output.toByteArray()).joinToString("") { "%02x".format(it) }
+                    Log.i("SeliaSpeakQA", "cleanup_prefix case=$name model=${model.id} " +
+                        "wall_ms=$wallMs cpu_ms=$cpuMs chars=${output.length} sha256=$hash")
+                }
+                val extension = outputs.getValue("extension")
+                assertFalse("An earlier change must reach the edit", outputs.getValue("revised_start") == extension)
+                var fullReplay = ""
+                for (chunk in SemanticDraft.chunks(longer).filter(String::isNotBlank)) {
+                    fullReplay = engine.editDraft(fullReplay, chunk, "cs")
+                }
+                assertEquals("Reused result must match full native replay", fullReplay, extension)
+            }
+        }
+    }
+
+    @Test
     fun measuresCleanupModelSwitchInitialization() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         val group = args.getString("cleanupSwitchCache")

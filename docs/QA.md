@@ -4311,6 +4311,46 @@ adb -s DEVICE shell am instrument -w -e contextualCleanup true -e semanticModel 
 [Qwen2.5 download](https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/tree/60257f9f1d00ca1f24cc5ce3b829b4139be1ca2b) |
 [Gemma download](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/2e12bfd869b2962984f97a1f2a26807316d534cc)
 
+#### Updating long dictation on the same cleanup engine
+
+When a transcript grows, the engine can reuse the edited draft through
+an unchanged sequence of complete input chunks. Reuse requires the exact
+chunk text, boundaries and language. The remaining passage still goes
+through the existing edit and confirmation rules. The session keeps one
+prefix in memory and clears it on a backend change or engine close.
+
+The Huawei YAL-L21 test used a loaded Qwen3 1.7B GPU engine with USB power
+and no default network. It edited one Czech passage, extended its ending,
+then revised its opening. Each input contained two chunks. This is one
+paired run per APK. CPU time covers the app process during each edit.
+
+| Request | Before | With reuse | Process CPU before / with reuse |
+| --- | ---: | ---: | ---: |
+| First passage | 51.913 s | 51.954 s | 10.112 / 11.397 s |
+| Extended ending | 52.925 s | 20.280 s | 11.567 / 3.702 s |
+| Revised opening | 43.807 s | 43.610 s | 7.214 / 6.912 s |
+
+All three output hashes matched their baseline equivalents. The candidate
+also matched a full native replay of the extended passage on the same
+engine. The model's outputs were shorter than the inputs in these cases.
+The timings cover processing supplied text after engine initialization.
+The optimization does not apply to a short, single-chunk edit or a new
+cleanup engine. Battery discharge remains unmeasured.
+
+The candidate was also checked with the short Czech microphone fixture
+below. The editor kept `napalované` and committed 29.039 s after Stop.
+The separate **Use original transcript** check passed. It committed the
+original 412 ms after the tap, and Undo restored the text and caret.
+
+Baseline debug APK SHA-256
+`cb1fe151d0472029af249433a3d2de1f62b93b0f65fe3bf5b9a4a0a6440d93bd`.
+Candidate debug APK SHA-256
+`2be938476e6d6d8f51baad2bf683dfb4897122933b5b56ccdccabd4e11d1cc8d`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cleanupPrefixProbe true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#updatesLongCzechDictationOnTheSameEngine' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Contextual cleanup through the floating microphone
 
 The opt-in editor test replays the same synthetic Czech WAV twice through the
