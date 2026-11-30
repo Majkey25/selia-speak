@@ -2912,6 +2912,7 @@ class AcousticLoopbackInstrumentedTest {
     @Test
     fun comparesRoutingWindowsOnPairedMicrophoneAudio() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("pairedRoutingWindows") == "true")
+        val comparePause = InstrumentationRegistry.getArguments().getString("pauseRoutingProbe") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val detectors = listOf(ModelCatalog.VOXLINGUA_MODEL_ID, "whisper-base-lid")
@@ -2932,16 +2933,24 @@ class AcousticLoopbackInstrumentedTest {
                     val digital = FloatArray(rate / 2) + playback + FloatArray(rate / 2)
                     val chunks = digital.indices.step(4_096).map { minOf(4_096, digital.size - it) }
                     add(Input("${language}_digital", language, digital, chunks))
-                    repeat(3) { round ->
+                    repeat(if (comparePause && language == "cs") 6 else 3) { round ->
+                        val hold = if (round >= 3) 2_600L else 0L
                         val chunks = mutableListOf<Int>()
-                        val pcm = recordPublicFixture(context, playback, onChunk = { chunks.add(it) })
+                        val pcm = recordPublicFixture(context, playback, quietHoldMs = hold, onChunk = { chunks.add(it) })
                         check(chunks.sum() == pcm.size) { "Playback capture must retain every routed chunk" }
-                        add(Input("${language}_mic_${round + 1}", language, pcm, chunks))
+                        val id = if (hold == 0L) "${language}_mic_${round + 1}" else "${language}_mic_hold_${round - 2}"
+                        add(Input(id, language, pcm, chunks))
                     }
                 }
             }
         }
-        data class Windows(val input: Input, val prefix: FloatArray?, val extended: FloatArray?, val bounds: SpeechGate.Bounds?)
+        data class Windows(
+            val input: Input,
+            val prefix: FloatArray?,
+            val extended: FloatArray?,
+            val bounds: SpeechGate.Bounds?,
+            val pause: CapturedSpeech?,
+        )
         val windows = inputs.map { input ->
             var consumed = 0
             val chunks = input.chunks.iterator()
@@ -2959,11 +2968,32 @@ class AcousticLoopbackInstrumentedTest {
             val start = prefix?.let { consumed - it.previewAudio.size + it.languageOffset }
             val extended = start?.let { input.pcm.copyOfRange(it, minOf(input.pcm.size, it + 6 * rate)) }
             val bounds = gate.findSpeechRange(input.pcm, rate)
+            val pause = if (comparePause && start != null) {
+                var end = consumed
+                var window: CapturedSpeech? = null
+                // 800 ms includes the gate's normal 120 ms and enough trailing context for VoxLingua.
+                val trailingContext = 680 * rate / 1_000
+                val minimumEnd = consumed + rate
+                while (chunks.hasNext()) {
+                    end += chunks.next()
+                    if (end >= input.pcm.size || end - start > ROUTING_FINAL_SAMPLES + rate) break
+                    if (end < minimumEnd) continue
+                    val captured = gate.findSpeechRange(input.pcm, rate, endExclusive = end) ?: continue
+                    val speechEnd = captured.routingStart + captured.routingSamples
+                    if (captured.routingSamples >= 5 * rate && captured.routingSamples < ROUTING_FINAL_SAMPLES &&
+                        end - speechEnd >= trailingContext
+                    ) {
+                        window = CapturedSpeech(input.pcm.copyOf(end), captured)
+                        break
+                    }
+                }
+                window
+            } else null
             val rms = kotlin.math.sqrt(input.pcm.sumOf { (it * it).toDouble() } / input.pcm.size)
             Log.i("SeliaSpeakQA", "paired_lid_input id=${input.id} expected=${input.language} " +
                 "pcm=${input.pcm.size} prefix_start=$start final_start=${bounds?.routingStart} rms=$rms " +
                 "clipped=${input.pcm.count { kotlin.math.abs(it) >= 0.999f }}")
-            Windows(input, prefix?.languageAudio(), extended, bounds)
+            Windows(input, prefix?.languageAudio(), extended, bounds, pause)
         }
         checkNotNull(repository.acquireVerified(orukeet)).use {
             LocalRecognizer(context, orukeet, null).use { recognizer ->
@@ -2980,7 +3010,7 @@ class AcousticLoopbackInstrumentedTest {
         for (detector in detectors) {
             checkNotNull(repository.acquireVerified(detector)).use {
                 SpeechLanguageDetector(context, detector).use { engine ->
-                    for ((input, prefix, extended, bounds) in windows) {
+                    for ((input, prefix, extended, bounds, pause) in windows) {
                         val final = bounds?.let {
                             val range = CapturedSpeech(input.pcm, it).routingRange(detector)
                             input.pcm.copyOfRange(range.first, range.last + 1)
@@ -2990,6 +3020,19 @@ class AcousticLoopbackInstrumentedTest {
                             val label = audio?.let { engine.detect(it) }
                             Log.i("SeliaSpeakQA", "paired_lid_label id=${input.id} model=${detector.id} window=$name " +
                                 "samples=${audio?.size ?: 0} label=$label ms=${SystemClock.elapsedRealtime() - started}")
+                        }
+                        if (comparePause && detector.id == ModelCatalog.VOXLINGUA_MODEL_ID) {
+                            val audio = pause?.let {
+                                val range = it.routingRange(detector)
+                                it.samples.copyOfRange(range.first, range.last + 1)
+                            }
+                            val started = SystemClock.elapsedRealtime()
+                            val cpuStart = Process.getElapsedCpuTime()
+                            val label = audio?.let { engine.detect(it) }
+                            Log.i("SeliaSpeakQA", "paired_lid_pause id=${input.id} expected=${input.language} " +
+                                "capture_samples=${input.pcm.size} available_at=${pause?.samples?.size ?: 0} " +
+                                "samples=${audio?.size ?: 0} label=$label cpu_ms=${Process.getElapsedCpuTime() - cpuStart} " +
+                                "ms=${SystemClock.elapsedRealtime() - started}")
                         }
                     }
                 }

@@ -3482,6 +3482,51 @@ adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0 
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedCzechTrimLead true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Paused preview routing on paired microphone captures
+
+The probe adds three Czech runs with a 2.6-second hold after playback to
+the paired routing test above. The Huawei YAL-L21 was on USB with no
+default network. Android reported an active built-in microphone patch.
+It played the same pinned English and Czech clips through its speaker at
+volume 10 of 15, with the existing Czech gain. The test replays the
+captured chunk boundaries in memory. It scores the first window available
+during a pause using the same sample range rules as final VoxLingua
+detection. A window needs another second after the prefix, five to less
+than ten seconds in the gate's routing range, and 800 ms after the last
+active frame, including gate padding.
+
+| Microphone input | VoxLingua prefix / six seconds / final correct | VoxLingua pause window correct / available | Orukeet edits per recording |
+| --- | --- | --- | --- |
+| English | 3/3 / 3/3 / 3/3 | None available | 0, 0, 0 of 17 |
+| Czech | 3/3 / 3/3 / 3/3 | 2/2, available for 2/3 | 0, 0, 2 of 11 |
+| Czech with hold | 2/3 / 3/3 / 3/3 | 3/3, available for 3/3 | 3, 1, 2 of 11 |
+
+VoxLingua returned `ja` on the only incorrect Czech prefix. The fixed
+six-second window, pause window and final window all returned `cs` on
+that recording. The pause window was available 10.752 s after capture
+started and 3.768 s before it ended. Warm inference took 269 ms wall
+time and 489 ms process CPU. The two pause windows on Czech runs without
+the hold were available 1.088 s before capture ended. Both had already
+been identified correctly at the prefix. These times exclude window
+selection, model initialization, recognition and the editor write.
+
+Whisper Base classified 1/6 Czech microphone prefixes correctly and
+6/6 in both later windows. It classified all English microphone windows
+correctly. The digital controls had zero English edits and two Czech
+edits in Orukeet. VoxLingua returned `sk` on the fixed six-second Czech
+digital window and `cs` on its prefix, pause and final windows.
+
+The test completed in 133.332 s with all 99 input, ASR and detector rows.
+It measures detection on repeated playback of two clips. The pause
+window remains diagnostic pending evidence that it can recover unknown
+prefixes on more voices and produce a visible preview before Stop.
+The debug APK SHA-256 was
+`c0fc5381127d3cf3664cb23bb1b4268612aa67eb43a1ebc0e522b9fa968d075a`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e pairedRoutingWindows true -e pauseRoutingProbe true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesRoutingWindowsOnPairedMicrophoneAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
