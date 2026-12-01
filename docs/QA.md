@@ -6257,6 +6257,43 @@ in a password field. The debug app APK SHA-256 was
 These are single public utterances repeated through the phone speaker.
 Another English attempt timed out before confirming live insertion.
 
+#### Repeating the WebView check in a separate app
+
+In two of three traced runs with the original fixture, the WebView and
+the accessibility service shared Selia Speak's process. The microphone
+captured ordinary speech, VoxLingua chose English, and Zipformer produced
+a preview. Android accepted the text replacement. The service observed
+the new text and the end-of-field selection 5.013 and 5.018 s later.
+It cancelled the provisional insertion and restored the original field.
+The third run completed, with a similar five-second wait after Stop.
+Android 10's accessibility interaction client gives its synchronous
+requests up to five seconds and has special handling for same-thread
+requests. [Android 10 accessibility interaction client](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-10.0.0_r47/core/java/android/view/accessibility/AccessibilityInteractionClient.java)
+
+The same traced service build completed five English runs in a WebView
+hosted by the separate test package on the same offline Huawei. All five
+showed live text, matched the 17-word reference, and restored the text
+and caret with Undo. The test confirmed a preview 6.420 to 6.528 s after
+Start, after speaker playback, and observed completion 0.601 to 0.721 s
+after Stop. The longest observed write acknowledgement among those
+repeats was under 100 ms. These measurements cover the tested WebView
+fixture and Android configuration.
+
+After removing the probes, the same debug app APK identified above ran
+the external fixture with both language routes. The two English typed
+runs had zero edits. Two Czech typed runs showed live text, finished
+with one and two edits out of 11, and passed Undo. In a separate Czech
+attempt VoxLingua labeled the initial 3.09 s `ja`, and no live text
+appeared before the test timed out. The WebView change leaves the speech
+routing policy in place. If a repeat misses live text, the test now still
+checks Stop and Undo before reporting the live-preview failure.
+
+In the external `textarea`, formatted editor and formatted `textbox`,
+all three English Copy results matched 17/17 words and the fixture's
+DOM check confirmed its original value and markup. Every passing case
+checked the overlay after focusing a password field. The runner verified
+the original test-device APKs and settings after the runs.
+
 Install the debug app and test APKs, accept the accessibility disclosure,
 grant microphone permission, and stage the pinned `files/parakeet-cs.wav`
 and `files/parakeet-en.wav`. Install VoxLingua, Zipformer English and
