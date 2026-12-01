@@ -3844,6 +3844,13 @@ both tests on the same Huawei with the fix installed. The real Android
 editor received `Before Hotovo. After` with the caret just after the
 period. The phone remained on USB and Wi-Fi during the acoustic run.
 
+A later run of all three field insertion tests passed on the Huawei in
+2.707 seconds. With `smith@example.org` in a native Android email field,
+the test supplied the dictated prefix `john.` at the start. The
+accessibility write produced exactly `john.smith@example.org` at the
+field's length limit, with the caret after the inserted prefix. This
+check supplies text directly to the insertion path.
+
 ### Whisper detector CPU threads on Huawei
 
 The three installed Whisper detectors each ran the two pinned clips with
@@ -6064,15 +6071,32 @@ homophone patterns used in the test. The aggregate word edit counts
 do not identify the changed words. This mode does not exercise literal
 text, prior edits, or reported dialogue.
 
+A follow-up on the same USB-powered Huawei with Wi-Fi and mobile data
+disabled let the model return only changed sentence IDs. Omitted
+sentences were copied directly from the input. The original 963-character
+Czech passage differed by one word in both the numbered and sparse runs.
+On the same loaded engine, the numbered run took 78.837 s wall time and
+33.287 s app process CPU. The sparse run took 70.911 s and 27.944 s.
+This was one pair in fixed order. The sparse response still supplied 14
+replacement values for 14 sentences in the first chunk.
+
+The sparse variant missed all three intended corrections, including
+`chlebá` to `chleba`, which was absent from its examples. The English
+homophone, rehearsed Czech typo, and unseen Czech typo differed from
+their references by two, one, and two words respectively. The assertions
+failed. This variant also omits the prior-edit, literal, and reported
+dialogue cases.
+
 ```powershell
 adb -s DEVICE shell am instrument -w -e cleanupFidelityProbe true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesFullPassageCleanupFidelity' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 Add `-e cleanupFidelityCopy true` for the copy-option variant or
 `-e cleanupFidelitySentences true` for the numbered-sentence variant.
-All three modes fail their content assertions, which require normalized
-word equality and exact literal text. The experiments leave the app's
-cleanup prompt unchanged.
+Use `-e cleanupFidelitySparse true` for the paired sparse run. All four
+variants fail their content assertions, which require normalized word
+equality and exact literal text where applicable. These probes are
+available only in the instrumentation suite.
 
 #### Contextual cleanup through the floating microphone
 

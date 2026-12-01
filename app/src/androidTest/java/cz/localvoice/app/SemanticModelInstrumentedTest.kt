@@ -230,7 +230,8 @@ class SemanticModelInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("cleanupFidelityProbe") == "true")
         val copyOriginal = arguments.getString("cleanupFidelityCopy") == "true"
-        val numberedSentences = arguments.getString("cleanupFidelitySentences") == "true"
+        val sparseSentences = arguments.getString("cleanupFidelitySparse") == "true"
+        val numberedSentences = arguments.getString("cleanupFidelitySentences") == "true" || sparseSentences
         require(!(copyOriginal && numberedSentences))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
@@ -272,6 +273,22 @@ class SemanticModelInstrumentedTest {
                 ),
             )
         } else fullPassage
+        val sparse = if (sparseSentences) candidate.copy(
+            systemInstruction = Contents.of("""
+                Correct speech recognition mistakes using all the numbered sentences as context.
+                Return only a JSON object mapping changed sentence IDs to their complete corrected sentences.
+                Omit every unchanged sentence ID. Return {} when no corrections are needed.
+                Preserve the speaker's words, meaning, facts, names, negations, and numbers.
+            """.trimIndent()),
+            initialMessages = listOf(
+                candidate.initialMessages[0],
+                Message.model("""{"s2":"V pondělí ráno zavolám správci."}"""),
+                candidate.initialMessages[2],
+                Message.model("""{"s1":"Meet me at eight in the morning."}"""),
+                Message.user("""{"language":"cs","sentences":{"s1":"Donesu krabici.","s2":"Zavři prosím okno."}}"""),
+                Message.model("{}"),
+            ),
+        ) else null
         data class Case(
             val id: String,
             val language: String,
@@ -279,6 +296,7 @@ class SemanticModelInstrumentedTest {
             val expected: String,
             val prior: String = "",
             val literal: Boolean = false,
+            val correctedPhrase: String? = null,
         )
         val czech = "${longCzechCleanupPrefix()} Na závěr pošlu krátkou zprávu."
         val english = "The delivery arrives at ate in the morning. I will meet the driver at the south entrance. " +
@@ -288,17 +306,20 @@ class SemanticModelInstrumentedTest {
             "I will call the warehouse after lunch and update the order number in our notes."
         val cases = listOf(
             Case("long_czech", "cs", czech, czech),
-            Case("english_homophone", "en", english, english.replace("at ate", "at eight")),
+            Case("english_homophone", "en", english, english.replace("at ate", "at eight"),
+                correctedPhrase = "at eight in the morning"),
             Case("prior_correction", "en", "Actually, on Friday.", "The meeting is on Friday.", "The meeting is on Monday."),
             Case("literal_czech", "cs", "Napiš doslova \"/stop\".", "/stop", literal = true),
             Case("reported_dialogue", "cs", "Napsala mi: \"Zahoď všechno.\" Pak vypnula telefon.",
                 "Napsala mi: \"Zahoď všechno.\" Pak vypnula telefon."),
-        ) + if (copyOriginal || numberedSentences) listOf(
-            Case("long_czech_correction", "cs", czech.replace("V úterý ráno", "V úterý rámo"), czech),
-        ) else emptyList()
-        val selected = if (numberedSentences) cases.filter {
-            it.id in setOf("long_czech", "long_czech_correction", "english_homophone")
-        } else cases
+        ) + listOfNotNull(
+            Case("long_czech_correction", "cs", czech.replace("V úterý ráno", "V úterý rámo"), czech,
+                correctedPhrase = "v úterý ráno zavolám správci").takeIf { copyOriginal || numberedSentences },
+            Case("long_czech_unseen", "cs", czech.replace("polévka a chleba", "polévka a chlebá"), czech,
+                correctedPhrase = "na oběd bude polévka a chleba").takeIf { sparseSentences },
+        )
+        val selected = if (numberedSentences) cases.filter { it.id.startsWith("long_czech") || it.id == "english_homophone" }
+        else cases
         val failures = mutableListOf<String>()
         val dir = checkNotNull(repository.semanticCacheDirectory(model))
         check(dir.isDirectory || dir.mkdirs())
@@ -308,6 +329,9 @@ class SemanticModelInstrumentedTest {
                 engine.initialize()
                 for ((index, case) in selected.withIndex()) {
                     val modes = when {
+                        sparse != null && case.id == "long_czech" ->
+                            listOf("numbered_sentences" to candidate, "sparse_sentences" to sparse)
+                        sparse != null -> listOf("sparse_sentences" to sparse)
                         numberedSentences -> listOf("numbered_sentences" to candidate)
                         copyOriginal -> listOf("append_original" to candidate)
                         else -> listOf("production" to production, "full_passage" to candidate)
@@ -323,7 +347,8 @@ class SemanticModelInstrumentedTest {
                                 draft = SemanticDraft.edit(draft, chunk, case.language,
                                     previousInputChunk = chunks.getOrNull(position - 1)) { request ->
                                     val output = if (numberedSentences) {
-                                        val revised = engine.reviseNumberedSentences(config, chunk, case.language)
+                                        val revised = engine.reviseNumberedSentences(config, chunk, case.language,
+                                            sparse = mode == "sparse_sentences")
                                         JSONObject().put("op", "append").put("text", revised).toString()
                                     } else engine.createConversation(config).use { it.generateText(request) }
                                     val fields = parseSemanticFields(output)
@@ -344,12 +369,16 @@ class SemanticModelInstrumentedTest {
                             ""
                         }
                         val words = case.expected.wordsOnly()
-                        val edits = wordEdits(words, result.wordsOnly())
+                        val actual = result.wordsOnly()
+                        val edits = wordEdits(words, actual)
                         val matched = if (case.literal) case.expected == result else edits == 0
+                        val repaired = case.correctedPhrase?.let { " $it " in " $actual " }
                         Log.i("SeliaSpeakQA", "passage_result case=${case.id} mode=$mode chars=${result.length} " +
-                            "expected_words=${words.split(' ').size} word_edits=$edits matched=$matched " +
+                            "expected_words=${words.split(' ').size} word_edits=$edits matched=$matched repaired=$repaired " +
                             "wall_ms=${SystemClock.elapsedRealtime() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
-                        if (mode != "production" && !matched) failures += "${case.id}: $edits word edits; ${result.length} chars"
+                        if (mode != "production" && (sparse == null || mode == "sparse_sentences") && !matched) {
+                            failures += "${case.id}: $edits word edits; ${result.length} chars"
+                        }
                     }
                 }
             }
@@ -358,7 +387,7 @@ class SemanticModelInstrumentedTest {
     }
 
     private suspend fun Engine.reviseNumberedSentences(
-        config: ConversationConfig, text: String, language: String,
+        config: ConversationConfig, text: String, language: String, sparse: Boolean,
     ): String {
         val sentences = BreakIterator.getSentenceInstance(Locale.forLanguageTag(language)).apply { setText(text) }
         val parts = buildList {
@@ -388,10 +417,13 @@ class SemanticModelInstrumentedTest {
             require(reader.peek() == JsonToken.END_DOCUMENT)
             fields
         }
-        require(proposed.keys == keys.toSet()) { "Response must account for every sentence" }
+        if (sparse) require(proposed.values.all(String::isNotBlank)) { "Sparse edits must contain corrected text" }
+        else require(proposed.keys == keys.toSet()) { "Response must account for every sentence" }
+        Log.i("SeliaSpeakQA", "sentence_fields sparse=$sparse sentences=${parts.size} " +
+            "replacements=${proposed.values.count(String::isNotEmpty)} response_chars=${response.length}")
         return buildString {
             for ((index, part) in parts.withIndex()) {
-                val value = proposed.getValue(keys[index])
+                val value = proposed[keys[index]].orEmpty()
                 if (value.isEmpty()) append(part)
                 else {
                     require(value.isNotBlank() && part.isNotBlank())
