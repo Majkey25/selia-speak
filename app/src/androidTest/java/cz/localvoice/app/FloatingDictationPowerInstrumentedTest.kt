@@ -1816,13 +1816,25 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                     val observed = CompletableDeferred<Pair<Int, Int>>()
                     check(DictationRecognition.observeFinalTailForTest == null)
+                    check(VoxLinguaDetector.observeScoresForTest == null)
                     DictationRecognition.observeFinalTailForTest = { routingSamples, detectorSamples ->
                         observed.complete(routingSamples to detectorSamples)
+                    }
+                    if (auditArguments.getString("shortLateLanguageScores") == "true") {
+                        VoxLinguaDetector.observeScoresForTest = { labels, scores, samples ->
+                            val (best, second) = scores.indices.sortedByDescending { scores[it] }.take(2)
+                            Log.i("SeliaSpeakQA", "short_language_scores id=$id microphone=${!replayRoutingAudio} " +
+                                "samples=$samples top=${labels[best]} top_logp=${scores[best]} " +
+                                "second=${labels[second]} second_logp=${scores[second]} " +
+                                "en_logp=${scores[labels.indexOf("en")]} cs_logp=${scores[labels.indexOf("cs")]} " +
+                                "mass=${scores.sumOf { kotlin.math.exp(it.toDouble()) }}")
+                        }
                     }
                     try {
                         run()
                     } finally {
                         DictationRecognition.observeFinalTailForTest = null
+                        VoxLinguaDetector.observeScoresForTest = null
                     }
                     val (routingSamples, detectorSamples) = if (observed.isCompleted) observed.await() else -1 to -1
                     Log.i("SeliaSpeakQA", "short_language_tail id=$id fixture_samples=$trailingSamples " +

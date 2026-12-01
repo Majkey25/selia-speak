@@ -26,7 +26,11 @@ internal class VoxLinguaDetector(
     fun detect(samples: FloatArray): String? {
         if (samples.size < AudioCapture.SAMPLE_RATE) return null
         prepare()
-        return labels[detectNative(handle, samples)]
+        val observer = if (BuildConfig.DEBUG) observeScoresForTest else null
+        val scores = observer?.let { FloatArray(labels.size) }
+        val best = detectNative(handle, samples, scores)
+        if (observer != null && scores != null) observer(labels, scores, samples.size)
+        return labels[best]
     }
 
     override fun close() {
@@ -37,6 +41,10 @@ internal class VoxLinguaDetector(
     }
 
     private external fun openNative(path: String, threads: Int): Long
-    private external fun detectNative(handle: Long, samples: FloatArray): Int
+    private external fun detectNative(handle: Long, samples: FloatArray, diagnosticScores: FloatArray?): Int
     private external fun closeNative(handle: Long)
+
+    companion object {
+        @Volatile internal var observeScoresForTest: ((List<String>, FloatArray, Int) -> Unit)? = null
+    }
 }

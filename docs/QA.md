@@ -1926,6 +1926,43 @@ and less than three seconds for this fixture.
 adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e shortLateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### VoxLingua scores on the short-language fixtures
+
+Add `-e shortLateLanguageScores true` to the command above and read
+`short_language_scores` under `SeliaSpeakQA`. The opt-in debug probe takes
+the top two scores from each actual VoxLingua call. It also reports the
+English and Czech scores and the detector input length. Match calls to the
+nearby routing events and the `short_language_tail` row. The repeated
+ten-second opening check may report the same input twice. The diagnostic
+adds work inside inference timing and records no PCM or transcript text.
+
+One paired run on the offline Huawei repeated both fixtures with digital
+PCM and at media volume 10 of 15 through the built-in speaker and 16 kHz
+`VOICE_RECOGNITION` microphone. The percentages below are exponentiated
+model scores. The sum over all labels was within 0.000001 of one in every
+call. These percentages do not measure the probability of a correct label.
+
+| Input and fixture | Preview (first, retry) | Ten-second opening | Final tail |
+| --- | --- | --- | --- |
+| PCM, English then Czech | `en` 99.965% | `en` 99.986% | `cs` 99.947% |
+| PCM, English | `en` 99.965% | `en` 99.977% | `en` 99.991% |
+| Microphone, English then Czech | `hu` 26.072%, `sk` 25.897% | `en` 19.659% | No call |
+| Microphone, English | `yo` 6.374%, `my` 12.658% | `no` 13.074% | No call |
+
+The PCM test passed with two edits in the 39-word mixed reference, an exact
+English control, and Undo in both recordings. The microphone test failed.
+Neither fixture produced the expected preview. The mixed recording stayed
+on Zipformer, committed with 28 word edits, and restored the original editor
+text and caret on Undo. The English recording found no configured route and
+left the editor unchanged. Neither recording performed the late tail check.
+
+A shared minimum score that rejects every wrong microphone label here
+would also reject the correct English opening. A shared minimum gap between
+the first two log scores has the same problem: the wrong `sk` retry led by
+1.083, while the correct `en` opening led by 0.810. This pair does not
+establish a threshold for any individual window or for human speech. Routing
+policy is unchanged.
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of

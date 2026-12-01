@@ -70,7 +70,7 @@ JNIEXPORT jlong JNICALL Java_cz_localvoice_app_VoxLinguaDetector_openNative(
 }
 
 JNIEXPORT jint JNICALL Java_cz_localvoice_app_VoxLinguaDetector_detectNative(
-        JNIEnv *jni, jobject instance, jlong handle, jfloatArray pcm) {
+        JNIEnv *jni, jobject instance, jlong handle, jfloatArray pcm, jfloatArray diagnostic_scores) {
     (void)instance;
     Detector *detector = (Detector *)(intptr_t)handle;
     jsize count = (*jni)->GetArrayLength(jni, pcm);
@@ -116,9 +116,12 @@ JNIEXPORT jint JNICALL Java_cz_localvoice_app_VoxLinguaDetector_detectNative(
     for (int i = 0; i < LABEL_COUNT; i++) {
         if (!isfinite(scores[i])) {
             fail(jni, "Invalid VoxLingua score");
-            break;
+            goto done;
         }
         if (best == -1 || scores[i] > scores[best]) best = i;
+    }
+    if (diagnostic_scores != NULL) {
+        (*jni)->SetFloatArrayRegion(jni, diagnostic_scores, 0, LABEL_COUNT, scores);
     }
 
 done:
