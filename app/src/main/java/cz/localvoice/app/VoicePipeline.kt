@@ -403,15 +403,19 @@ object SemanticDraft {
 
     internal suspend fun edit(
         previousDraft: String, spokenInput: String, language: String,
+        previousInputChunk: String? = null,
         generate: suspend (String) -> String,
     ): String {
         val editRequest = request(previousDraft, spokenInput, language)
+        val contiguousChunk = previousInputChunk?.lastOrNull()?.isWhitespace() == false &&
+            !spokenInput.first().isWhitespace()
         val first = parseResponse(generate(editRequest.json))
         fun applyEdit(fields: Map<String, String>): String {
-            if (fields.getValue("op") == "append" && dropsOnlyRepeatedSentences(spokenInput, fields.getValue("text"))) {
-                return apply(editRequest, fields + ("text" to spokenInput.trim()))
-            }
-            return apply(editRequest, fields)
+            val preserved = if (fields.getValue("op") == "append" &&
+                dropsOnlyRepeatedSentences(spokenInput, fields.getValue("text"))) {
+                fields + ("text" to spokenInput.trim())
+            } else fields
+            return apply(editRequest, preserved, separateAppend = !contiguousChunk)
         }
         if (previousDraft.isEmpty() || first.getValue("op") != "replace_draft") {
             return applyEdit(first)
@@ -470,11 +474,13 @@ object SemanticDraft {
         return fields
     }
 
-    private fun apply(request: SemanticDraftRequest, fields: Map<String, String>): String {
+    private fun apply(
+        request: SemanticDraftRequest, fields: Map<String, String>, separateAppend: Boolean = true,
+    ): String {
         val text = fields.getValue("text")
         val result = when (fields.getValue("op")) {
             "append" -> when {
-                request.previousDraft.isEmpty() || text.isEmpty() -> request.previousDraft + text
+                !separateAppend || request.previousDraft.isEmpty() || text.isEmpty() -> request.previousDraft + text
                 request.previousDraft.last().isWhitespace() || text.first().isWhitespace() -> request.previousDraft + text
                 else -> request.previousDraft + " " + text
             }
@@ -618,7 +624,9 @@ class SemanticEngine(
                     coroutineContext.ensureActive()
                     val chunk = chunks[index]
                     if (chunk.isBlank()) continue
-                    draft = editChunk(draft, chunk, language, checkpoint)
+                    draft = editChunk(
+                        draft, chunk, language, checkpoint, previousInputChunk = chunks.getOrNull(index - 1),
+                    )
                     // The last chunk can grow or gain context in the next hypothesis.
                     if (index < chunks.lastIndex && cpuOnly == startedOnCpu) {
                         editedPrefix = EditedPrefix(chunks.take(index + 1), language, draft)
@@ -638,10 +646,11 @@ class SemanticEngine(
 
     private suspend fun editChunk(
         previousDraft: String, newTranscript: String, language: String, checkpoint: () -> Unit,
+        previousInputChunk: String? = null,
     ): String {
         requireWorkerThread()
         val text = withCpuRetry {
-            SemanticDraft.edit(previousDraft, newTranscript, language) { json ->
+            SemanticDraft.edit(previousDraft, newTranscript, language, previousInputChunk) { json ->
                 coroutineContext.ensureActive()
                 checkpoint()
                 val activeEngine = getEngine()

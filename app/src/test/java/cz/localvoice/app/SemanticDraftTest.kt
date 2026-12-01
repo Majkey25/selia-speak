@@ -190,6 +190,26 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun appendingEditedChunksKeepsUninterruptedTextAndWordBoundaries() = runBlocking<Unit> {
+        val cases = listOf(
+            "日".repeat(334) to "ja",
+            ("https://example.com/" + "a".repeat(1_000)) to "en",
+            ("Before ".repeat(170) + "After") to "en",
+        )
+        for ((transcript, language) in cases) {
+            val chunks = SemanticDraft.chunks(transcript)
+            assertTrue(chunks.size > 1)
+            var draft = ""
+            for ((index, chunk) in chunks.withIndex()) {
+                draft = SemanticDraft.edit(draft, chunk, language, previousInputChunk = chunks.getOrNull(index - 1)) { json ->
+                    JSONObject().put("op", "append").put("text", JSONObject(json).getString("spoken_input").trim()).toString()
+                }
+            }
+            assertEquals(transcript, draft, "Chunked append must preserve $language text")
+        }
+    }
+
+    @Test
     fun unicodeChunksPreserveEveryCharacterAndCompleteCodePoints() {
         val transcript = "Žluťoučký kůň 日本語 😀 ".repeat(300)
         val chunks = SemanticDraft.chunks(transcript)
