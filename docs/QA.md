@@ -1963,6 +1963,40 @@ the first two log scores has the same problem: the wrong `sk` retry led by
 establish a threshold for any individual window or for human speech. Routing
 policy is unchanged.
 
+#### Checking the ending after the preview misses a route
+
+When live preview and language-change fallback are enabled, Stop can check
+the ending after a ten-second opening recovers a narrower route. A prepared
+opening is reused only when its PCM matches the final capture. If the samples
+differ, Stop checks the opening again and can use it for the ending check.
+The fallback still requires distinct assigned languages
+and installed models. A Czech ending can select automatic Orukeet when the
+opening selected English Zipformer.
+
+A JVM regression reproduced the skipped check with identical opening PCM:
+the old code passed 160,000 samples to the detector and never checked the
+32,000-sample ending. The fixed path checks both. It keeps the opening for
+the same or an unassigned ending language, and skips the ending with live
+preview or language-change fallback off.
+
+The paired native test ran on the offline Huawei YAL-L21 with the pinned PCM
+above. It supplies the ten-second window directly to route preparation, so
+the case has no initial preview choice. VoxLingua returned `en` then `cs` for
+the mixed audio. Orukeet decoded the full recording with two edits in the
+39-word reference and retained `na úterý`. The English control returned `en`
+twice and Zipformer gave the exact reference. Both reused the route without
+another detection during final decoding. This test exercises preparation and
+native inference on the phone using fixture audio.
+
+The floating-microphone PCM replay also passed in the test editor with the
+usual English opening preview. Mixed dictation reached the field 6.081 s
+after Stop with two word edits. The English control committed in 1.105 s
+with zero edits. Undo restored the text and caret for both recordings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e finalOpeningRecovery true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#checksTheEndingAfterRecoveringTheOpeningRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of

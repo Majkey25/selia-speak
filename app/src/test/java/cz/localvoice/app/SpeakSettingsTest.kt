@@ -57,6 +57,50 @@ class SpeakSettingsTest {
         assertFalse(config.hasLivePreviewRoute { it.id == english })
     }
 
+    @Test fun checksTheEndingWhenTheFinalOpeningRecoversAMissedPreviewRoute() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        markModelInstalled(english.id)
+        markModelInstalled(orukeet.id)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to orukeet.id),
+            routingFallbackModelId = orukeet.id, routingFallbackOnLanguageChange = true)
+        val opening = FloatArray(ROUTING_FINAL_SAMPLES) { if (it % 2 == 0) 0.1f else -0.1f }
+        val tail = FloatArray(2 * AudioCapture.SAMPLE_RATE) { if (it % 2 == 0) 0.2f else -0.2f }
+        val audio = opening + tail
+        val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
+        val recognition = DictationRecognition(context)
+
+        suspend fun prepare(settings: SpeakConfig, ending: String, expectTail: Boolean): RecognitionChoice {
+            val checked = mutableListOf<Int>()
+            val prepared = recognition.prepareRoutedOrukeet(settings, null, { opening },
+                verifyModel = { error("Preparation must leave the final decode to Stop") },
+                detectLanguage = { samples ->
+                    checked += samples.size
+                    if (checked.size == 1) {
+                        assertTrue(opening.contentEquals(samples))
+                        "en"
+                    } else {
+                        assertTrue(tail.contentEquals(samples))
+                        ending
+                    }
+                },
+                verifyCandidate = { error("The opening selected a streaming model") },
+                finalAudio = { speech },
+            )
+            assertEquals(listOfNotNull(opening.size, tail.size.takeIf { expectTail }), checked)
+            return checkNotNull(prepared).choice
+        }
+
+        assertEquals(RecognitionChoice(orukeet, null), prepare(config, "cs", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"), prepare(config, "en", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"), prepare(config, "sk", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"),
+            prepare(config.copy(routingFallbackOnLanguageChange = false), "cs", expectTail = false))
+        assertEquals(RecognitionChoice(english, "en"),
+            prepare(config.copy(livePreview = false), "cs", expectTail = false))
+    }
+
     @Test fun anUnassignedLanguageAtTheEndKeepsTheConfirmedOpeningRoute() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val fallback = ModelCatalog.ORUKEET_MODEL_ID
@@ -70,7 +114,9 @@ class SpeakSettingsTest {
             languageContextSamples = 3 * rate)
         val recognition = DictationRecognition(context)
 
-        suspend fun checkTail(detector: String, tailSamples: Int, expectedTail: Int?, enabled: Boolean = true) {
+        suspend fun checkTail(
+            detector: String, tailSamples: Int, expectedTail: Int?, enabled: Boolean = true, previewLanguage: String? = "en",
+        ) {
             val audio = FloatArray(10 * rate + tailSamples) { if (it % 2 == 0) 0.1f else -0.1f }
             val checked = mutableListOf<Int>()
             val result = recognition.finish(config.copy(detectorModelId = detector, routingFallbackOnLanguageChange = enabled),
@@ -80,7 +126,7 @@ class SpeakSettingsTest {
                     checked += samples.size
                     if (checked.size == 1) "en" else "sk"
                 },
-                previewLanguage = "en", retireLiveCleanup = {})
+                previewLanguage = previewLanguage, retireLiveCleanup = {})
             assertEquals(preview, result)
             assertEquals(listOfNotNull(10 * rate, expectedTail), checked, "$detector with $tailSamples tail samples")
         }
@@ -88,6 +134,7 @@ class SpeakSettingsTest {
         checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 6 * rate, 6 * rate)
         checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate - 1, null)
         checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate, previewLanguage = null)
         checkTail("whisper-base-lid", 2 * rate, null)
         checkTail("whisper-base-lid", 3 * rate, 3 * rate)
     }

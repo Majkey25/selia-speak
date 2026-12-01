@@ -1141,6 +1141,63 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun checksTheEndingAfterRecoveringTheOpeningRoute() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("finalOpeningRecovery") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val englishModel = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val config = SpeakConfig(activeModelId = englishModel.id, routingEnabled = true, detectorModelId = detector.id,
+            routes = mapOf("en" to englishModel.id, "cs" to orukeet.id), routingFallbackModelId = orukeet.id,
+            routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+            "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
+        val opening = english + FloatArray(rate) + english
+        val recognition = DictationRecognition(context)
+
+        for (ending in listOf("cs", "en")) {
+            val fixture = if (ending == "cs") opening + FloatArray(rate) + czech else opening + FloatArray(rate / 4) + english
+            val samples = publicFixturePcm16(fixture).normalizedPcm16()
+            val bounds = SpeechGate().speechRange(samples, rate)
+            val speech = CapturedSpeech(samples, bounds)
+            val window = speech.routingRange(detector).let { samples.copyOfRange(it.first, it.last + 1) }
+            val expected = if (ending == "cs") RecognitionChoice(orukeet, null) else RecognitionChoice(englishModel, "en")
+            DictationModelFiles(repository::acquireVerified).use { files ->
+                files.verify(detector)
+                val labels = mutableListOf<String?>()
+                val prepared = recognition.nativeWork.withLock {
+                    recognition.prepareRoutedOrukeet(config, null, { window },
+                        verifyModel = { error("No recognizer was selected for the preview") },
+                        detectLanguage = { audio ->
+                            SpeechLanguageDetector(context, detector).use { it.detect(audio) }.also(labels::add)
+                        },
+                        verifyCandidate = { error("The opening selected a streaming model") },
+                        finalAudio = { speech },
+                    )
+                }
+                assertEquals(listOf("en", ending), labels)
+                assertEquals(expected, checkNotNull(prepared).choice)
+                val result = recognition.finish(config, prepared, false, samples, bounds, files::verify,
+                    detectLanguage = { error("The exact opening and ending were already checked") }, retireLiveCleanup = {})
+                assertEquals(expected, result.choice)
+                val transcript = checkNotNull(result.result).text.wordsOnly()
+                val endReference = if (ending == "cs") "kácení bylo napalované na úterý" else ENGLISH_REFERENCE
+                val reference = "$ENGLISH_REFERENCE $ENGLISH_REFERENCE $endReference".wordsOnly()
+                val edits = wordEdits(reference, transcript)
+                Log.i("SeliaSpeakQA", "final_opening_recovery ending=$ending labels=$labels " +
+                    "model=${result.choice.model.id} word_edits=$edits")
+                if (ending == "cs") {
+                    assertTrue(transcript.endsWith("na úterý"))
+                    assertTrue(edits <= 2)
+                } else assertEquals(reference, transcript)
+            }
+        }
+    }
+
+    @Test
     fun voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("voxLinguaCheck") == "true")

@@ -89,11 +89,13 @@ model that becomes unavailable still reports a routing error.
 An independent opt-in uses the selected automatic fallback when the initial
 and final checks choose different configured languages. Both assigned models
 and the fallback must be installed. The fallback must support both languages.
-This applies when the service makes both checks during a recording with live
-preview enabled and a streaming route. When the preview and the final opening
-check agree, Stop can check up to six seconds at the end of a longer recording.
-This window lies after the final opening window and must contain at least
-three seconds between detected speech bounds. A different assigned language
+This applies when live preview is enabled and a streaming route is installed.
+Stop can check up to six seconds at the end of a longer recording when the
+final opening check agrees with the initial route or recovers a route after
+an inconclusive preview. A prepared opening can be reused when its samples
+match the final capture. The ending window lies after the final opening window
+and must contain at least two seconds between detected speech bounds for
+VoxLingua or three seconds for Whisper. A different assigned language
 can select the automatic fallback if the opening recognizer is bound to
 the opening language or cannot handle the ending language. An unavailable or
 inconclusive ending check keeps the opening route.

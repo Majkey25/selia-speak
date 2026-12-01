@@ -209,7 +209,12 @@ internal class DictationRecognition(
         try {
             val choice = selectModel(config, detectLanguage(window))
             if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID) {
-                return SessionRecognition(choice, null, window.size).takeIf { finalAudio().matches(window) }
+                val speech = finalAudio().takeIf { it.matches(window) } ?: return null
+                val finalChoice = if (window.size == ROUTING_FINAL_SAMPLES) {
+                    val start = speech.bounds.routingStart
+                    checkLaterLanguage(config, choice, null, speech, start until start + window.size, detectLanguage)
+                } else choice
+                return SessionRecognition(finalChoice, null, window.size)
             }
             if (choice.model == rejectedCandidate || !checkCandidate(choice.model)) return null
             return transcribe(choice, verifyModel) { recognizer ->
@@ -352,7 +357,8 @@ internal class DictationRecognition(
         detectLanguage: suspend (FloatArray) -> String?,
     ): RecognitionChoice {
         val language = opening.language ?: return opening
-        if (!config.routingFallbackOnLanguageChange || language != previewLanguage) return opening
+        if (!config.livePreview || !config.routingFallbackOnLanguageChange ||
+            (previewLanguage != null && language != previewLanguage)) return opening
         val fallback = SpeakSettings.automaticFallbackModel(config) ?: return opening
         if (language !in fallback.languages || config.routes.keys.none {
                 it != language && it in fallback.languages && (opening.model.manualLanguage || it !in opening.model.languages)
