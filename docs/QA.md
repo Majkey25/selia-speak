@@ -4800,6 +4800,58 @@ Candidate debug APK SHA-256 was
 The shared instrumentation APK SHA-256 was
 `0bc6bfb855450115c69add22b266f67025373ba6c3b23e77d316cfdb26bdf10f`.
 
+The same candidate and test APKs later passed the speaker-to-microphone
+test on the offline Huawei. The Czech previews arrived at 12.853 s and
+12.831 s. Cancel restored the editor after the first recording. Stop to
+commit took 1.923 s on the second recording, with one edit in 11 words
+at the last word. Undo restored the text and caret. The following English
+recording selected Zipformer and matched all 17 words. The phone was on USB
+power. The test declined the optional Play Protect upload of the test APK
+and verified restoration of both installed APKs and device settings.
+
+#### Opening the fallback before the longer preview check
+
+A debug pilot opened Orukeet after the first unmatched VoxLingua result,
+while microphone capture continued. It closed the first detector to release
+the native slot and ran the longer language check with Orukeet already open.
+The longer check and Stop kept authority over the preview and final routes.
+The comparison used one paced replay per mode on the offline Huawei YAL-L21
+on USB power, with the same app and test APKs in both modes.
+
+| Measurement | Preview 22 behavior | Pilot |
+| --- | ---: | ---: |
+| First Czech preview in a fresh process | 12.582 s | 10.606 s |
+| Czech preview on the next recording | 12.615 s | 9.970 s |
+| Process CPU to first Czech preview in a fresh process | 7.470 s | 7.048 s |
+| Stop to Czech editor commit | 1.674 s | 1.834 s |
+
+Both runs passed Cancel and Undo, committed the same normalized Czech
+transcript with one edit in 11 words, and kept all 17 English words on
+the Zipformer route. A separate pair stopped on the same first five seconds
+of the Czech fixture. The test requested Stop 36 ms after native opening
+began and 2.793 s before it returned. The pilot reused the open engine to
+check final language and insert the result in 3.747 s after Stop. The
+control took 3.876 s. Both restored the editor and caret with Undo.
+
+A third pair added Whisper Base as the configured Slovak route. The longer
+window returned `sk` in both modes. Whisper Base waits for Stop, so the
+pilot closed its unused Orukeet instance. The final window returned `cs`
+and the app opened Orukeet again for automatic Czech recognition. Both modes
+committed the same normalized text. Process CPU through editor restoration
+rose from 8.788 s to 11.521 s. Stop to commit took 4.708 s and 4.677 s.
+That extra native opening makes general preopening unsuitable for mixed
+routes. The pilot was removed after measurement. Its debug app APK SHA-256
+was `d77e7ea2664ecd6c407d673447ba547b4f8eca456441bdf6202bf4e960b50104`.
+
+For production regression checks, add `-e shortFallbackStop true` to the
+paced replay command above to check Stop after fallback file verification
+and before the full retry window. Run separately with
+`-e fallbackCompetingRoute true` and Whisper Base ASR installed to check
+the configured Slovak batch route during the preview retry and a fresh
+final route after Stop. The controls assert the original editor before Stop,
+the expected insertion, and Undo. Both passed against the Preview 22 debug
+APK on Huawei. CPU time does not measure battery use.
+
 #### Busy language detector through the floating microphone
 
 The Huawei YAL-L21 played the pinned English sample through its speaker

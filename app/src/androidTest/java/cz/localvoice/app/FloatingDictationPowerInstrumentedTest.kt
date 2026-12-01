@@ -576,7 +576,7 @@ class FloatingDictationPowerInstrumentedTest {
 
     private suspend fun UiAutomation.awaitRoutingLog(
         since: Long, message: String, timeoutMs: Long = 5_000, tag: String = "SeliaSpeakRouting",
-        alternative: String? = null,
+        alternative: String? = null, matchPrefix: Boolean = false,
     ) {
         val millis = (since % 1_000).toString().padStart(3, '0')
         val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s $tag:D"
@@ -584,7 +584,9 @@ class FloatingDictationPowerInstrumentedTest {
             withTimeoutOrNull(timeoutMs) {
                 while (true) {
                     val found = ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand(command))
-                        .bufferedReader().use { reader -> reader.lineSequence().any { it == message || it == alternative } }
+                        .bufferedReader().use { reader -> reader.lineSequence().any {
+                            it == message || it == alternative || matchPrefix && it.startsWith("$message ")
+                        } }
                     if (found) break
                     delay(100)
                 }
@@ -1052,8 +1054,10 @@ class FloatingDictationPowerInstrumentedTest {
     fun recoversAnUnmatchedRouteWithTheSeparateFallback() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("Overlay fallback is opt-in", arguments.getString("unmatchedOverlayFallback") == "true")
+        val routes = mapOf("en" to "zipformer-en-streaming")
+        val competing = arguments.getString("fallbackCompetingRoute") == "true"
         checkConfiguredOverlay(
-            routes = mapOf("en" to "zipformer-en-streaming"),
+            routes = if (competing) routes + ("sk" to "whisper-base-int8") else routes,
             fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID,
         )
     }
@@ -1231,6 +1235,10 @@ class FloatingDictationPowerInstrumentedTest {
         val cancelPreparedBatch = auditArguments.getString("batchRouteCancel") == "true"
         val fallbackPreviewProbe = auditArguments.getString("unmatchedFallbackPreview")
         require(fallbackPreviewProbe == null || fallbackPreviewProbe in setOf("baseline", "candidate"))
+        val competingFallbackRoute = auditArguments.getString("fallbackCompetingRoute") == "true"
+        val shortFallbackStop = auditArguments.getString("shortFallbackStop") == "true"
+        require(!(competingFallbackRoute || shortFallbackStop) || fallbackPreviewProbe == "candidate" && replayRoutingAudio)
+        require(!competingFallbackRoute || !shortFallbackStop)
         val earlyOriginal = auditArguments.getString("routedEarlyOriginal") == "true"
         require(!replayRoutingAudio || continuousBilingual || routed && (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
             shortMixedBatch || finalRouteChange || reverseRouteChange ||
@@ -1430,13 +1438,15 @@ class FloatingDictationPowerInstrumentedTest {
                     alternative = alternativeRoutingLogBeforeEnd)
             }
             playback.await()
+            val checkBeforeFallbackStop = language == "cs_short_fallback" || competingFallbackRoute && language == "cs"
             if (!previewExpected && routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
-                alternative = alternativeRoutingLogBeforeEnd)
+                alternative = alternativeRoutingLogBeforeEnd, matchPrefix = checkBeforeFallbackStop)
             // Observe matching editor text again while the service still exposes Stop.
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = when {
                     diagnosePreview -> { _ -> true }
                     rejectLivePreview || previewAfterStop || delayFinalWrite || batchRouteOnly ||
+                        checkBeforeFallbackStop ||
                         fallbackPreviewProbe == "baseline" && language == "cs" ||
                         routed && language == "en" && !previewExpected && !routedSoak -> ::restored
                     else -> hasPreview
@@ -1503,6 +1513,7 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.executeAndWaitForEvent({ end.click() },
                     { announcement(OverlayPowerEditorActivity.WRITE_REJECTED, it) }, 30_000).recycle()
             } else end.click()
+            if (language == "cs_short_fallback") Log.i("SeliaSpeakQA", "short fallback Stop requested")
             if (keyboardDuringCleanup != null) {
                 automation.awaitControl(processingLabel, editorMatches = { matchesFinal(insertedWords(it)) })
                 fun keyboardVisible(visible: Boolean) {
@@ -2283,9 +2294,19 @@ class FloatingDictationPowerInstrumentedTest {
                                 }
                             } else recordCzech()
                         } else if (config.routingAutomaticFallback) {
-                            val expectPreview = fallbackPreviewProbe == "candidate"
+                            val expectPreview = fallbackPreviewProbe == "candidate" && !competingFallbackRoute
                             val model = ModelCatalog.ORUKEET_MODEL_ID
-                            val previewLog = "preview model=$model language=null".takeIf { expectPreview }
+                            val previewLog = when {
+                                expectPreview -> "preview model=$model language=null"
+                                competingFallbackRoute -> "preview retry language=sk"
+                                else -> null
+                            }
+                            if (shortFallbackStop) {
+                                val short = czech.copyOf(AudioCapture.SAMPLE_RATE * 5)
+                                record("cs_short_fallback", short, stopLabel, matches = { " kácení bylo " in it },
+                                    previewExpected = false, routingLogBeforeEnd = "preview fallback verified",
+                                    routingLogAfterEnd = "final model=$model language=null")
+                            }
                             if (expectPreview) {
                                 record("cs_fallback_cancel", czech, cancelLabel, czechMatches, routingLogBeforeEnd = previewLog)
                             }
