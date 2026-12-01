@@ -1353,7 +1353,16 @@ class FloatingDictationPowerInstrumentedTest {
             routingLogAfterEnd: String? = null,
             diagnosePreview: Boolean = false,
             keyboardDuringCleanup: String? = null,
+            rejectLivePreview: Boolean = false,
         ) = coroutineScope {
+            fun announcement(action: String, event: AccessibilityEvent): Boolean =
+                event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
+                    event.text.any { it.toString() == action }
+            if (rejectLivePreview) {
+                automation.executeAndWaitForEvent({
+                    context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.REJECT_WRITE, true))
+                }, { announcement(OverlayPowerEditorActivity.REJECT_WRITE, it) }, 5_000).recycle()
+            }
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
@@ -1373,8 +1382,15 @@ class FloatingDictationPowerInstrumentedTest {
                 replace
             } else null
             try {
-                start.click()
-                automation.awaitControl(stopLabel)
+                if (rejectLivePreview) {
+                    automation.executeAndWaitForEvent({ start.click() },
+                        { announcement(OverlayPowerEditorActivity.WRITE_REJECTED, it) }, 20_000).recycle()
+                    Log.i("SeliaSpeakQA", "editor refused a live preview write")
+                    automation.awaitControl(stopLabel, timeoutMs = 5_000, editorMatches = ::restored)
+                } else {
+                    start.click()
+                    automation.awaitControl(stopLabel)
+                }
                 check(replayChunk == null || VoiceAccessibilityService.nextReplayPcm16ForTest.get() !== replayChunk)
             } finally {
                 if (replayChunk != null) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replayChunk, null)
@@ -1398,7 +1414,7 @@ class FloatingDictationPowerInstrumentedTest {
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = when {
                     diagnosePreview -> { _ -> true }
-                    previewAfterStop || delayFinalWrite || batchRouteOnly ||
+                    rejectLivePreview || previewAfterStop || delayFinalWrite || batchRouteOnly ||
                         routed && language == "en" && !previewExpected && !routedSoak -> ::restored
                     else -> hasPreview
                 })
@@ -1419,9 +1435,6 @@ class FloatingDictationPowerInstrumentedTest {
             } else false
             val end = if (endLabel == stopLabel) stop else automation.awaitControl(endLabel, editorMatches = hasPreview)
             val ending = SystemClock.elapsedRealtime()
-            fun announcement(action: String, event: AccessibilityEvent): Boolean =
-                event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
-                    event.text.any { it.toString() == action }
             if (delayPreviewWrite || delayFinalWrite) {
                 automation.executeAndWaitForEvent({
                     // This simulated editor responds after Selia's one-second acknowledgement deadline.
@@ -1716,15 +1729,18 @@ class FloatingDictationPowerInstrumentedTest {
             val changeReference = "$openingReference $czechReference"
             val auditCleanup = auditArguments.getString("lateLanguageCleanup") == "true"
             check(!auditCleanup || replayRoutingAudio) { "Replay identical samples for both cleanup settings" }
+            val rejectLivePreview = auditArguments.getString("rejectLivePreviewOverlay") == "true"
+            require(!rejectLivePreview || replayRoutingAudio && !auditCleanup)
             val changedSince = System.currentTimeMillis()
             record("late_language_change", opening + czech, stopLabel, englishPreview,
                 matchesFinal = { words ->
-                    if (auditCleanup) words.trim() == changeReference
+                    if (auditCleanup || rejectLivePreview) words.trim() == changeReference
                     else words.trim().startsWith(enReference) && " kácení bylo " in words &&
                         handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
-                }, routedReference = changeReference,
+                }, previewExpected = !rejectLivePreview, routedReference = changeReference,
                 routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null",
+                rejectLivePreview = rejectLivePreview)
             automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
             if (auditCleanup) {
                 val cleanupConfig = checkNotNull(configure)(true)
@@ -2322,26 +2338,37 @@ class FloatingDictationPowerInstrumentedTest {
         editorMatches: (AccessibilityNodeInfo) -> Boolean = { true },
     ): AccessibilityNodeInfo {
         val owner = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+        fun List<AccessibilityWindowInfo>.hasKeyboard() = any {
+            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !Rect().also(it::getBoundsInScreen).isEmpty
+        }
+        fun List<AccessibilityWindowInfo>.visibleControls() = asSequence()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .mapNotNull { it.root }
+            .filter { it.packageName?.toString() == owner && it.isVisibleToUser && it.isClickable }
+            .toList()
+
         return checkNotNull(withTimeoutOrNull(timeoutMs) {
             var node: AccessibilityNodeInfo?
             do {
                 val available = windows
-                val keyboard = available.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
-                    !Rect().also(it::getBoundsInScreen).isEmpty }
                 val editor = available.focusedTestEditor(editorOwner, editorId)
-                node = if (keyboard && editor != null && editorMatches(editor)) {
-                    val controls = available.asSequence()
-                        .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-                        .mapNotNull { it.root }
-                        .filter { it.packageName?.toString() == owner && it.isVisibleToUser && it.isClickable }
-                        .toList()
+                node = if (available.hasKeyboard() && editor != null && editorMatches(editor)) {
+                    val controls = available.visibleControls()
                     if (without != null && controls.any { it.contentDescription?.toString() == without }) null
                     else controls.firstOrNull { it.contentDescription?.toString() == label }
                 } else null
                 if (node == null) delay(100)
             } while (node == null)
             node
-        }) { "The test editor, required editor state, keyboard or floating control was unavailable for $label" }
+        }) {
+            val available = windows
+            val editor = available.focusedTestEditor(editorOwner, editorId)
+            val controls = available.visibleControls()
+            "Timed out waiting for $label. " +
+                "keyboard=${available.hasKeyboard()} editor=${editor != null} editorMatches=${editor?.let(editorMatches)} " +
+                "requestedControl=${controls.any { it.contentDescription?.toString() == label }} " +
+                "excludedControl=${without != null && controls.any { it.contentDescription?.toString() == without }}"
+        }
     }
 
     private suspend fun UiAutomation.verifyPasswordTransition(

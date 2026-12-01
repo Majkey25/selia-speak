@@ -471,7 +471,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     ?: throw IllegalArgumentException("No speech text")
                 rawText = transcript
                 val language = result.language ?: recognition.choice.language.orEmpty()
-                if (running.config.semanticEnabled && running.config.livePreview &&
+                if (running.config.semanticEnabled && running.config.livePreview && !running.previewWritesBlocked &&
                     !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
                     val previewWrite = running.fieldWork.withLock {
                         if (session !== running || running.keepOriginal?.isCompleted == true) return@withLock null
@@ -636,15 +636,24 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private suspend fun applyPreview(running: DictationSession, transcript: String? = null, cleanupLanguage: String? = null) {
         running.fieldWork.withLock {
-            if (session !== running || state != State.LISTENING) return
+            if (session !== running || state != State.LISTENING || running.previewWritesBlocked) return
             // A cleanup result can wait behind a raw write, which may have changed the hypothesis.
             val preview = if (transcript == null) running.cleanup.currentPreview() ?: return
             else cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: transcript
             val applied = applyDraft(running, preview)
             if (session !== running || state != State.LISTENING) return
+            if (applied == DraftWrite.REFUSED) {
+                val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
+                if (current != null && running.draft.canRestore(current)) {
+                    running.previewWritesBlocked = true
+                    running.cleanup.stopPreviews()
+                    if (running.orukeetPreview) running.stopPreviewInput()
+                    return
+                }
+            }
             when (applied) {
                 DraftWrite.PREVIEW_TOO_LONG -> if (running.orukeetPreview) running.stopPreviewInput()
-                DraftWrite.REJECTED, DraftWrite.TIMED_OUT -> {
+                DraftWrite.REFUSED, DraftWrite.REJECTED, DraftWrite.TIMED_OUT -> {
                     cancelSession()
                     resetTargetState()
                     toast(getString(R.string.target_lost))
@@ -657,7 +666,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private enum class DraftWrite { APPLIED, REJECTED, PREVIEW_TOO_LONG, TIMED_OUT }
+    private enum class DraftWrite { APPLIED, REFUSED, REJECTED, PREVIEW_TOO_LONG, TIMED_OUT }
     private enum class AckTimeout { REJECT, DICTATION, SETTLE_FOR_ROLLBACK }
 
     private suspend fun applyDraft(
@@ -702,7 +711,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         focusedField: () -> AccessibilityNodeInfo?,
         timeout: AckTimeout = AckTimeout.REJECT,
     ): DraftWrite {
-        if (!requestWrite(write, node, current)) return DraftWrite.REJECTED
+        if (!requestWrite(write, node, current)) return DraftWrite.REFUSED
         running?.pendingWrite = write
         return try {
             val applied = withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
@@ -1960,6 +1969,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     ) {
         val fieldWork = Mutex()
         var pendingWrite: PendingFieldWrite? = null
+        var previewWritesBlocked = false
         fun accepts(facts: FieldFacts): Boolean = pendingWrite?.accepts(facts) ?: draft.canRestore(facts)
         val input = Channel<ShortArray>(64)
         private val previewInput = AtomicReference(PreviewInput.OPEN)

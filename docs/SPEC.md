@@ -200,7 +200,11 @@ of its original eight-second window.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
 the visible draft while cleanup runs. The recording preview and this draft
-both use the same target checks. If an accepted write times out after Stop,
+both use the same target checks. If the editor refuses a live write and a
+fresh read confirms the same field, text and selection, capture continues
+without further preview writes. Stop still processes and inserts the final
+transcript using the normal target checks.
+If an accepted write times out after Stop,
 the service checks briefly for it in the same field and rolls back a matching
 late write before offering Copy. A provisional write that times out offers the
 recognized transcript. A rejected final write offers the finished text.

@@ -1625,6 +1625,29 @@ adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguage
 
 Use `-e lateLanguageCleanupKeyboard moveCaret` to run the caret-change case.
 
+#### Preserving a recording after the editor refuses a preview
+
+The paired Huawei YAL-L21 test used the same paced PCM, Android editor,
+Gboard, VoxLingua routes and one-shot ACTION_SET_TEXT refusal on Preview 18
+and the fixed build. Both runs had no default network and used USB power.
+The debug editor announced that it received and refused the live write.
+On Preview 18 the field and keyboard remained present but the Stop control
+disappeared. The fixed build kept Stop available and left the field and
+caret intact while it captured the rest of the clip. Stop selected Orukeet,
+inserted all 62 expected words and preserved Undo.
+
+The test helper now reports keyboard, editor, text predicate and overlay
+presence separately on timeout. A preceding acoustic run passed the
+bilingual and English checks once. Three more launches under the same test
+installation timed out before recording with the keyboard and editor
+present. Android reported the service as binding without a bound service
+on inspection. These launches produced no recognition result and do not
+reproduce the intermittent Preview 18 timeout before Stop.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e rejectLivePreviewOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Fluid Speech Pro clean mode
 
 The Huawei YAL-L21 ran the [pinned Fluid Speech Pro INT8 graphs](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/tree/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581)
