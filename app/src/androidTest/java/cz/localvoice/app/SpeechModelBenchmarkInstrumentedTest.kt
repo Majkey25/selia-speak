@@ -40,6 +40,65 @@ private val nonWord = Regex("[^\\p{L}\\p{M}\\p{N}]+")
 @RunWith(AndroidJUnit4::class)
 class SpeechModelBenchmarkInstrumentedTest {
     @Test
+    fun comparesFluidSpeechCleanAndVerbatim() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("fluidSpeechCleanProbe") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, "fluid-speech-pro-probe")
+        val digests = mapOf(
+            "encoder-model.int8.onnx" to "07ad77459bd3bb165c2c53e978ed1dfd64c6e129b18af2ec5ee38343be1d4451",
+            "encoder-model.clean.int8.onnx" to "cc9ffaba4d01f3ba4ca276aa7d8b38719266522b426ee093d7f60513823f5b2b",
+            "encoder-model.int8.onnx.data" to "d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c",
+            "decoder.int8.onnx" to "0bd3e225124a8a90373e500f62516270fd85fdf42237aa569489b232d21cac08",
+            "decoder.clean.int8.onnx" to "38b69847defd184b0b4924d161b70cf9b454a2ba2cdf776226f74acc519a7d84",
+            "decoder.int8.onnx.data" to "632c3cbf59d3e52d2f7f4dda3bf8e28c045f7a3bb3dbef0f44529ba63926efaa",
+            "joiner.int8.onnx" to "c0e995b659ed5e15fc0c38408ee56cd9a03e6d3329f304c32b9d5017c8cdd381",
+            "joiner.clean.int8.onnx" to "397e03c1de42926dc09a82ad0db3c65de92fb3600141bf5f0ab430a4161962f6",
+            "joiner.int8.onnx.data" to "7473427ab99417fae8cf7025ba11507cb5dcc223194bae2f79064dde0936d0af",
+            "vocab.txt" to "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        )
+        for ((file, expected) in digests) assertEquals(file, expected, sha256(File(directory, file)))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val correction = pinnedFixture(context, "fluid-speech-pro-probe/fluid-correction.wav",
+            "a5228405c608b568db904e91a27c9a9d1ede845eb7721269c34e81af288b9c37")
+        val rate = AudioCapture.SAMPLE_RATE
+        val clips = listOf("en" to english, "cs" to czech,
+            "en_cs" to (english + FloatArray(rate / 2) + czech), "spoken_correction" to correction)
+        for (clean in listOf(false, true)) {
+            val variant = if (clean) ".clean" else ""
+            fun path(name: String) = File(directory, "$name$variant.int8.onnx").path
+            val started = SystemClock.elapsedRealtime()
+            val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = rate, featureDim = 128),
+                modelConfig = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = path("encoder-model"), decoder = path("decoder"), joiner = path("joiner"),
+                    ),
+                    tokens = File(directory, "vocab.txt").path, modelType = "nemo_transducer", numThreads = 2,
+                ),
+            ))
+            try {
+                Log.i(TAG, "fluid_load clean=$clean load_ms=${SystemClock.elapsedRealtime() - started} pss_kib=${Debug.getPss()}")
+                for ((name, audio) in clips) {
+                    val decodeAt = SystemClock.elapsedRealtime()
+                    val stream = recognizer.createStream()
+                    val text = try {
+                        stream.acceptWaveform(audio, rate)
+                        recognizer.decode(stream)
+                        recognizer.getResult(stream).text
+                    } finally {
+                        stream.release()
+                    }
+                    assertTrue("Empty Fluid Speech output in $name", text.isNotBlank())
+                    Log.i(TAG, "fluid_decode clean=$clean case=$name decode_ms=${SystemClock.elapsedRealtime() - decodeAt} text=$text")
+                }
+            } finally {
+                recognizer.release()
+            }
+        }
+    }
+
+    @Test
     fun measureSelectedRecognizersOnPinnedCases() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("ASR benchmark is opt-in", arguments.getString("asrBenchmark") == "true")
@@ -704,8 +763,11 @@ class SpeechModelBenchmarkInstrumentedTest {
         return WordEdits(substitutions, deletions, insertions).also { check(it.total == cost[reference.size][hypothesis.size]) }
     }
 
-    private fun sha256(file: File): String =
-        MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.forEachBlock { bytes, count -> digest.update(bytes, 0, count) }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     private fun format(value: Double): String = String.format(Locale.ROOT, "%.4f", value)
 

@@ -1556,7 +1556,7 @@ restart. The service cancelled when the keyboard disappeared, and the
 editor never received the cleaned result. The device logs do not establish
 why the keyboard process died. The same debug APK passed the next repeat
 with the full bilingual result in 47.950 seconds after Stop and successful
-Undo. Losing the keyboard during processing remains a separate failure case.
+Undo. See [final insertion with the keyboard hidden](#final-insertion-with-the-keyboard-hidden).
 
 The paired native benchmark used a ten-second English window and a six-second
 Czech window. It kept the model files verified, alternated the order of the
@@ -1569,6 +1569,60 @@ required the selected model, language and complete result to agree.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e voxLinguaCheck true -e reuseFinalDetectorBenchmark true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Final insertion with the keyboard hidden
+
+On Huawei YAL-L21, the test used paced PCM on USB power with no active
+network. It used the real accessibility overlay, Gboard and the test editor.
+After Stop and the complete provisional write, the test hid Gboard. The
+Preview 16 service cancelled the session before the final write. The fixed
+service wrote all 62 normalized reference words to the same focused field
+while Gboard stayed hidden. The write took 49.025 seconds after Stop,
+including 13.158 seconds of Qwen3 1.7B initialization and 21.977 seconds of
+generation. The test reopened Gboard and used Undo to restore the original
+text and caret. The English control kept all 68 words and passed Undo.
+A second run moved the caret while Gboard was hidden. Upon reopening it, the
+editor still held the provisional text and the moved caret. The overlay
+returned to Ready without a final write or an Undo action.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e lateLanguageCleanup true -e lateLanguageCleanupPhases true -e lateLanguageCleanupKeyboard hide -e semanticModel qwen3-17b-editing -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Use `-e lateLanguageCleanupKeyboard moveCaret` to run the caret-change case.
+
+#### Fluid Speech Pro clean mode
+
+The Huawei YAL-L21 ran the [pinned Fluid Speech Pro INT8 graphs](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/tree/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581)
+through Selia's bundled sherpa-onnx, offline on USB power. The probe verifies
+the graph, shared weight, vocabulary and fixture hashes. It opens each
+variant once with two threads and decodes each clip once in the same order.
+The times start after model load and include stream creation and waveform
+submission. They exclude capture, routing, editor insertion and any separate
+text-editing model.
+
+| Input PCM | Verbatim | Clean | Observed result |
+|---|---:|---:|---|
+| English quote | 2,415 ms | 2,582 ms | Both retained all words. Clean inserted a sentence break. |
+| Czech tree-felling sentence | 4,353 ms | 4,577 ms | Both produced the same complete sentence, including `naplánováno na úterý`. |
+| English, 500 ms pause, Czech | 5,785 ms | 6,074 ms | Both omitted the entire English passage. |
+| Synthetic spoken weekday correction | 2,893 ms | 3,077 ms | Clean removed the leading `Um` and retained both Tuesday and Wednesday. |
+
+Model opens took 1,408 ms and 2,918 ms in that order. This small pilot
+establishes native compatibility and one instance of filler removal.
+Production pause segmentation, spontaneous language changes, latency
+distribution, peak memory and energy remain unmeasured.
+
+Stage the pinned `parakeet-en.wav` and `parakeet-cs.wav` in the app's `files`
+directory. Stage the sherpa INT8 graphs, corresponding `.data` files and
+`vocab.txt` under `files/fluid-speech-pro-probe`. The fourth fixture,
+`fluid-correction.wav`, was spoken by SAPI Microsoft David Desktop at rate
+−1 and resampled with FFmpeg to mono 16 kHz PCM16 using bit-exact WAV output.
+The exact script input is `Um, the meeting is on Tuesday. No, actually Wednesday.`
+
+```powershell
+adb -s DEVICE shell am instrument -w -e fluidSpeechCleanProbe true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesFluidSpeechCleanAndVerbatim' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 #### Recovering the original after a bilingual cleanup failure
