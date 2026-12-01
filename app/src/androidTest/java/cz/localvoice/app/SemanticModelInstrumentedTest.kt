@@ -236,7 +236,9 @@ class SemanticModelInstrumentedTest {
         val alternateId = "gemma-4-e2b".takeIf { arguments.getString("cleanupFidelityGemma") == "true" }
         val alternate = alternateId?.let { CLEANUP_CANDIDATES.getValue(it) }
         val inspectEcho = arguments.getString("cleanupFidelityInspectEcho") == "true"
+        val inspectLoss = arguments.getString("cleanupFidelityInspectLoss") == "true"
         require(!inspectEcho || alternate != null)
+        require(!inspectLoss || (!copyOriginal && !numberedSentences && !shortChunks && alternate == null))
         require(listOf(copyOriginal, numberedSentences, shortChunks, alternate != null).count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
@@ -329,7 +331,7 @@ class SemanticModelInstrumentedTest {
                 correctedPhrase = "na oběd bude polévka a chleba").takeIf { sparseSentences || shortChunks || alternate != null },
         )
         val selected = when {
-            inspectEcho -> cases.filter { it.id == "long_czech" }
+            inspectEcho || inspectLoss -> cases.filter { it.id == "long_czech" }
             numberedSentences -> cases.filter { it.id.startsWith("long_czech") || it.id == "english_homophone" }
             else -> cases
         }
@@ -357,6 +359,7 @@ class SemanticModelInstrumentedTest {
                             listOf("production" to production, "short_chunks" to production)
                         shortChunks -> listOf("short_chunks" to production)
                         alternateId != null -> listOf(alternateId to production)
+                        inspectLoss -> listOf("production" to production)
                         else -> listOf("production" to production, "full_passage" to candidate)
                     }
                     for ((mode, config) in if (index % 2 == 0) modes else modes.asReversed()) {
@@ -376,6 +379,12 @@ class SemanticModelInstrumentedTest {
                                         JSONObject().put("op", "append").put("text", revised).toString()
                                     } else engine.createConversation(config).use { it.generateText(request) }
                                     val fields = parseSemanticFields(output)
+                                    if (inspectLoss && position == 0) {
+                                        val text = fields.getValue("text")
+                                        Log.i("SeliaSpeakQA", "passage_loss offset=${chunk.indexOf(text)} " +
+                                            "equal_prefix_chars=${chunk.commonPrefixWith(text).length} " +
+                                            "equal_suffix_chars=${chunk.commonSuffixWith(text).length} response=$output")
+                                    }
                                     if (inspectEcho && position > 0) {
                                         val payload = JSONObject(request)
                                         val tail = payload.getString("draft_tail").trim()
@@ -409,7 +418,7 @@ class SemanticModelInstrumentedTest {
                         Log.i("SeliaSpeakQA", "passage_result case=${case.id} mode=$mode chars=${result.length} " +
                             "expected_words=${words.split(' ').size} word_edits=$edits matched=$matched repaired=$repaired " +
                             "wall_ms=${SystemClock.elapsedRealtime() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
-                        if (mode != "production" && (sparse == null || mode == "sparse_sentences") && !matched) {
+                        if ((inspectLoss || mode != "production") && (sparse == null || mode == "sparse_sentences") && !matched) {
                             failures += "${case.id}: $edits word edits; ${result.length} chars"
                         }
                     }

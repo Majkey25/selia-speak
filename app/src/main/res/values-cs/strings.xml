@@ -239,6 +239,8 @@
     <string name="copy_result_title">Zkopírovat výsledek diktování?</string>
     <string name="copy_result_message">Výsledek nebyl vložen. Kopírování ho předá systémové schránce. Tento náhled se za minutu zavře.</string>
     <string name="copy_result">Kopírovat</string>
+    <string name="copy_edited_result">Kopírovat úpravu</string>
+    <string name="copy_original_transcript">Kopírovat původní</string>
     <string name="dictation_processing">Lokální model stále zpracovává přepis.</string>
     <string name="dictation_model_required">Nejdříve vyberte a nainstalujte model.</string>
     <string name="dictation_microphone_required">Povolte mikrofon v Selia Speak.</string>

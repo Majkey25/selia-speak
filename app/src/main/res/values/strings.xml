@@ -239,6 +239,8 @@
     <string name="copy_result_title">Copy the dictation result?</string>
     <string name="copy_result_message">The result was not inserted. Copying shares it with the system clipboard. This preview closes after one minute.</string>
     <string name="copy_result">Copy</string>
+    <string name="copy_edited_result">Copy edited</string>
+    <string name="copy_original_transcript">Copy original</string>
     <string name="dictation_processing">The local model is still processing.</string>
     <string name="dictation_model_required">Choose and install a model first.</string>
     <string name="dictation_microphone_required">Allow microphone access in Selia Speak.</string>

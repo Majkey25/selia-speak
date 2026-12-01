@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import android.view.View
 import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -40,6 +41,43 @@ class ClipboardFallbackTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("approved transcript", clipboard.primaryClip?.getItemAt(0)?.text)
             assertTrue(clipboard.primaryClip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun fallbackLetsTheUserCopyEitherEditedOrOriginalText() {
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val original = "First sentence.\nSecond sentence."
+        val edited = "First sentence."
+        val looper = shadowOf(Looper.getMainLooper())
+        clipboard.setPrimaryClip(ClipData.newPlainText("existing", "keep me"))
+        try {
+            service.offerCopy(edited, original)
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val copyOriginal = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            assertEquals(service.getString(R.string.copy_original_transcript), copyOriginal?.text?.toString())
+            assertEquals("keep me", clipboard.primaryClip?.getItemAt(0)?.text)
+            copyOriginal.performClick()
+            looper.idle()
+            assertEquals(original, clipboard.primaryClip?.getItemAt(0)?.text)
+            assertTrue(clipboard.primaryClip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+
+            service.offerCopy(edited, original)
+            val copyEdited = ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE)
+            assertEquals(service.getString(R.string.copy_edited_result), copyEdited.text.toString())
+            copyEdited.performClick()
+            looper.idle()
+            assertEquals(edited, clipboard.primaryClip?.getItemAt(0)?.text)
+            assertTrue(clipboard.primaryClip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+
+            service.offerCopy(edited, edited)
+            val same = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals(View.GONE, same.getButton(AlertDialog.BUTTON_NEUTRAL).visibility)
+            assertEquals(service.getString(R.string.copy_result), same.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
         } finally {
             controller.destroy()
         }

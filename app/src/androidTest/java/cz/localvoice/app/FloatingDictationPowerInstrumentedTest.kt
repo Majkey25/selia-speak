@@ -70,6 +70,8 @@ class FloatingDictationPowerInstrumentedTest {
         require(kind in setOf("input", "textarea", "rich", "textbox"))
         val retryReplay = args.getString("webDictationRetryReplay") == "true"
         require(!retryReplay || kind == "input")
+        val copyOriginal = args.getString("webDictationCopyOriginal") == "true"
+        require(!copyOriginal || (kind == "rich" && language == "en"))
         val copyOnly = kind != "input"
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -89,16 +91,21 @@ class FloatingDictationPowerInstrumentedTest {
         val ready = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
         val fixture = when {
+            copyOriginal -> pinnedFixture(context, "raw-english-restart.wav",
+                "c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab")
             !retryReplay -> pinnedFixture(context, "parakeet-$language.wav", if (czech) PARAKEET_CZECH_SHA256 else PARAKEET_ENGLISH_SHA256)
             czech -> pinnedFixture(context, "retry-cs.wav", "a5aa8122ec9a41826e34ed9a8ebc8954db1f36fe75aed1cfb86dd22c44bc7588")
             else -> pinnedFixture(context, "retry-en.wav", "f0a382fce7658e5fa519a36e9def206e9b38bef00d21356239fe8adbbb6c0c4e")
         }
-        val playback = if (czech && !retryReplay) {
-            FloatArray(fixture.size) { (fixture[it] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f) }
-        } else fixture
+        val playback = when {
+            copyOriginal -> FloatArray(AudioCapture.SAMPLE_RATE / 2) + fixture + FloatArray(AudioCapture.SAMPLE_RATE)
+            czech && !retryReplay -> FloatArray(fixture.size) { (fixture[it] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f) }
+            else -> fixture
+        }
         val replayFinished = CompletableDeferred<Unit>()
-        val replay = if (retryReplay) {
-            val pcm = ShortArray(fixture.size) { (fixture[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
+        val replay = if (retryReplay || copyOriginal) {
+            val pcm = if (copyOriginal) publicFixturePcm16(playback)
+            else ShortArray(fixture.size) { (fixture[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
             var offset = 0
             val deliver: (ShortArray) -> Unit = { chunk ->
                 val count = minOf(chunk.size, pcm.size - offset)
@@ -112,8 +119,10 @@ class FloatingDictationPowerInstrumentedTest {
         val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
             val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
-            SpeakSettings.save(context, SpeakSettings.load(context).copy(
-                enabled = true, livePreview = true, activeModelId = englishModel, language = null, semanticEnabled = false,
+            val current = SpeakSettings.load(context)
+            SpeakSettings.save(context, current.copy(
+                enabled = true, livePreview = true, activeModelId = englishModel, language = null, semanticEnabled = copyOriginal,
+                semanticModelId = if (copyOriginal) ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID else current.semanticModelId,
                 routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
                 routes = mapOf("en" to englishModel, "cs" to ModelCatalog.ORUKEET_MODEL_ID),
                 routingAutomaticFallback = false, routingFallbackOnLanguageChange = false,
@@ -187,12 +196,26 @@ class FloatingDictationPowerInstrumentedTest {
             val previewMs = if (copyOnly || previewFailure != null) null else SystemClock.elapsedRealtime() - started
             val stopped = SystemClock.elapsedRealtime()
             automation.tap(stop)
+            val finalRoute = "final model=$model language=$language"
+            // Read the route before native cleanup can rotate the log buffer.
+            if (copyOriginal) automation.awaitRoutingLog(logSince, finalRoute, timeoutMs = 20_000)
             val (words, resultAt) = if (copyOnly) {
-                val dialog = automation.awaitCopyDialog(context.getString(R.string.copy_result_title), 30_000)
+                val dialog = automation.awaitCopyDialog(context.getString(R.string.copy_result_title),
+                    if (copyOriginal) 60_000 else 30_000)
                 val shown = SystemClock.elapsedRealtime()
                 val message = dialog.findAccessibilityNodeInfosByViewId("android:id/message").single().text.toString()
-                val cancel = context.getString(android.R.string.cancel)
-                automation.tap(dialog.findAccessibilityNodeInfosByText(cancel).first { it.text?.toString() == cancel })
+                if (copyOriginal) {
+                    fun checkCopyButton(id: String, label: Int) {
+                        val button = dialog.findAccessibilityNodeInfosByViewId(id).single()
+                        val expected = context.getString(label)
+                        check(button.isVisibleToUser && expected.equals(button.text?.toString(), ignoreCase = true)) {
+                            "Expected visible copy action '$expected', found '${button.text}' (visible=${button.isVisibleToUser})"
+                        }
+                    }
+                    checkCopyButton("android:id/button1", R.string.copy_edited_result)
+                    checkCopyButton("android:id/button3", R.string.copy_original_transcript)
+                }
+                automation.tap(dialog.findAccessibilityNodeInfosByViewId("android:id/button2").single())
                 message.substringAfter("\n\n", "").wordsOnly() to shown
             } else {
                 val undoButton = automation.awaitControl(undo, editorOwner = owner, editorId = null,
@@ -203,8 +226,9 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.awaitControl(ready, without = undo, editorOwner = owner, editorId = null, editorMatches = ::restored)
                 result to shown
             }
-            automation.awaitRoutingLog(logSince, "final model=$model language=$language")
+            if (!copyOriginal) automation.awaitRoutingLog(logSince, finalRoute)
             val reference = when {
+                copyOriginal -> "cancel the appointment"
                 retryReplay && czech -> "Epocha tří království byla jednou z nejkrvavějších epoch v historii starověké Číny, kdy zemřelo tisíce lidí v boji o získání trůnu ve velkém paláci v Si-anu.".wordsOnly()
                 retryReplay -> "Since 1966 the Sundarbans have been a wildlife sanctuary, and it is estimated that there are now 400 Royal Bengal tigers and about 30,000 spotted deer in the area.".wordsOnly()
                 czech -> CZECH_REFERENCE.wordsOnly()
@@ -226,6 +250,8 @@ class FloatingDictationPowerInstrumentedTest {
                 check(retryLog?.await() == true) { "No preview route was recovered in the retry window" }
                 // These two fixtures reproduce routing misses. Use the original build's word edits as the quality ceiling.
                 check(edits <= if (czech) 8 else 18) { "Retry increased the final word edit count: $edits" }
+            } else if (copyOriginal) {
+                check(edits == 0) { "Expected the cleaned quote in the copy preview" }
             } else {
                 check(edits <= if (czech) 2 else 1) { "Unexpected word edit count: $edits" }
             }

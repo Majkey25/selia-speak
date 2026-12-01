@@ -6040,6 +6040,13 @@ returned a valid `append` with 272 characters for the first chunk and
 102 word edits against the 152-word reference. This locates the loss in
 the first model response.
 
+A replay of that first Qwen response confirmed that it starts with the
+end of the second sentence, then jumps to the Wednesday passage. It
+changes the first retained word and skips complete intervening sentences.
+The response is neither an exact substring nor an exact prefix of the
+input. This check captures the response to the fixed synthetic fixture
+before the app assembles the draft.
+
 The paired test used the same loaded GPU engine, production edit
 application, and alternating prompt order. Explicit instructions to
 preserve every sentence produced 87 characters and 142 word edits on the
@@ -6136,6 +6143,8 @@ To repeat the Gemma comparison, stage the pinned export as
 `files/cleanup-candidates/gemma-4-e2b.litertlm` and add
 `-e cleanupFidelityGemma true`. Add `-e cleanupFidelityInspectEcho true`
 to select the original Czech case and report the exact echo check.
+Add `-e cleanupFidelityInspectLoss true` to the default Qwen command to
+inspect the first response to the synthetic Czech passage.
 These probes are available only in the instrumentation suite.
 
 #### Contextual cleanup through the floating microphone
@@ -8221,6 +8230,22 @@ in a password field. The debug app APK SHA-256 was
 `752f0cc568b2675c57514f74c40f3ab18f3921224b510e586db4bd3acaf8d48b`.
 These are single public utterances repeated through the phone speaker.
 Another English attempt timed out before confirming live insertion.
+
+With cleanup enabled, a separate offline Huawei test replayed the pinned
+`raw-english-restart.wav` into the capture path. VoxLingua selected
+Zipformer English, and Qwen3 1.7B reduced the spoken literal request to
+the requested phrase with zero word edits. The formatted WebView opened
+the secure Copy dialog 31.486 s after Stop and exposed **Copy edited**
+and **Copy original**. Cancel preserved the field value and markup.
+The phone check did not change the clipboard. The JVM regression verifies
+both explicit copy actions, exact text, and the sensitive clipboard flag.
+
+Stage the fixture as in the external-editor cleanup test and enable the
+accessibility service after the test starts on Huawei.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationEditor rich -e webDictationCopyOriginal true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesDictationIntoALocalWebEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 #### Repeating the WebView check in a separate app
 

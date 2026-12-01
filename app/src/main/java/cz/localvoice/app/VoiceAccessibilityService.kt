@@ -541,7 +541,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                 committed = applied == DraftWrite.APPLIED
                 if (!committed) {
                     restoreSessionDraft(running)
-                    if (session === running && finalText.isNotBlank()) offerCopy(finalText)
+                    if (session === running && finalText.isNotBlank()) {
+                        offerCopy(finalText, originalTranscript = raw.takeIf { running.config.semanticEnabled })
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -2050,14 +2052,20 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (state == State.PLACING) bubble.contentDescription = getString(R.string.appearance_move_microphone)
     }
 
-    internal fun offerCopy(text: String) {
+    internal fun offerCopy(text: String, originalTranscript: String? = null) {
         dismissCopy()
+        val original = originalTranscript?.takeIf { it.isNotBlank() && it != text }
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.copy_result_title)
             .setMessage(getString(R.string.copy_result_message) + "\n\n" + text)
             .setIcon(R.drawable.ic_copy)
-            .setPositiveButton(R.string.copy_result) { _, _ -> copy(text) }
+            .setPositiveButton(if (original == null) R.string.copy_result else R.string.copy_edited_result) { _, _ -> copy(text) }
             .setNegativeButton(android.R.string.cancel, null)
+            .apply {
+                if (original != null) {
+                    setNeutralButton(R.string.copy_original_transcript) { _, _ -> copy(original) }
+                }
+            }
             .create()
         copyDialog = dialog
         dialog.setOnDismissListener {
