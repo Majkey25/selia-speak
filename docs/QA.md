@@ -4892,6 +4892,64 @@ adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpu
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_corpus '
 ```
 
+#### Retrying a refused route and testing automatic fallback
+
+The Preview 33 source build reproduced the refused Czech recording with
+the production speech gate and detector windows on Huawei. VoxLingua
+labeled the opening `sl`. The last four, six, and eight seconds returned
+`no`, `mn`, and `sl`, respectively. Whisper Base returned `bg` for its
+opening window. Each label was unconfigured in this test.
+
+The native probe ran all 24 pinned Czech and English inputs plus 12
+genuine Slovak and 12 genuine Slovenian controls. It used the same
+playback gain cap as the routed editor corpus, converted samples to
+PCM16, and added one second of silence. All 48 inputs passed speech
+admission. Each suffix candidate affects only a VoxLingua opening that
+has no assigned route.
+
+| Policy | Czech correctly routed | English correctly routed | Unconfigured recordings assigned an enabled route |
+| --- | ---: | ---: | ---: |
+| VoxLingua opening | 10/12 | 12/12 | 0/24 |
+| VoxLingua plus a 4, 6, or 8 second suffix | 11/12 | 12/12 | 0/24 |
+| Whisper Base opening | 8/12 | 12/12 | 1/24 |
+
+All three suffix lengths recovered the same other Czech clip
+`cs-9505050723297396822.wav`. Whisper Base also failed to recover either
+VoxLingua refusal and assigned one Slovak control to Czech. Median
+inference time with loaded detectors was 313 ms for the VoxLingua opening
+and 641 ms for Whisper Base. The extra VoxLingua suffix checks took
+median 121, 183, and 249 ms.
+
+A separate editor comparison enabled the existing Orukeet automatic
+fallback for `cs-4844243567685415206.wav`. The final label stayed Slovenian
+on both paths. Automatic Orukeet showed provisional text and committed
+after Stop in 2.412 s with 6 edits over 16 reference words on digital PCM.
+The speaker-to-microphone take committed after 2.089 s with 14 edits over
+16 words. The English control stayed on Zipformer in both runs. Undo
+restored the text and caret after all four insertions. The option
+prevented a discarded recording, while the acoustic Czech transcript
+still had substantial errors. Both editor invocations passed the route,
+insertion and Undo checks on USB with no active default network. The
+speaker run used media volume 10 of 15.
+
+Use the pinned bilingual benchmark and prepare `files/routing-unconfigured`
+from the same FLEURS revision. Select the first 12 distinct male sentence
+IDs from each of the `sk_sk` and `sl_si` development splits in SHA-256
+basename order, keeping source sample counts from 64,000 through 224,000.
+Convert with the same bitexact settings and write `cases.tsv` in Slovak
+then Slovenian order. The manifest SHA-256 is
+`c89691153e8800ec89e7fa7d98e315161fb63a3de2b0b0d48cf06ba58d3bf325`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e finalLanguageWindowProbe true -e routingControlsSha256 c89691153e8800ec89e7fa7d98e315161fb63a3de2b0b0d48cf06ba58d3bf325 -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesFinalLanguageWindowsAfterRoutingRefusal' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpus true -e routedCorpusFallback true -e routedPcmReplay true -e routedCorpusFixtures 'cs-4844243567685415206.wav,en-5381110210154713971.wav' -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `routedPcmReplay` for the microphone path. The probe APK SHA-256 was
+`a0ebe08ce6aad426690974797168f89af79400d6a735101c24da4cfd0c4746bd`.
+The editor test APK SHA-256 was
+`9fb147e0403b69aa89eb449ec5f34f1eba84f2789088cf4f957ef2d787e2d311`.
+
 #### Short English opening with Zipformer
 
 On the Huawei, the pinned 57-clip detector probe labeled 18/24 English

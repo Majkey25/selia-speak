@@ -40,6 +40,62 @@ private val nonWord = Regex("[^\\p{L}\\p{M}\\p{N}]+")
 @RunWith(AndroidJUnit4::class)
 class SpeechModelBenchmarkInstrumentedTest {
     @Test
+    fun comparesFinalLanguageWindowsAfterRoutingRefusal() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("finalLanguageWindowProbe") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val controlDirectory = File(context.filesDir, "routing-unconfigured")
+        val expectedHash = requireNotNull(arguments.getString("routingControlsSha256"))
+        assertEquals("Unconfigured-language controls", expectedHash, sha256(File(controlDirectory, "cases.tsv")))
+        val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark")) +
+            loadCases(controlDirectory, mapOf("sk" to 12, "sl" to 12))
+        val gate = SpeechGate()
+        val rate = AudioCapture.SAMPLE_RATE
+        val inputs = cases.associateWith { case ->
+            val peak = case.samples.maxOf(::abs)
+            check(peak > 0f)
+            val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
+            val pcm = publicFixturePcm16(FloatArray(case.samples.size + rate) { (case.samples.getOrNull(it) ?: 0f) * gain })
+                .normalizedPcm16()
+            val bounds = gate.findSpeechRange(pcm, rate) ?: recoverQuietSpeech(context, pcm)
+            bounds?.let { CapturedSpeech(pcm, it) }
+        }
+        val configured = setOf("cs", "en")
+        for (detectorId in listOf(ModelCatalog.VOXLINGUA_MODEL_ID, "whisper-base-lid")) {
+            val spec = checkNotNull(ModelCatalog.byId(detectorId))
+            checkNotNull(repository.acquireVerified(spec)).use {
+                SpeechLanguageDetector(context, spec).use { detector ->
+                    if (spec.family == ModelFamily.VOXLINGUA) detector.prepareVoxLingua()
+                    for ((case, speech) in inputs) {
+                        val fields = "id=$detectorId fixture=${case.name} expected=${case.language}"
+                        if (speech == null) {
+                            Log.i(TAG, "final_window $fields gate=rejected")
+                            continue
+                        }
+                        fun measure(window: String, range: IntRange): String? {
+                            val clock = SystemClock.elapsedRealtime()
+                            val label = detector.detect(speech.samples.copyOfRange(range.first, range.last + 1))
+                            Log.i(TAG, "final_window $fields window=$window label=$label " +
+                                "start=${range.first} samples=${range.last - range.first + 1} ms=${SystemClock.elapsedRealtime() - clock}")
+                            return label
+                        }
+                        val opening = speech.routingRange(spec)
+                        val label = measure("opening", opening)
+                        if (label in configured || spec.family != ModelFamily.VOXLINGUA) continue
+                        val start = speech.bounds.routingStart
+                        val end = minOf(start + speech.bounds.routingSamples, speech.bounds.routingEndLimit)
+                        for (seconds in listOf(4, 6, 8)) {
+                            if (end - start <= seconds * rate) continue
+                            measure("suffix$seconds", (end - seconds * rate) until end)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesFluidSpeechCleanAndVerbatim() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fluidSpeechCleanProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

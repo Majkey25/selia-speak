@@ -1040,7 +1040,10 @@ class FloatingDictationPowerInstrumentedTest {
         if (arguments.getString("routedCzechEndingAudit") == "true") {
             require(!czechModel.streaming) { "The ending audit requires a batch Czech speech model" }
         }
-        checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId))
+        val corpusFallback = arguments.getString("routedCorpusFallback") == "true"
+        require(!corpusFallback || arguments.getString("routedOverlayCorpus") == "true")
+        checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId),
+            fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback })
     }
 
     @Test
@@ -1982,8 +1985,11 @@ class FloatingDictationPowerInstrumentedTest {
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             if (routingLogAfterEnd != null) {
+                val alternate = if (routedCorpus && config.routingAutomaticFallback) {
+                    "final model=${config.routingFallbackModelId} language=null"
+                } else null
                 val matched = automation.awaitRoutingLog(logStart, routingLogAfterEnd,
-                    timeoutMs = if (routedCorpus) 800 else 5_000, required = !routedCorpus)
+                    timeoutMs = if (routedCorpus) 800 else 5_000, required = !routedCorpus, alternative = alternate)
                 if (routedCorpus) {
                     Log.i("SeliaSpeakQA", "routed_corpus fixture=$language route_matched=$matched undo_restored=true")
                     if (!matched) routedMismatches += "${language}_route"
