@@ -721,7 +721,7 @@ class SemanticModelInstrumentedTest {
                 backend = Backend.GPU(),
                 maxNumTokens = contextLimit ?: 4_096,
                 cacheDir = cache,
-            )).use { engine ->
+            )).use engineUse@{ engine ->
                 val beforeInitPss = Debug.getPss()
                 val initCpu = Process.getElapsedCpuTime()
                 val initStarted = SystemClock.elapsedRealtime()
@@ -729,6 +729,11 @@ class SemanticModelInstrumentedTest {
                 Log.i("SeliaSpeakQA", "$label verify_ms=$verifyMs init_ms=${SystemClock.elapsedRealtime() - initStarted} " +
                     "init_cpu_ms=${Process.getElapsedCpuTime() - initCpu} " +
                     "before_init_pss_kib=$beforeInitPss init_pss_kib=${Debug.getPss()}")
+                if (arguments.getString("cleanupFullContext") == "true") {
+                    requireNotNull(contextLimit) { "Select the context window explicitly for the full-context comparison" }
+                    measureFullCleanupContext(engine, config, label)
+                    return@engineUse
+                }
 
                 suspend fun edit(
                     name: String,
@@ -795,6 +800,83 @@ class SemanticModelInstrumentedTest {
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun measureFullCleanupContext(engine: Engine, config: ConversationConfig, label: String) {
+        val older = "Starší záznam o rozpočtu zůstává uzavřený. Schválenou částku ani číslo jednací už v nové poznámce neměníme.\n"
+        val tail = listOf(
+            "Předávku vybavení provedeme v úterý v místnosti B-217.",
+            "Klíče vyzvedne Jana u správce budovy mezi osmou a devátou hodinou.",
+            "Každý pracovník podepíše seznam věcí, které si převzal.",
+            "Při kontrole označíme poškozené součásti a odložíme je do uzamykatelné skříně vedle dveří.",
+            "Fotografie pošleme technikovi, až bude seznam doplněný.",
+            "Počet krabic zapíšeme zvlášť, protože některé obsahují náhradní kabely a adaptéry.",
+            "Na stole zůstane rezervní sada pro středeční školení.",
+            "Použité obaly roztřídíme do označených nádob.",
+            "Pokud něco chybí, doplníme zprávu o číslo položky a krátký popis.",
+            "Po podpisu závěrečného protokolu uložíme jednu kopii do společné složky a druhou předáme vedoucí směny.",
+            "Dveře na konci směny zamkneme a odchod zapíšeme do knihy návštěv.",
+            "Úkoly pro další den si rozepíšeme ráno na poradě.",
+        ).joinToString(" ")
+        val addition = listOf(
+            "V den předávky necháme u vchodu volný prostor pro dodávku.",
+            "Řidič zavolá správci deset minut před příjezdem, aby mohl otevřít závoru.",
+            "Technik přinese vozík a zkontroluje, jestli je náklad bezpečně upevněný.",
+            "Pracovníci nejdřív přenesou menší balíky do skladu a zbytek nechají na paletě.",
+            "Všechny položky přepočítají podle seznamu a odchylky zapíší do stejného protokolu.",
+            "Obálku s doklady předají Janě, která doplní jméno řidiče a čas příjezdu.",
+            "Pokud bude pršet, odsunou kontrolu dokumentů do chodby a paletu zakryjí nepromokavou plachtou.",
+            "Po dokončení práce zkontrolují, že na rampě nezůstaly žádné obaly ani nářadí.",
+            "Klíče vrátí správci a kopii protokolu založí do složky k průvodním dokladům.",
+            "Na závěr vedoucí směny potvrdí, že odvoz může pokračovat podle původního plánu.",
+        ).joinToString(" ")
+        val correction = "V předchozím záznamu oprav číslo místnosti B-217 na B-219. Doplň také následující text. "
+        fun identifiers(first: Int) = (first until first + 80).joinToString(" ") { number ->
+            "K${number}F${number * 7 % 89 + 10}-R${number * 13 % 87 + 11}"
+        }
+        val previousIds = older + identifiers(101)
+        val literal = identifiers(301)
+        data class FullEdit(val name: String, val previous: String, val speech: String, val kept: String, val added: String)
+        val cases = listOf(
+            FullEdit("cs_full_tail_correction", older + tail, correction + addition,
+                older + tail.replace("B-217", "B-219"), addition),
+            FullEdit("cs_full_literal_append", previousIds, "Napiš doslova slova \"$literal\".", previousIds, literal),
+        )
+        for (case in cases) {
+            val request = SemanticDraft.request(case.previous, case.speech, "cs")
+            val tailBytes = case.previous.substring(request.tailStart).toByteArray().size
+            val speechBytes = case.speech.toByteArray().size
+            assertTrue("The test must exercise both input limits and keep an earlier draft prefix",
+                request.tailStart > 0 && tailBytes in 900..1_000 && speechBytes in 900..1_000)
+            var generations = 0
+            var highWaterTokens = 0
+            val started = SystemClock.elapsedRealtime()
+            val result = try {
+                SemanticDraft.edit(case.previous, case.speech, "cs") { json ->
+                    generations++
+                    engine.createConversation(config).use { conversation ->
+                        try {
+                            conversation.generateText(json)
+                        } finally {
+                            highWaterTokens = maxOf(highWaterTokens, runCatching { conversation.getTokenCount() }.getOrDefault(0))
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.i("SeliaSpeakQA", "$label full_case=${case.name} tail_bytes=$tailBytes spoken_bytes=$speechBytes " +
+                    "generations=$generations used_tokens=$highWaterTokens ms=${SystemClock.elapsedRealtime() - started} " +
+                    "error=${error.javaClass.simpleName}")
+                continue
+            }
+            val hash = MessageDigest.getInstance("SHA-256").digest(result.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            Log.i("SeliaSpeakQA", "$label full_case=${case.name} tail_bytes=$tailBytes spoken_bytes=$speechBytes " +
+                "generations=$generations used_tokens=$highWaterTokens ms=${SystemClock.elapsedRealtime() - started} " +
+                "kept=${result.startsWith(case.kept)} added=${result.endsWith(case.added)} " +
+                "exact=${result == case.kept + " " + case.added} output_sha256=$hash")
         }
     }
 

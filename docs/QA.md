@@ -1730,6 +1730,43 @@ each uses the isolated cache and logs output hashes and expected-match flags.
 adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresGpuCleanupPhases' -e cleanupPhaseProbe true -e cleanupContextWindow 2048 -e semanticModel qwen3-17b-editing com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Full dictation with a nearly full draft tail
+
+The paired Qwen3 1.7B probe on Huawei YAL-L21 used the production prompt,
+request limits and `SemanticDraft.edit` response handling at both context
+sizes. It used synthetic Czech passages, one fresh process and empty
+compiled cache per size, USB power, and no active default network. Each
+request contained nearly 1,000 UTF-8 bytes of the old tail and nearly
+1,000 bytes of new speech. The cases expect an edit to the visible tail
+or a literal append. An earlier prefix lies outside the visible tail.
+
+| Case and input size | 4,096 tokens | 2,048 tokens |
+| --- | --- | --- |
+| Change a room number and add a passage, 994 / 961 bytes | Complete new passage. The edited prior text failed exact comparison. 2,165 tokens, 71.305 s. | Reached 2,048 tokens. Edit validation rejected the response after 54.992 s. |
+| Append 80 identifiers literally, 993 / 983 bytes | Exact original draft and all 80 identifiers in order. 3,416 tokens, 138.435 s. | Native call failed after 27 ms with no occupied tokens reported. |
+
+Times start before the first conversation and include response handling.
+Token counts are the highest final position reported by any conversation
+for that case. The first 2,048-token case reached the configured limit.
+The second logged `LiteRtLmJniException` and an observed token count of
+zero. The probe did not identify a native stop reason for that call.
+Both runs completed. Exact output checks and failures are in the
+`full_case` rows. The larger window can complete edits that need more
+than 2,048 tokens, including the exact literal append in this run.
+Production uses 4,096 tokens. [LiteRT-LM context handling](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.0/runtime/conversation/conversation.cc#L77-L96)
+
+Debug APK SHA-256 `5563ce03867e290a6a966cf98cbec779af1db24334f17866babfe10b3b7ff0ab`.
+Test APK SHA-256 `754592cb1eb4c9ea4c355e89a8a6c09683209fac5d21e8e6009569865599b3b1`.
+The original APKs and settings were verified after restoration. The probe
+uses text input. Microphone, editor insertion and battery discharge are
+separate checks.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresGpuCleanupPhases' -e cleanupPhaseProbe true -e cleanupFullContext true -e cleanupContextWindow 4096 -e semanticModel qwen3-17b-editing com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Repeat with `cleanupContextWindow` set to `2048`.
+
 #### GPU cache when switching cleanup models
 
 Qwen3 1.7B and 0.6B both install a file named `model.litertlm`.
