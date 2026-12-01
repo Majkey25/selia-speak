@@ -31,7 +31,6 @@ import android.widget.EditText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import cz.localvoice.formatqa.FormatterProbe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -51,7 +50,6 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.pow
 
@@ -618,6 +616,16 @@ class FloatingDictationPowerInstrumentedTest {
         val replay = args.getString("routedPcmReplay") == "true"
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val repository = ModelRepository(context)
+        if (candidate && args.getString("installFormatterFixture") == "true") {
+            check(ModelCatalog.formatter.files.all { repository.file(ModelCatalog.formatter, it.name).length() == it.size }) {
+                "Stage the pinned formatter files before local fixture installation."
+            }
+            repository.download(ModelCatalog.formatter) { _, _ -> }
+        }
+        check(repository.isInstalled(ModelCatalog.formatter) == candidate) {
+            "The candidate requires an installed formatter. The baseline requires its absence."
+        }
         val owner = instrumentation.context.packageName
         check(owner != context.packageName)
         check(UserSettings.accessibilityDisclosureAccepted(context))
@@ -649,29 +657,7 @@ class FloatingDictationPowerInstrumentedTest {
             ))
             stored to checkNotNull(settings.getString(SpeakSettings.CONFIGURATION_KEY, null))
         }
-        var formatter: FormatterProbe.EditorFormatter? = null
         try {
-            if (candidate) {
-                val directory = context.filesDir.resolve("formatting-probe")
-                val pinnedFiles = mapOf(
-                    "model_quantized.onnx" to "a732af171c17413f709d2a37550353cb92d0f07412fc5b7ed0cf7e34efa1ec57",
-                    "tokenizer.pack" to "c6239906a6dd3da379c0326f84085f7c80a33ca5c161ab5f0149933fd7d8d20a",
-                )
-                for ((name, hash) in pinnedFiles) {
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    directory.resolve(name).inputStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            digest.update(buffer, 0, read)
-                        }
-                    }
-                    check(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Unexpected $name" }
-                }
-                formatter = FormatterProbe.EditorFormatter(directory.toPath())
-                check(formatter.apply("přijdeš dnes večer ?", true) == "Přijdeš dnes večer ?")
-            }
             val pssReady = Debug.getPss()
             info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -681,27 +667,17 @@ class FloatingDictationPowerInstrumentedTest {
             for (cancelTake in listOf(false, true)) {
                 val preview = AtomicReference<String?>(null)
                 val final = AtomicReference<String?>(null)
-                val formatMs = AtomicLong()
                 val transform: (String, Boolean) -> String = { transcript, finished ->
                     // Lowercase the first letter to model a raw hypothesis before capitalization.
                     val source = transcript.replaceFirstChar { it.lowercaseChar() }.trimEnd('.')
-                    val started = SystemClock.elapsedRealtimeNanos()
-                    val formatted = formatter?.apply(source, finished) ?: source
                     val words = source.wordsOnly()
-                    check(formatted.wordsOnly() == words)
                     if (words.startsWith("kácení ") && "napalovan" in words && "úter" in words) {
-                        if (candidate) {
-                            val capitalized = source.replaceFirstChar { it.uppercaseChar() }
-                            check(formatted == if (finished) "$capitalized." else capitalized) {
-                                "The formatter did not apply the expected Czech casing and sentence boundary"
-                            }
-                        }
-                        if (finished) final.set(formatted) else {
-                            formatMs.set((SystemClock.elapsedRealtimeNanos() - started) / 1_000_000L)
-                            preview.set(formatted)
-                        }
+                        val expected = if (candidate) source.replaceFirstChar { it.uppercaseChar() }.let {
+                            if (finished) "$it." else it
+                        } else source
+                        if (finished) final.set(expected) else preview.set(expected)
                     }
-                    formatted
+                    source
                 }
                 val complete = CompletableDeferred<Unit>()
                 val samples = if (replay) publicFixturePcm16(audio) else null
@@ -716,7 +692,7 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 try {
                     val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorMatches = ::restored)
-                    check(VoiceAccessibilityService.nextPreviewFormatterForTest.compareAndSet(null, transform))
+                    check(VoiceAccessibilityService.nextFormatterInputForTest.compareAndSet(null, transform))
                     if (replay) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, deliver))
                     val started = SystemClock.elapsedRealtime()
                     automation.tap(ready)
@@ -734,7 +710,7 @@ class FloatingDictationPowerInstrumentedTest {
                         observation.await()
                     }
                     Log.i("SeliaSpeakQA", "live_formatter stage=preview mode=$mode cancel=$cancelTake " +
-                        "preview_ms=$previewLatency format_ms=${formatMs.get()} " +
+                        "preview_ms=$previewLatency " +
                         "before_pss=$pssBefore ready_pss=$pssReady preview_pss=${Debug.getPss()}")
                     if (cancelTake) {
                         automation.tap(automation.awaitControl(cancel, editorOwner = owner))
@@ -752,13 +728,12 @@ class FloatingDictationPowerInstrumentedTest {
                     check(other?.text?.toString() == "Unrelated field")
                     Log.i("SeliaSpeakQA", "live_formatter stage=restored mode=$mode cancel=$cancelTake")
                 } finally {
-                    VoiceAccessibilityService.nextPreviewFormatterForTest.compareAndSet(transform, null)
+                    VoiceAccessibilityService.nextFormatterInputForTest.compareAndSet(transform, null)
                     if (replay) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(deliver, null)
                 }
             }
         } finally {
             context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
-            formatter?.close()
             info.flags = flags
             automation.serviceInfo = info
             synchronized(ModelRepository.mutationLock) {

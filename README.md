@@ -102,6 +102,12 @@ first few seconds of speech and run the selected detector before opening a
 streaming recognizer. The dashboard links directly to models with live text
 when the current model produces text after Stop.
 
+To add punctuation and capitalization to short Czech and English dictation,
+open **Advanced settings → Punctuation and capitalization** and install the
+optional model. Live preview shows formatting when the recognizer supplies
+interim text. Contextual cleanup supplies the final text when selected.
+The app preserves the recognized text if the formatting model is unavailable.
+
 Choose optional experimental text cleanup on the dashboard. It uses sentence
 context to fix clear recognition errors and respects spoken corrections,
 including an explicit request to replace the current dictation. It cannot
@@ -134,7 +140,7 @@ Hardware memory, latency, battery use, and language accuracy require device chec
 ## Privacy and safe insertion
 
 No account, advertising, analytics, API key, or cloud transcription. Downloads
-contact Hugging Face and verify pinned byte counts and SHA-256 hashes. Dictation
+contact Hugging Face and GitHub and verify pinned byte counts and SHA-256 hashes. Dictation
 audio stays in RAM; transcript history is off. Recording requires an explicit gesture.
 
 Accessibility identifies the active field and inserts requested text. Fields
@@ -146,7 +152,7 @@ the transcript with a **Copy** button after Stop. This preserves existing text
 and formatting. Interim updates in supported fields replace only this
 dictation's span. Field, cursor, and application changes block further updates.
 Cancel and Undo restore text only while the field still matches.
-When cleanup changes the insertion and the original transcript fits the field,
+When formatting or cleanup changes the insertion and the original transcript fits the field,
 **Use original transcript** appears beside **Undo** for eight seconds. It
 restores the recognized wording in the same unchanged field. **Undo** can
 still restore the field as it was before dictation.

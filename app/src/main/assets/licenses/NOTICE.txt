@@ -13,12 +13,18 @@ Bundled INT8 conversion from the sherpa-onnx project.
 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx
 
 ONNX Runtime, Microsoft Corporation, MIT License. See ONNXRUNTIME-MIT.txt.
-The language detector uses the runtime supplied by sherpa-onnx.
+The language detector and optional dictation formatter use the runtime supplied by sherpa-onnx.
 https://github.com/microsoft/onnxruntime
 
 Edge-Punct-Casing, Jian You, Apache License 2.0.
 Bundled English INT8 ONNX conversion from the sherpa-onnx 2024-08-06 punctuation release.
 https://huggingface.co/frankyoujian/Edge-Punct-Casing
+
+Multilingual Punctuation + Truecasing Small, Copyright 2026 Horizon Labs, Apache License 2.0.
+The optional ONNX weights retain the upstream notice. Selia Speak repacks the tokenizer
+and labels into a compact binary. The downloadable pack retains the MIT notice of the
+mmBERT authors (Johns Hopkins University CLSP).
+https://huggingface.co/Horizon-Labs/multilingual-punctuation-truecase-small/blob/7659418dcd2c0e44ecc6da3ea92e8443e3cf0f85/NOTICE
 
 LiteRT-LM 0.19.0, Google AI Edge contributors, Apache License 2.0.
 https://github.com/google-ai-edge/LiteRT-LM

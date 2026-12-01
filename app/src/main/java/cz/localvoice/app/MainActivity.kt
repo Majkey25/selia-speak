@@ -1005,6 +1005,7 @@ class MainActivity : ComponentActivity() {
         }
         SettingSwitch(R.string.live_preview, liveHelp,
             R.drawable.ic_eye, config.livePreview) { persist { SpeakSettings.setLivePreview(this, it) } }
+        Secondary(getString(R.string.role_formatter), R.drawable.ic_edit) { openModels(ModelRole.FORMATTER) }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         Heading(getString(R.string.routing_title), icon = R.drawable.ic_route)
         Text(getString(R.string.routing_help))
@@ -1217,12 +1218,17 @@ class MainActivity : ComponentActivity() {
                 .readableWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { screen = Screen.DASHBOARD }) { IconLabel(getString(R.string.back), R.drawable.ic_back) }
-                    Heading(getString(if (browserRole == ModelRole.LANGUAGE_DETECTOR) R.string.choose_detector else R.string.models),
+                    val title = when (browserRole) {
+                        ModelRole.LANGUAGE_DETECTOR -> R.string.choose_detector
+                        ModelRole.FORMATTER -> R.string.role_formatter
+                        else -> R.string.models
+                    }
+                    Heading(getString(title),
                         MaterialTheme.typography.headlineMedium, R.drawable.ic_models)
                 } }
                 // Lazy items stack their children without spacing, so the controls share one spaced column.
                 item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (browserRole != ModelRole.LANGUAGE_DETECTOR) Row(
+                    if (browserRole == ModelRole.ASR || browserRole == ModelRole.SEMANTIC) Row(
                         Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(ModelRole.ASR, ModelRole.SEMANTIC).forEach { role ->
@@ -1333,6 +1339,7 @@ class MainActivity : ComponentActivity() {
             ModelRole.ASR -> config.activeModelId == model.id
             ModelRole.LANGUAGE_DETECTOR -> config.detectorModelId == model.id
             ModelRole.SEMANTIC -> installed && config.semanticEnabled && config.semanticModelId == model.id
+            ModelRole.FORMATTER -> installed
         }
         val used = config.references(model.id)
         val partial = partialDownloads[model.id]
@@ -1363,6 +1370,8 @@ class MainActivity : ComponentActivity() {
                 }))
             }
             Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+            if (model.role == ModelRole.FORMATTER) Text(getString(R.string.formatter_help),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.id == "qwen3-06b-editing") Text(getString(R.string.semantic_small_limit),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             modelErrors[model.id]?.let {
@@ -1389,7 +1398,9 @@ class MainActivity : ComponentActivity() {
                         ActionLabel(R.string.remove_model, model.name, R.drawable.ic_delete)
                     }
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (model.role == ModelRole.FORMATTER) {
+                    remove(Modifier.fillMaxWidth())
+                } else BoxWithConstraints(Modifier.fillMaxWidth()) {
                     if (maxWidth < 280.dp * LocalDensity.current.fontScale) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             select(Modifier.fillMaxWidth())
@@ -1744,6 +1755,7 @@ class MainActivity : ComponentActivity() {
         ModelRole.ASR -> R.string.role_dictation
         ModelRole.LANGUAGE_DETECTOR -> R.string.role_language_detection
         ModelRole.SEMANTIC -> R.string.role_semantic
+        ModelRole.FORMATTER -> R.string.role_formatter
     })
 
     @DrawableRes
@@ -1751,6 +1763,7 @@ class MainActivity : ComponentActivity() {
         ModelRole.ASR -> R.drawable.ic_waveform
         ModelRole.LANGUAGE_DETECTOR -> R.drawable.ic_language
         ModelRole.SEMANTIC -> R.drawable.ic_edit
+        ModelRole.FORMATTER -> R.drawable.ic_edit
     }
 
     private fun size(bytes: Long): String = if (bytes >= 1_000_000_000L) {

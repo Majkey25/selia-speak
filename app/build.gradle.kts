@@ -51,8 +51,6 @@ android {
         buildConfig = true
     }
 
-    sourceSets.getByName("androidTest").java.srcDir(rootProject.file("scripts/qa/formatter"))
-
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }

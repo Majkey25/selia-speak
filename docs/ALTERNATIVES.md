@@ -196,9 +196,12 @@ were present in the debug APK on both ABIs and absent from the release APK.
 Stage the pinned `cs-weekday.wav` from
 [the Czech acoustic test](QA.md#contextual-cleanup-through-the-floating-microphone)
 at `files/context-cleanup/cs-weekday.wav` inside the debug app. For the
-candidate, stage `model_quantized.onnx` and `tokenizer.pack`, prepared by the
-standalone probe above, at `files/formatting-probe/`. Install both debug
-APKs and Orukeet, then enable the service when the editor opens. On Huawei,
+current candidate, install **Punctuation and capitalization** from the app.
+For an offline test installation, stage `model_quantized.onnx` and
+`tokenizer.pack` at `files/models/catalog-v1/horizon-punctuation-small/`
+and pass `-e installFormatterFixture true`. The app verifies the staged files
+through its model installer. Install both debug APKs and Orukeet, then
+enable the service when the editor opens. On Huawei,
 the instrumented run starts with the service disabled. Keep a file snapshot
 of the debug app's preferences if interrupting an instrumented run, since
 the test restores the temporary settings when it returns.
@@ -209,6 +212,17 @@ adb -s DEVICE shell am instrument -w -e liveFormatterOverlay candidate -e routed
 
 Set `liveFormatterOverlay` to `baseline` for the normalized control. Omit
 `routedPcmReplay` for the built-in speaker and microphone path.
+
+With the formatter installed through the model repository, the Huawei replay
+showed Czech capitalization in the external editor after 6.074 s and 4.545 s
+from Start. The Stop take committed the expected punctuation. Undo and Cancel
+each restored the original editor text and caret. The pinned clip was supplied as
+PCM over USB with Wi-Fi and mobile data off. The test normalized the initial
+case and terminal punctuation of the recognizer output. The app used
+1,103,826 and 1,150,138 KiB PSS at the two preview observations. The same
+production tokenizer and JNI source matched 342 out of 342 token and offset
+cases and 17 out of 18 formatted sentences in two standalone runs. The warm
+medians were 28.6 to 31.9 ms and the p95 values were 54.1 to 54.4 ms.
 
 <details>
 <summary>Exact text cases</summary>

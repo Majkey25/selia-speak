@@ -138,6 +138,7 @@ object SpeakSettings {
                 )
                 ModelRole.LANGUAGE_DETECTOR -> saved.copy(detectorModelId = model.id)
                 ModelRole.SEMANTIC -> saved.copy(semanticEnabled = true, semanticModelId = model.id)
+                ModelRole.FORMATTER -> error("The formatter is enabled by installation")
             }
         }
 

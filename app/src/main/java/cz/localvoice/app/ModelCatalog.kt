@@ -2,9 +2,12 @@ package cz.localvoice.app
 
 import java.util.Locale
 
-enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN }
+enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN, HORIZON }
 
-enum class ModelRole { ASR, LANGUAGE_DETECTOR, SEMANTIC }
+enum class ModelRole { ASR, LANGUAGE_DETECTOR, SEMANTIC, FORMATTER }
+
+private const val FORMATTER_PACK_URL =
+    "https://github.com/Majkey25/selia-speak/releases/download/v0.1.0-preview.27/tokenizer.pack"
 
 data class ModelDecodeSpeed(val secondsPer30Seconds: Double, val device: String, val decodesPerClip: Int = 1) {
     init {
@@ -71,7 +74,8 @@ data class ModelSpec(
             require(it.size in 1..4_000_000_000L && it.sha256.matches(Regex("[a-f0-9]{64}"))) {
                 "Invalid model integrity metadata"
             }
-            require(it.url.matches(Regex("https://huggingface\\.co/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/[a-f0-9]{40}/[A-Za-z0-9._/-]+"))) {
+            require(it.url.matches(Regex("https://huggingface\\.co/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/[a-f0-9]{40}/[A-Za-z0-9._/-]+")) ||
+                role == ModelRole.FORMATTER && it.name == "tokenizer.pack" && it.url == FORMATTER_PACK_URL) {
                 "Model URL must use a pinned trusted revision"
             }
         }
@@ -89,8 +93,27 @@ object ModelCatalog {
     private const val VOXLINGUA_SOURCE = "https://huggingface.co/krut42/voice-lid-ecapa-voxlingua107"
     private const val VOXLINGUA_REVISION = "f050aac33e6908a2da7a74f6dde9790b79b69673"
     private const val QWEN_17B_MODEL_ID = "qwen3-17b-editing"
+    private const val FORMATTER_SOURCE = "https://huggingface.co/Horizon-Labs/multilingual-punctuation-truecase-small"
+    private const val FORMATTER_REVISION = "7659418dcd2c0e44ecc6da3ea92e8443e3cf0f85"
     private const val LARGE_LIVE_CLEANUP_MIN_RAM = 6L * 1_024 * 1_024 * 1_024
     const val DEFAULT_SEMANTIC_MODEL_ID = QWEN_17B_MODEL_ID
+
+    internal val formatter = ModelSpec(
+        id = "horizon-punctuation-small", name = "Horizon Punctuation + Truecasing Small", family = ModelFamily.HORIZON,
+        role = ModelRole.FORMATTER, languages = setOf("cs", "en"), autoLanguage = true, languageIdentification = false,
+        streaming = false, minRamBytes = null, manualLanguage = false,
+        files = listOf(
+            ModelFile(
+                "model_quantized.onnx", "$FORMATTER_SOURCE/resolve/$FORMATTER_REVISION/onnx/model_quantized.onnx",
+                268_432_863, "a732af171c17413f709d2a37550353cb92d0f07412fc5b7ed0cf7e34efa1ec57",
+            ),
+            ModelFile(
+                "tokenizer.pack", FORMATTER_PACK_URL,
+                9_462_731, "c6239906a6dd3da379c0326f84085f7c80a33ca5c161ab5f0149933fd7d8d20a",
+            ),
+        ),
+        license = "Apache-2.0", sourceUrl = "$FORMATTER_SOURCE/tree/$FORMATTER_REVISION",
+    )
 
     // Nemotron and Orukeet with Qwen3 1.7B disrupted dictation on a 5.5 GiB Huawei.
     // Parakeet Unified has a similar weight size.
@@ -335,6 +358,7 @@ object ModelCatalog {
     )
 
     val models: List<ModelSpec> = listOf(
+        formatter,
         whisperTiny,
         whisperBase,
         whisperSmall,

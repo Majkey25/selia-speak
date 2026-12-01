@@ -153,7 +153,8 @@ class LocalRecognizer internal constructor(
                         ),
                     )
                 }
-                ModelFamily.VOXLINGUA, ModelFamily.QWEN -> error("Selected model is not a speech recognizer")
+                ModelFamily.VOXLINGUA, ModelFamily.QWEN, ModelFamily.HORIZON ->
+                    error("Selected model is not a speech recognizer")
             }
         } catch (error: Throwable) {
             runCatching(::close).onFailure(error::addSuppressed)

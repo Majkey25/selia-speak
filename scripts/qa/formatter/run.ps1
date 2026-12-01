@@ -42,10 +42,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not extract app runtime.' }
 $Library = Join-Path $Work $RelativeLib
 $Probe = Join-Path $Work 'libformatprobe.so'
 & (Join-Path $Ndk 'aarch64-linux-android28-clang.cmd') -shared -fPIC -std=c11 -O2 -Wall -Wextra -Werror `
-    '-Wl,-z,max-page-size=16384' -I $Headers (Join-Path $PSScriptRoot 'format_probe.c') $Library -o $Probe
+    '-Wl,-z,max-page-size=16384' -I $Headers (Join-Path $Project 'app/src/main/cpp/text_formatter.c') $Library -o $Probe
 if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
 $Classes = Join-Path $Work 'classes'
-& javac -encoding UTF-8 --release 8 -Xlint:all -Werror -d $Classes (Join-Path $PSScriptRoot 'FormatterProbe.java')
+& javac -encoding UTF-8 --release 8 -Xlint:all -Werror -d $Classes (Join-Path $PSScriptRoot 'FormatterProbe.java') `
+    (Join-Path $Project 'app/src/main/java/cz/localvoice/app/DictationFormatter.java')
 if ($LASTEXITCODE -ne 0) { throw 'Java build failed.' }
 $Jar = Join-Path $Work 'classes.jar'
 & jar cf $Jar -C $Classes cz
@@ -73,7 +74,7 @@ try {
         if ($remote -ne (Get-FileHash -LiteralPath $file).Hash) { throw "Phone hash mismatch: $name" }
     }
     foreach ($attempt in @(1, 2)) {
-        $output = & adb -s $Serial shell "CLASSPATH=$Temporary/format.jar LD_LIBRARY_PATH=$Temporary app_process64 /system/bin cz.localvoice.formatqa.FormatterProbe $Temporary 2" 2>&1
+        $output = & adb -s $Serial shell "CLASSPATH=$Temporary/format.jar LD_LIBRARY_PATH=$Temporary app_process64 /system/bin cz.localvoice.app.FormatterProbe $Temporary 2" 2>&1
         $code = $LASTEXITCODE
         $output | Set-Content -LiteralPath (Join-Path $Work "device-$attempt.log")
         $output | Select-Object -Last 14

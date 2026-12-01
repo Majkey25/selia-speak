@@ -130,6 +130,8 @@
     <string name="role_dictation">Přepis řeči</string>
     <string name="role_language_detection">Rozpoznání jazyka</string>
     <string name="role_semantic">Úprava textu</string>
+    <string name="role_formatter">Interpunkce a velká písmena</string>
+    <string name="formatter_help">Po instalaci model upravuje krátké české a anglické diktáty přímo v telefonu. Pro úpravy během diktování zapněte živý náhled. Pokud je zapnutá kontextová úprava, dokončí výsledný text.</string>
     <string name="search_models">Hledat model nebo jazyk</string>
     <string name="preparing_model_search">Připravuje se vyhledávání modelů…</string>
     <string name="model_filters">Další filtry</string>
