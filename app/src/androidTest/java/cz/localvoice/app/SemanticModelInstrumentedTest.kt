@@ -232,11 +232,21 @@ class SemanticModelInstrumentedTest {
         val copyOriginal = arguments.getString("cleanupFidelityCopy") == "true"
         val sparseSentences = arguments.getString("cleanupFidelitySparse") == "true"
         val numberedSentences = arguments.getString("cleanupFidelitySentences") == "true" || sparseSentences
-        require(!(copyOriginal && numberedSentences))
+        val shortChunks = arguments.getString("cleanupFidelityShortChunks") == "true"
+        val alternateId = "gemma-4-e2b".takeIf { arguments.getString("cleanupFidelityGemma") == "true" }
+        val alternate = alternateId?.let { CLEANUP_CANDIDATES.getValue(it) }
+        val inspectEcho = arguments.getString("cleanupFidelityInspectEcho") == "true"
+        require(!inspectEcho || alternate != null)
+        require(listOf(copyOriginal, numberedSentences, shortChunks, alternate != null).count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val model = checkNotNull(ModelCatalog.byId("qwen3-17b-editing"))
-        val production = SemanticEngine.draftConversationConfigFor(model)
+        val base = SemanticEngine.draftConversationConfigFor(model)
+        val production = if (alternate == null) base else {
+            val prompt = checkNotNull(base.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
+                .lineSequence().filterNot { it.trim() == "/no_think" }.joinToString("\n")
+            base.copy(systemInstruction = Contents.of(prompt))
+        }
         val instruction = checkNotNull(production.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
         val fullPassage = production.copy(systemInstruction = Contents.of(instruction.replace(
             "Return the entire new passage, including every unchanged part.",
@@ -316,17 +326,26 @@ class SemanticModelInstrumentedTest {
             Case("long_czech_correction", "cs", czech.replace("V úterý ráno", "V úterý rámo"), czech,
                 correctedPhrase = "v úterý ráno zavolám správci").takeIf { copyOriginal || numberedSentences },
             Case("long_czech_unseen", "cs", czech.replace("polévka a chleba", "polévka a chlebá"), czech,
-                correctedPhrase = "na oběd bude polévka a chleba").takeIf { sparseSentences },
+                correctedPhrase = "na oběd bude polévka a chleba").takeIf { sparseSentences || shortChunks || alternate != null },
         )
-        val selected = if (numberedSentences) cases.filter { it.id.startsWith("long_czech") || it.id == "english_homophone" }
-        else cases
+        val selected = when {
+            inspectEcho -> cases.filter { it.id == "long_czech" }
+            numberedSentences -> cases.filter { it.id.startsWith("long_czech") || it.id == "english_homophone" }
+            else -> cases
+        }
         val failures = mutableListOf<String>()
-        val dir = checkNotNull(repository.semanticCacheDirectory(model))
+        val file = if (alternate == null) repository.file(model, "model.litertlm")
+        else File(context.filesDir, "cleanup-candidates/$alternateId.litertlm").also(alternate::verify)
+        val dir = if (alternate == null) checkNotNull(repository.semanticCacheDirectory(model))
+        else File(context.cacheDir, "cleanup-candidates/$alternateId")
         check(dir.isDirectory || dir.mkdirs())
-        checkNotNull(repository.acquireVerified(model)).use {
-            Engine(EngineConfig(repository.file(model, "model.litertlm").path, Backend.GPU(),
-                maxNumTokens = 4_096, cacheDir = dir.path)).use { engine ->
+        val lease = if (alternate == null) checkNotNull(repository.acquireVerified(model)) else null
+        lease.use {
+            Engine(EngineConfig(file.path, Backend.GPU(), maxNumTokens = 4_096, cacheDir = dir.path)).use { engine ->
+                val initStarted = SystemClock.elapsedRealtime()
                 engine.initialize()
+                Log.i("SeliaSpeakQA", "passage_model model=${alternateId ?: model.id} " +
+                    "init_ms=${SystemClock.elapsedRealtime() - initStarted} init_pss_kib=${Debug.getPss()}")
                 for ((index, case) in selected.withIndex()) {
                     val modes = when {
                         sparse != null && case.id == "long_czech" ->
@@ -334,6 +353,10 @@ class SemanticModelInstrumentedTest {
                         sparse != null -> listOf("sparse_sentences" to sparse)
                         numberedSentences -> listOf("numbered_sentences" to candidate)
                         copyOriginal -> listOf("append_original" to candidate)
+                        shortChunks && case.id == "long_czech" ->
+                            listOf("production" to production, "short_chunks" to production)
+                        shortChunks -> listOf("short_chunks" to production)
+                        alternateId != null -> listOf(alternateId to production)
                         else -> listOf("production" to production, "full_passage" to candidate)
                     }
                     for ((mode, config) in if (index % 2 == 0) modes else modes.asReversed()) {
@@ -341,7 +364,8 @@ class SemanticModelInstrumentedTest {
                         val cpu = Process.getElapsedCpuTime()
                         val result = try {
                             var draft = case.prior
-                            val chunks = SemanticDraft.chunks(case.input)
+                            val chunks = if (mode == "short_chunks") SemanticDraft.chunks(case.input, maxBytes = 384)
+                            else SemanticDraft.chunks(case.input)
                             for ((position, chunk) in chunks.withIndex()) {
                                 if (chunk.isBlank()) continue
                                 draft = SemanticDraft.edit(draft, chunk, case.language,
@@ -352,6 +376,15 @@ class SemanticModelInstrumentedTest {
                                         JSONObject().put("op", "append").put("text", revised).toString()
                                     } else engine.createConversation(config).use { it.generateText(request) }
                                     val fields = parseSemanticFields(output)
+                                    if (inspectEcho && position > 0) {
+                                        val payload = JSONObject(request)
+                                        val tail = payload.getString("draft_tail").trim()
+                                        val spoken = payload.getString("spoken_input").trim()
+                                        val text = fields.getValue("text").trim()
+                                        Log.i("SeliaSpeakQA", "passage_echo exact=${text == "$tail $spoken"} " +
+                                            "same_words=${text.wordsOnly() == "$tail $spoken".wordsOnly()} " +
+                                            "prefix_exact=${text.startsWith(tail)} tail_chars=${tail.length}")
+                                    }
                                     Log.i("SeliaSpeakQA", "passage_edit case=${case.id} mode=$mode chunk=$position " +
                                         "input_chars=${chunk.length} op=${fields["op"]} output_chars=${fields["text"]?.length}")
                                     if (copyOriginal && fields["op"] == "append_original") {

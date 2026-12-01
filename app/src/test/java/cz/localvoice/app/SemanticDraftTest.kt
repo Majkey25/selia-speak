@@ -210,6 +210,25 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun automaticAppendKeepsOneCopyOfTheEchoedDraftTailAndTheSpokenRepetition() = runBlocking<Unit> {
+        val repeated = "Bring the red folder."
+        val previous = "Earlier draft. ".repeat(100) + repeated
+
+        for (echoedInput in listOf(repeated, "$repeated ")) {
+            val actual = SemanticDraft.edit(previous, "$repeated ", "en", previousInputChunk = "$repeated ") { request ->
+                val tail = JSONObject(request).getString("draft_tail")
+                assertTrue(tail.length < previous.length)
+                JSONObject().put("op", "append").put("text", "$tail $echoedInput").toString()
+            }
+            assertEquals("$previous $echoedInput", actual)
+        }
+
+        assertEquals("$previous Bring the blue folder.", SemanticDraft.edit(
+            previous, repeated, "en", previousInputChunk = "$repeated ",
+        ) { """{"op":"append","text":"Bring the blue folder."}""" })
+    }
+
+    @Test
     fun unicodeChunksPreserveEveryCharacterAndCompleteCodePoints() {
         val transcript = "Žluťoučký kůň 日本語 😀 ".repeat(300)
         val chunks = SemanticDraft.chunks(transcript)

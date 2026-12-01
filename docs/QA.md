@@ -6087,16 +6087,56 @@ their references by two, one, and two words respectively. The assertions
 failed. This variant also omits the prior-edit, literal, and reported
 dialogue cases.
 
+On the offline Huawei, a paired Qwen3 1.7B run changed the new-text
+limit from 1,000 to 384 UTF-8 bytes and kept the 1,000-byte draft lookback.
+The same loaded GPU engine processed the original Czech passage first
+with the default limit. It returned 341 characters and made 102 word
+edits. The smaller sections produced 30 characters and made 147 edits
+against the same 152-word reference. That run took 48.072 s compared
+with 52.252 s for the baseline, excluding initialization.
+
+The smaller sections also missed both intended repairs. The long
+Czech typo case made 147 word edits and the English homophone case
+made 66. The prior-draft correction, exact `/stop`, and reported
+dialogue controls passed. The shorter limit remains test-only.
+
+With the original section size and draft lookback, the pinned Gemma 4 E2B
+GPU export passed the 80-word English homophone case, the prior correction,
+exact `/stop`, and the reported dialogue. On the original Czech passage it
+returned 894 characters for the first 895-character section. Its second
+`append` returned 963 characters for just 68 new characters. The joined
+result made 142 word edits. The unseen Czech typo case made 143 edits
+and missed the intended correction. Both Czech results had 1,858 characters.
+Initialization took 52.323 s. The two Czech edits took 95.970 s and
+93.201 s after initialization.
+
+A one-case replay verified that the second response contained an exact
+copy of the visible draft followed by the new section. The app already
+holds that draft, so applying the response verbatim duplicates it.
+
+For an automatic continuation, the editor now appends only the newly
+dictated section when the response exactly repeats the visible draft
+and that section. The focused JVM regression failed on the old assembly
+logic. It passed with the fix, including an intentional repeated sentence,
+a correction, and an echo that retains trailing whitespace. On Huawei
+the same Czech replay returned 963 characters with zero word edits in
+95.598 s after initialization. This check supplied text directly to
+cleanup. Qwen's first-section truncation and Gemma's missed Czech word
+correction remain open.
+
 ```powershell
 adb -s DEVICE shell am instrument -w -e cleanupFidelityProbe true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesFullPassageCleanupFidelity' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 Add `-e cleanupFidelityCopy true` for the copy-option variant or
 `-e cleanupFidelitySentences true` for the numbered-sentence variant.
-Use `-e cleanupFidelitySparse true` for the paired sparse run. All four
-variants fail their content assertions, which require normalized word
-equality and exact literal text where applicable. These probes are
-available only in the instrumentation suite.
+Use `-e cleanupFidelitySparse true` for the paired sparse run or
+`-e cleanupFidelityShortChunks true` for the smaller-section run.
+To repeat the Gemma comparison, stage the pinned export as
+`files/cleanup-candidates/gemma-4-e2b.litertlm` and add
+`-e cleanupFidelityGemma true`. Add `-e cleanupFidelityInspectEcho true`
+to select the original Czech case and report the exact echo check.
+These probes are available only in the instrumentation suite.
 
 #### Contextual cleanup through the floating microphone
 

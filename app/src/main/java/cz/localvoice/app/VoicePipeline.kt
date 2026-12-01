@@ -410,6 +410,19 @@ object SemanticDraft {
         val contiguousChunk = previousInputChunk?.lastOrNull()?.isWhitespace() == false &&
             !spokenInput.first().isWhitespace()
         val first = parseResponse(generate(editRequest.json))
+        if (previousInputChunk != null && previousDraft.isNotBlank() && first["op"] == "append") {
+            val visibleTail = previousDraft.substring(editRequest.tailStart)
+            val trimmed = spokenInput.trim()
+            val spoken = when (first.getValue("text")) {
+                appendText(visibleTail, spokenInput, !contiguousChunk) -> spokenInput
+                appendText(visibleTail, trimmed, !contiguousChunk) -> trimmed
+                else -> null
+            }
+            // A verbatim echo of the visible draft and new speech would insert the draft twice.
+            if (visibleTail.isNotBlank() && spoken != null) {
+                return apply(editRequest, first + ("text" to spoken), separateAppend = !contiguousChunk)
+            }
+        }
         fun applyEdit(fields: Map<String, String>): String {
             val preserved = if (fields.getValue("op") == "append" &&
                 dropsOnlyRepeatedSentences(spokenInput, fields.getValue("text"))) {
@@ -479,11 +492,7 @@ object SemanticDraft {
     ): String {
         val text = fields.getValue("text")
         val result = when (fields.getValue("op")) {
-            "append" -> when {
-                !separateAppend || request.previousDraft.isEmpty() || text.isEmpty() -> request.previousDraft + text
-                request.previousDraft.last().isWhitespace() || text.first().isWhitespace() -> request.previousDraft + text
-                else -> request.previousDraft + " " + text
-            }
+            "append" -> appendText(request.previousDraft, text, separateAppend)
             "replace_tail" -> request.previousDraft.take(request.tailStart) + text
             "replace_draft" -> text
             "unsupported" -> error("Local editing needs earlier text outside its context. The draft was not changed.")
@@ -493,7 +502,14 @@ object SemanticDraft {
         return result
     }
 
-    fun chunks(transcript: String): List<String> {
+    private fun appendText(draft: String, text: String, separate: Boolean): String = when {
+        !separate || draft.isEmpty() || text.isEmpty() -> draft + text
+        draft.last().isWhitespace() || text.first().isWhitespace() -> draft + text
+        else -> "$draft $text"
+    }
+
+    internal fun chunks(transcript: String, maxBytes: Int = CHUNK_BYTES): List<String> {
+        require(maxBytes in 1..CHUNK_BYTES) { "Invalid editing chunk size" }
         require(transcript.isNotBlank() && transcript.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS) {
             "Dictation text is outside the supported editing limit"
         }
@@ -513,7 +529,7 @@ object SemanticDraft {
                         size += utf8Size(point)
                         position += Character.charCount(point)
                     }
-                    if (bytes + size > CHUNK_BYTES) break
+                    if (bytes + size > maxBytes) break
                     bytes += size
                     if (Character.isWhitespace(transcript.codePointAt(end))) whitespaceEnd = next
                     end = next
