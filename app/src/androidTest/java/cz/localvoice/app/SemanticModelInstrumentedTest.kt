@@ -29,6 +29,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -47,6 +48,78 @@ import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(AndroidJUnit4::class)
 class SemanticModelInstrumentedTest {
+    @Test
+    fun comparesCleanupEngineReuseAcrossDictations() = runBlocking<Unit>(Dispatchers.Default) {
+        val mode = InstrumentationRegistry.getArguments().getString("cleanupReuseProbe")
+        assumeTrue(mode == "reopen" || mode == "retain")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = ModelCatalog.semanticModels.single { it.id == "qwen3-17b-editing" }
+        val speech = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val fixture = pinnedFixture(context, "raw-english-restart.wav",
+            "c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab")
+        val samples = publicFixturePcm16(FloatArray(AudioCapture.SAMPLE_RATE / 2) + fixture + FloatArray(AudioCapture.SAMPLE_RATE))
+        val repository = ModelRepository(context)
+        val tag = "cleanup_reuse mode=$mode"
+
+        suspend fun edit(engine: SemanticEngine, name: String, input: String, language: String, expected: String) {
+            val started = SystemClock.elapsedRealtime()
+            val cpu = Process.getElapsedCpuTime()
+            engine.prepare()
+            val ready = SystemClock.elapsedRealtime()
+            val output = engine.editSession(input, language)
+            val finished = SystemClock.elapsedRealtime()
+            Log.i("SeliaSpeakQA", "$tag stage=$name init_ms=${ready - started} edit_ms=${finished - ready} " +
+                "cpu_ms=${Process.getElapsedCpuTime() - cpu} exact=${output == expected}")
+            assertEquals(expected, output)
+        }
+
+        suspend fun recognize(): String {
+            Log.i("SeliaSpeakQA", "$tag stage=recognition_started")
+            val started = SystemClock.elapsedRealtime()
+            val result = checkNotNull(repository.acquireVerified(speech)).use {
+                LocalRecognizer(context, speech, "en").use { recognizer ->
+                    recognizer.openStream().use { stream ->
+                        val playbackStarted = SystemClock.elapsedRealtime()
+                        for (range in AudioChunks.ranges(samples.size, AudioCapture.SAMPLE_RATE / 10)) {
+                            val elapsed = SystemClock.elapsedRealtime() - playbackStarted
+                            val arrives = (range.last + 1) * 1_000L / AudioCapture.SAMPLE_RATE
+                            delay((arrives - elapsed).coerceAtLeast(0))
+                            stream.acceptPcm16(samples.copyOfRange(range.first, range.last + 1))
+                        }
+                        stream.finish()
+                    }
+                }
+            }
+            val hash = MessageDigest.getInstance("SHA-256").digest(result.text.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            Log.i("SeliaSpeakQA", "$tag stage=recognition wall_ms=${SystemClock.elapsedRealtime() - started} sha256=$hash")
+            val words = result.text.wordsOnly()
+            assertTrue("Unexpected synthetic ASR result: $words",
+                "exactly the words" in words && words.endsWith("cancel the appointment"))
+            return result.text
+        }
+
+        val verification = SystemClock.elapsedRealtime()
+        checkNotNull(repository.acquireVerified(model, reuseRecent = false)).use {
+            Log.i("SeliaSpeakQA", "$tag stage=verified verify_ms=${SystemClock.elapsedRealtime() - verification}")
+            val closeStarted = SemanticEngine(context, model).use { first ->
+                edit(first, "first", "Zítra pošlu zprávu. Vlastně napiš jen OK.", "cs", "OK")
+                if (mode == "retain") {
+                    edit(first, "second", recognize(), "en", "cancel the appointment")
+                }
+                SystemClock.elapsedRealtime()
+            }
+            Log.i("SeliaSpeakQA", "$tag stage=first_engine_closed close_ms=${SystemClock.elapsedRealtime() - closeStarted}")
+            if (mode == "reopen") {
+                val transcript = recognize()
+                SemanticEngine(context, model).use { second ->
+                    edit(second, "second", transcript, "en", "cancel the appointment")
+                }
+            }
+        }
+        Log.i("SeliaSpeakQA", "$tag stage=closed total_ms=${SystemClock.elapsedRealtime() - verification}")
+    }
+
     @Test
     fun updatesLongCzechDictationOnTheSameEngine() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()

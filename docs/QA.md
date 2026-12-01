@@ -2627,6 +2627,53 @@ to log `live_cleanup_prepare` and `live_cleanup_edit` under `SeliaSpeakQA`.
 The phase records contain timings only. The test can also select an installed
 cleanup model with `-e semanticModel MODEL_ID`.
 
+#### Retaining the cleanup engine between edits
+
+The Huawei YAL-L21 ran four native comparisons in reopen, retain, retain,
+reopen order. Each run used a fresh app process, the existing Qwen3 1.7B
+GPU cache, USB power and no default network. The first edit took supplied
+Czech text and returned exactly `OK`. The second fed the pinned
+`raw-english-restart.wav` fixture to Zipformer English in 100 ms PCM16
+blocks at recording pace. The exact raw transcript hash matched across
+all four runs, and the second edit always returned `cancel the appointment`.
+
+| Measurement across two runs per mode | Reopen after recognition | Retain during recognition |
+| --- | ---: | ---: |
+| Second streamed recognition, including verification and model open | 7.87–7.93 s | 7.89 s |
+| Second cleanup initialization | 12.82–13.39 s | 0 ms |
+| Second cleanup including initialization | 26.07–26.56 s | 12.54–12.61 s |
+| Process CPU during second cleanup | 14.44–14.93 s | 1.22–1.34 s |
+| Process PSS after the first three seconds of the second recognition | 222–264 MiB | 3.14–3.29 GiB |
+
+`dumpsys meminfo -s PID` sampled PSS every roughly two seconds. After
+closing the first engine, the next sample still included GPU allocations.
+The later reopen samples show the footprint after those allocations cleared.
+In both modes the test held the same verified-file lease across both edits
+and submitted the second edit after recognition. The live editor can start
+cleanup earlier. These timings therefore isolate the cost of opening an
+engine again. Latency from the microphone tap to an edited result requires
+a separate editor test.
+
+On the 5.5 GiB Huawei, retention held over 3 GiB while the next phrase was
+being recognized. Retention remains an opt-in test. The two short edits
+ran in isolation. Memory pressure from a keyboard and another foreground
+app, model switches, and battery discharge require separate checks.
+
+Debug APK SHA-256
+`7c7ccc84312b398b7265d4423e0b3b95833e186ce96b5fb0df6b59619d8c8009`.
+Test APK SHA-256
+`d35881011887a91eeec7de5463c3689aadef01aa909de470e85b43388bc29b10`.
+All four JUnit invocations passed. The original APKs and settings were
+verified after restoration.
+
+Install Zipformer English and Qwen3 1.7B, and stage
+`files/raw-english-restart.wav` as in the external-editor check.
+Repeat with `cleanupReuseProbe` set to `retain`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cleanupReuseProbe reopen -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesCleanupEngineReuseAcrossDictations' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Preparing Orukeet during recording
 
 On the same Huawei YAL-L21 with USB power, an opt-in instrumentation test fed
