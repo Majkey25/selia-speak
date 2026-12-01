@@ -2504,6 +2504,40 @@ took 33.602 s. The debug APK SHA-256 was
 `5563ce03867e290a6a966cf98cbec779af1db24334f17866babfe10b3b7ff0ab`.
 This check uses paced PCM and verifies the Android editor handoff.
 
+#### Keeping the original transcript after cleanup fails
+
+The Huawei YAL-L21 test used a separate native editor, Zipformer English,
+the pinned instruction fixture at the recorder's PCM16 read cadence, and
+no default network. The debug test forces an exception before submitting
+the final edit. This exercises the editor recovery after recognition.
+It does not measure a failure inside native generation.
+
+On the Preview 9 behavior with the same debug injection, **Use original
+transcript** disappeared immediately after the failure. On the candidate
+it stayed available. Tapping the action committed the recognized words
+at the caret. Undo restored the text and caret, and the second field
+stayed unchanged.
+
+A separate run first observed the offered action and then let it expire.
+Copy appeared 8.916 s after tapping Stop and contained the complete
+recognized passage. Dismissing it left the original editor text and
+caret. In the caret-change case, the action disappeared and Selia kept
+both the field text and the user's new cursor position. With the injected
+failure off, the usual live correction reached the external editor after
+29.826 s, then committed and passed Undo.
+
+The debug APK SHA-256 was
+`7c7ccc84312b398b7265d4423e0b3b95833e186ce96b5fb0df6b59619d8c8009`.
+The original packages and settings matched after restoration. The phone
+was powered over USB.
+
+With the same fixture and service setup, repeat with `insert`, `copy`
+or `move`. The latter two check expiry and a changed cursor.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e externalLiveCleanup true -e routedPcmReplay true -e externalCleanupFailure insert -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#revisesAnExternalEditorBeforeStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Contextual editing from Orukeet phrases
 
 Orukeet sends cumulative phrase previews to the same local editing worker

@@ -196,8 +196,12 @@ edit appears in the same field. It rolls back a matching late write before
 offering Copy.
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
-Unseen older content cannot be rewritten. Semantic failure does not silently
-insert raw text; explicit Copy remains available.
+Unseen older content cannot be rewritten. A failed final cleanup leaves
+**Use original transcript** available for eight seconds when the raw text
+fits the same eligible field. Choosing it uses the usual target and write
+checks. If no choice is made or the field cannot accept it, the service
+rolls back the provisional draft if it still matches and offers the raw text
+to copy. Moving the caret or leaving the target cancels the offer.
 
 Transcripts are bounded to 50,000 UTF-16 code units. Parsers consume complete values and
 reject malformed syntax, duplicate/unknown fields, and wrong types without echoing

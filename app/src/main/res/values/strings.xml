@@ -244,6 +244,7 @@
     <string name="dictation_failed">Dictation failed. Check the model and try again.</string>
     <string name="dictation_settings_invalid">Dictation settings are invalid. Open Selia Speak and select a model again.</string>
     <string name="dictation_semantic_failed">Text cleanup failed. The raw transcript is available to copy.</string>
+    <string name="dictation_cleanup_original_offer">Text cleanup failed. Tap Use original transcript to insert it.</string>
     <string name="dictation_model_invalid">The model could not be verified. Reinstall it in Selia Speak.</string>
     <string name="dictation_detector_failed">Language detection failed. Try another detector in Advanced settings.</string>
     <string name="dictation_start">Start local dictation</string>

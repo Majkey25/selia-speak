@@ -611,6 +611,9 @@ class FloatingDictationPowerInstrumentedTest {
         val editsAfterStop = args.getString("externalCleanupAfterStop") == "true"
         val scratchDraft = args.getString("externalScratchDraft") == "true"
         val keepOriginalWithPendingEdit = args.getString("externalPendingCleanupWrite") == "true"
+        val cleanupFailure = args.getString("externalCleanupFailure")
+        require(cleanupFailure == null || cleanupFailure in setOf("insert", "copy", "move") &&
+            !keepOriginalWithPendingEdit && !editsAfterStop && !scratchDraft)
         require(!keepOriginalWithPendingEdit || !editsAfterStop && !scratchDraft)
         require(speechModel == "zipformer-en-streaming" || speechModel == ModelCatalog.ORUKEET_MODEL_ID)
         require(ModelCatalog.byId(cleanupModel)?.role == ModelRole.SEMANTIC)
@@ -686,7 +689,39 @@ class FloatingDictationPowerInstrumentedTest {
             Log.i("SeliaSpeakQA", "external_live_cleanup stage=raw_before_stop preview_ms=${SystemClock.elapsedRealtime() - started}")
             fun corrected(words: String): Boolean = words == if (scratchDraft) "ready" else "cancel the appointment"
             var originalWords = ""
-            if (keepOriginalWithPendingEdit) {
+            if (cleanupFailure != null) {
+                originalWords = inserted(checkNotNull(automation.windows.focusedTestEditor(owner)))
+                check("exactly the words" in originalWords && originalWords.endsWith("cancel the appointment"))
+                val since = System.currentTimeMillis()
+                check(VoiceAccessibilityService.failNextFinalCleanupForTest.compareAndSet(false, true))
+                automation.tap(rawPreview)
+                automation.awaitRoutingLog(since, "injected cleanup failure")
+                val useOriginal = automation.awaitControl(raw, timeoutMs = 5_000, editorOwner = owner)
+                if (cleanupFailure == "copy") {
+                    val dialog = automation.awaitCopyDialog(context.getString(R.string.copy_result_title), 20_000)
+                    val elapsed = System.currentTimeMillis() - since
+                    val message = dialog.findAccessibilityNodeInfosByViewId("android:id/message").single().text.toString()
+                    check(message.substringAfter("\n\n", "").wordsOnly() == originalWords)
+                    dialog.findAccessibilityNodeInfosByViewId("android:id/button2").single().click()
+                    automation.awaitControl(start, without = raw, editorOwner = owner, editorMatches = ::restored)
+                    Log.i("SeliaSpeakQA", "cleanup_failure copy_available=true original_editor_restored=true elapsed_ms=$elapsed")
+                    return@runBlocking
+                }
+                if (cleanupFailure == "move") {
+                    val field = checkNotNull(automation.windows.focusedTestEditor(owner))
+                    val unchanged = field.text.toString()
+                    check(field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 0)
+                    }))
+                    automation.awaitControl(start, without = raw, editorOwner = owner, editorMatches = {
+                        it.text?.toString() == unchanged && it.textSelectionStart == 0 && it.textSelectionEnd == 0
+                    })
+                    Log.i("SeliaSpeakQA", "cleanup_failure changed_caret_preserved=true original_offer_closed=true")
+                    return@runBlocking
+                }
+                automation.tap(useOriginal)
+            } else if (keepOriginalWithPendingEdit) {
                 val pending = automation.awaitControl(stop, 45_000L, editorOwner = owner, editorMatches = {
                     it.contentDescription?.toString() == ExternalEditorActivity.CLEANED_TEXT_PENDING &&
                         "exactly the words" in inserted(it)
@@ -717,7 +752,8 @@ class FloatingDictationPowerInstrumentedTest {
                         Log.i("SeliaSpeakQA", "external_live_cleanup stage=original_after_editor_ack")
                     }
                     restoredRaw
-                } else corrected(inserted(it))
+                } else if (cleanupFailure != null) inserted(it) == originalWords
+                else corrected(inserted(it))
             })
             automation.tap(revert)
             automation.awaitControl(start, without = raw, editorOwner = owner, editorMatches = ::restored)
@@ -729,6 +765,7 @@ class FloatingDictationPowerInstrumentedTest {
         } finally {
             if (replay) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(deliver, null)
             if (measure) VoiceAccessibilityService.measureNextLiveCleanupForTest.set(false)
+            if (cleanupFailure != null) VoiceAccessibilityService.failNextFinalCleanupForTest.set(false)
             info.flags = previousFlags
             automation.serviceInfo = info
             synchronized(ModelRepository.mutationLock) {
@@ -736,7 +773,7 @@ class FloatingDictationPowerInstrumentedTest {
                     check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
                 }
             }
-            if (keepOriginalWithPendingEdit) context.startActivity(Intent(editor)
+            if (keepOriginalWithPendingEdit || cleanupFailure != null) context.startActivity(Intent(editor)
                 .putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
         }
     }

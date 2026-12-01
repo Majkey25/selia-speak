@@ -117,6 +117,9 @@ cleanup runs after Stop. The result replaces that draft when cleanup finishes.
 If you select text to replace, the replacement appears after processing finishes.
 After Stop, tap **Use original transcript** to finish with the recognized text,
 even while recognition is still running.
+If cleanup fails and the original text fits the same field, this action
+stays available for eight seconds. When that window expires, the app offers
+the original text to copy.
 Cleanup edits only this dictation, including when
 you discard a thought and dictate a replacement. It does not rewrite older field text.
 Choose the active cleanup model separately from the speech model. Several can be

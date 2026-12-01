@@ -528,6 +528,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
                 return originalTranscript()
             }
+            if (BuildConfig.DEBUG && failNextFinalCleanupForTest.getAndSet(false)) {
+                Log.d("SeliaSpeakRouting", "injected cleanup failure")
+                error("Injected final cleanup failure")
+            }
             val editing = running.cleanup.finishOrStart(transcript, language) {
                 scope.async(Dispatchers.Default) {
                     semanticWork.withLock {
@@ -552,6 +556,24 @@ class VoiceAccessibilityService : AccessibilityService() {
                 keepOriginal.onAwait { originalTranscript() }
                 editing.onAwait { it }
             }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            coroutineContext.ensureActive()
+            val canOffer = running.fieldWork.withLock {
+                if (session !== running || !rawAttached) return@withLock false
+                val node = dictationField()?.takeIf { it.refresh() } ?: return@withLock false
+                val current = node.toFacts(excludedPackages()) ?: return@withLock false
+                if (current.copyOnly || !current.supportsSetText) return@withLock false
+                val replacement = running.draft.replacement(transcript, current, final = true) ?: return@withLock false
+                node.maxTextLength < 0 || replacement.text.length <= node.maxTextLength
+            }
+            if (!keepOriginal.isCompleted) {
+                if (!canOffer) throw error
+                toast(getString(R.string.dictation_cleanup_original_offer))
+                if (withTimeoutOrNull(UNDO_TIMEOUT_MS) { keepOriginal.await() } == null) throw error
+            }
+            return originalTranscript()
         } finally {
             running.keepOriginal = null
             if (session === running) hideRawBubble()
@@ -1929,6 +1951,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val nextReplayPcm16ForTest = AtomicReference<((ShortArray) -> Unit)?>(null)
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
+        internal val failNextFinalCleanupForTest = AtomicBoolean(false)
         internal val measureNextLiveCleanupForTest = AtomicBoolean(false)
         internal val deferCleanupVerificationForTest = AtomicBoolean(false)
         private var retiredServiceScope: Job? = null
