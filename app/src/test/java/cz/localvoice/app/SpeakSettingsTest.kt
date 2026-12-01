@@ -57,6 +57,35 @@ class SpeakSettingsTest {
         assertFalse(config.hasLivePreviewRoute { it.id == english })
     }
 
+    @Test fun anUnassignedLanguageAtTheEndKeepsTheConfirmedOpeningRoute() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val fallback = ModelCatalog.ORUKEET_MODEL_ID
+        markModelInstalled(english.id)
+        markModelInstalled(fallback)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to fallback),
+            routingFallbackModelId = fallback, routingAutomaticFallback = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), RecognitionResult("confirmed", "en"),
+            languageContextSamples = 3 * rate)
+        val audio = FloatArray(16 * rate) { if (it % 2 == 0) 0.1f else -0.1f }
+        val recognition = DictationRecognition(context)
+
+        for (enabled in listOf(false, true)) {
+            val checked = mutableListOf<Int>()
+            val result = recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled),
+                preview, false, audio, SpeechGate.Bounds(audio.indices, audio.size),
+                verifyModel = { error("The confirmed English stream should be reused") },
+                detectLanguage = { samples ->
+                    checked += samples.size
+                    if (checked.size == 1) "en" else "sk"
+                },
+                previewLanguage = "en", retireLiveCleanup = {})
+            assertEquals(preview, result)
+            assertEquals(if (enabled) listOf(10 * rate, 6 * rate) else listOf(10 * rate), checked)
+        }
+    }
+
     @Test
     fun pausedConfigurationSurvivesReloadAndInvalidActivationDoesNotOverwriteIt() {
         val paused = SpeakConfig(livePreview = false)

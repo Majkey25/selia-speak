@@ -86,7 +86,13 @@ An independent opt-in uses the selected automatic fallback when the initial
 and final checks choose different configured languages. Both assigned models
 and the fallback must be installed. The fallback must support both languages.
 This applies when the service makes both checks during a recording with live
-preview enabled and a streaming route. An unchanged language uses its route.
+preview enabled and a streaming route. When the preview and the final opening
+check agree, Stop can check up to six seconds at the end of a longer recording.
+This window lies after the final opening window and must contain at least
+three seconds between detected speech bounds. A different assigned language
+can select the automatic fallback if the opening recognizer is bound to
+the opening language or cannot handle the ending language. An unavailable or
+inconclusive ending check keeps the opening route.
 
 The session lease lets a second language check or a restarted recognizer or
 cleanup engine reopen the same files. Native engines still close independently

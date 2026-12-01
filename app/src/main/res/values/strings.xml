@@ -96,7 +96,7 @@
     <string name="routing_automatic_fallback">Use automatic transcription if no route matches</string>
     <string name="routing_automatic_fallback_help">Use the fallback model in automatic language mode when the detector finds no language or no route matches. This can help with short recordings.</string>
     <string name="routing_fallback_on_language_change">Use fallback when language checks disagree</string>
-    <string name="routing_fallback_on_language_change_help">With live preview on, use the fallback model for the whole recording if the first and final language checks find different configured languages that it supports.</string>
+    <string name="routing_fallback_on_language_change_help">With live preview on, use the fallback model for the whole recording when language checks find different assigned languages that it supports. Longer recordings can also check the ending.</string>
     <string name="routing_fallback_on_language_change_unavailable">Use installed models for at least two languages the fallback supports. At least one installed route must support streaming.</string>
     <string name="routing_choose_fallback_model">Choose fallback model</string>
     <string name="routing_selected_fallback_model">Selected fallback model is %1$s</string>

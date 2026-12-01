@@ -1401,6 +1401,59 @@ to reproduce the acoustic path. For the second run, add
 specified passages and leaves spontaneous bilingual speech and battery
 discharge unverified.
 
+#### Preserving a language change after the opening check
+
+The Huawei YAL-L21 test replayed three copies of the pinned English phrase
+separated by 1.3-second gaps, then appended the pinned Czech WAV at 15.44 s
+of playback. Live preview, VoxLingua and the optional language-change
+fallback were on. The configured English route was Zipformer and the
+fallback was automatic Orukeet. Contextual cleanup was off.
+
+| Paced PCM through the editor | Opening and ending labels | Final model | Word edits | Stop to insertion |
+| --- | --- | --- | ---: | ---: |
+| Preview 11, English then Czech | English in both opening checks | Zipformer English | 13/62 | 0.965 s |
+| Candidate, same English then Czech | English, then Czech in the new ending check | Orukeet automatic | 0/62 | 7.872 s |
+| Candidate, four English phrases | English throughout, including the ending check | Zipformer English | 0/68 | 1.299 s |
+
+Preview 11 omitted the Czech clause. The candidate kept the English opening
+and Czech ending in the editor. The ending detector returned its label
+about 0.35 seconds after the final opening label in both candidate cases.
+The mixed recording also required opening Orukeet and decoding the whole
+capture. Undo restored the text and caret. The phone was on USB and had no
+default network. These are fixed playback phrases.
+
+| Speaker-to-microphone input | Final model | Word edits | Stop to insertion |
+| --- | --- | ---: | ---: |
+| Preview 11, English then Czech | Zipformer English | 12/62 | 1.071 s |
+| Candidate, English then Czech | Orukeet automatic | 2/62 | 7.670 s |
+| Candidate, four English phrases | Zipformer English | 0/68 | 1.302 s |
+
+These are separate captures of the same fixtures on the built-in speaker
+at media volume 10/15. The candidate selected the Czech ending and kept
+both languages. Its last Czech word differed from the reference, so the
+strict mixed-language acoustic assertion failed. The English control
+passed its exact text and detector checks. Undo and preference restoration
+passed for all captures.
+
+The earlier Czech-to-English paced handoff also passed on this build.
+It used automatic Orukeet at Stop, matched the replay of the final samples,
+and retained the expected Czech opening and both English phrases. Undo
+restored the field. The unit test covers disabled fallback and an ending
+in a language with no assigned route.
+
+The candidate debug APK SHA-256 was
+`e61bbab925a1d25d4f42bf5c518de759d60c116d5a4a6710fef72aa45c6b76e9`.
+
+Use the pinned `files/parakeet-cs.wav` and `files/parakeet-en.wav`, install
+VoxLingua, Zipformer and Orukeet, and use the same keyboard and service
+setup as the earlier handoff test.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `routedPcmReplay` to play the same fixtures through the phone speaker.
+
 #### Selecting one model for Czech and English
 
 The dashboard test starts with separate Czech and English routes. It cancels

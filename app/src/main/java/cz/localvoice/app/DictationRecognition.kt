@@ -18,6 +18,8 @@ internal class LanguageDetectorException(cause: Throwable) : IllegalStateExcepti
 
 internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
+private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
+private const val MIN_ROUTING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_ROUTING_PADDING_SAMPLES = 800 * AudioCapture.SAMPLE_RATE / 1_000
 private const val ORUKEET_HANDOFF_LEAD_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 
@@ -232,15 +234,16 @@ internal class DictationRecognition(
         val checkLanguage = config.routingEnabled &&
             (preview == null || preview.requiresFinalLanguageCheck ||
                 contextSamples - preview.languageContextSamples >= AudioCapture.SAMPLE_RATE)
-        val routingRange = if (checkLanguage) {
-            CapturedSpeech(samples, bounds).routingRange(ModelCatalog.byId(config.detectorModelId))
-        } else null
+        val speech = CapturedSpeech(samples, bounds)
+        val routingRange = if (checkLanguage) speech.routingRange(ModelCatalog.byId(config.detectorModelId)) else null
         if (routingRange == null && reusable != null) return reusable
 
         return withContext(Dispatchers.Default) {
             nativeWork.withLock {
-                val choice = if (routingRange != null) chooseRoute(config, samples, routingRange, previewLanguage, detectLanguage)
-                else preview?.choice ?: selectModel(config, null)
+                val choice = if (routingRange != null) {
+                    val opening = chooseRoute(config, samples, routingRange, previewLanguage, detectLanguage)
+                    checkLaterLanguage(config, opening, previewLanguage, speech, routingRange, detectLanguage)
+                } else preview?.choice ?: selectModel(config, null)
                 if (reusable != null && reusable.choice == choice) return@withLock reusable
                 if (config.semanticEnabled && !allowsLiveCleanup(config, choice.model)) retireLiveCleanup()
                 val quiet = if (quietWindow != null && quietWindow.first < bounds.audio.first) {
@@ -300,6 +303,46 @@ internal class DictationRecognition(
     ): RecognitionChoice {
         val audio = if (range == samples.indices) samples else samples.copyOfRange(range.first, range.last + 1)
         return selectModel(config, detectLanguage(audio), previewLanguage = previewLanguage)
+    }
+
+    private suspend fun checkLaterLanguage(
+        config: SpeakConfig,
+        opening: RecognitionChoice,
+        previewLanguage: String?,
+        speech: CapturedSpeech,
+        openingRange: IntRange,
+        detectLanguage: suspend (FloatArray) -> String?,
+    ): RecognitionChoice {
+        val language = opening.language ?: return opening
+        if (!config.routingFallbackOnLanguageChange || language != previewLanguage) return opening
+        val fallback = SpeakSettings.automaticFallbackModel(config) ?: return opening
+        if (language !in fallback.languages || config.routes.keys.none {
+                it != language && it in fallback.languages && (opening.model.manualLanguage || it !in opening.model.languages)
+            } || !ModelRepository(context).isInstalled(fallback)) return opening
+        val (samples, bounds) = speech
+        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+        val start = maxOf(openingRange.last + 1, end - ROUTING_TAIL_SAMPLES)
+        if (end - start < MIN_ROUTING_TAIL_SAMPLES) return opening
+        val caller = coroutineContext
+        val tail = SpeechGate().findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
+            startInclusive = start, checkpoint = { caller.ensureActive() }) ?: return opening
+        if (tail.routingSamples < MIN_ROUTING_TAIL_SAMPLES) return opening
+        val detected = try {
+            detectLanguage(tail.trim(samples))
+        } catch (_: LanguageDetectorException) {
+            return opening
+        } catch (_: ModelIntegrityException) {
+            return opening
+        }
+        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "late route language=$detected opening=$language")
+        if (detected == null || detected == language || detected !in config.routes || detected !in fallback.languages ||
+            !opening.model.manualLanguage && detected in opening.model.languages) return opening
+        val lateChoice = try {
+            selectModel(config, detected, previewLanguage = language)
+        } catch (_: MissingLanguageRouteException) {
+            return opening
+        }
+        return lateChoice.takeIf { it.language == null } ?: opening
     }
 
     private suspend fun transcribe(

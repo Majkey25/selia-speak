@@ -1213,6 +1213,7 @@ class FloatingDictationPowerInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val auditArguments = InstrumentationRegistry.getArguments()
+        val lateLanguageChange = finalRouteChange && auditArguments.getString("lateLanguageChange") == "true"
         val rejectStopPreview = previewAfterStop && auditArguments.getString("rejectStopPreviewOverlay") == "true"
         require(!rejectStopPreview || !delayPreviewWrite)
         val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
@@ -1295,7 +1296,7 @@ class FloatingDictationPowerInstrumentedTest {
         }
         val czechReference = "kácení bylo naplánováno na úterý ale tomu zabránilo mimořádné rozhodnutí soudu"
         val handoffEnglishOpening = " after early nightfall "
-        val checkHandoffEnglish = finalRouteChange && config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID
+        val checkHandoffEnglish = finalRouteChange && !lateLanguageChange && config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID
 
         fun auditReplayModel() = auditArguments.getString("routedCzechReplayModel")?.let { id ->
             requireNotNull(ModelCatalog.byId(id)).also { model ->
@@ -1381,9 +1382,10 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.awaitControl(stopLabel, editorMatches = hasPreview)
                 Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language preview_ms=${SystemClock.elapsedRealtime() - started}")
                 if (contextualFixture) Log.i("SeliaSpeakQA", "contextual_overlay stage=raw_preview cleanup=$cleanup")
+                if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
             }
             playback.await()
-            if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
+            if (!previewExpected && routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
             // Observe matching editor text again while the service still exposes Stop.
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = if (previewAfterStop || delayFinalWrite || batchRouteOnly ||
@@ -1966,6 +1968,37 @@ class FloatingDictationPowerInstrumentedTest {
                         "direct_czech_opening=${direct.startsWith(czechOpening)} direct_english_suffix=${direct.endsWith(reference)}")
                 }
                 Log.i("SeliaSpeakQA", "routed_overlay stage=reverse_handoff_undo original_text_and_caret=true")
+            } else if (lateLanguageChange) {
+                check(config.routingFallbackOnLanguageChange && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID)
+                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+                    val gain = 10f.pow(10f / 20f)
+                    for (index in indices) this[index] *= gain
+                }
+                val gap = FloatArray(AudioCapture.SAMPLE_RATE * 13 / 10)
+                val opening = english + gap + english + gap + english + gap
+                check(opening.size > ROUTING_FINAL_SAMPLES)
+                val enReference = LOOPBACK_ENGLISH_REFERENCE
+                val openingReference = List(3) { enReference }.joinToString(" ")
+                val englishPreview: (String) -> Boolean = { " country can do for you " in it }
+                val changeReference = "$openingReference $czechReference"
+                val changedSince = System.currentTimeMillis()
+                record("late_language_change", opening + czech, stopLabel, englishPreview,
+                    matchesFinal = { words ->
+                        words.trim().startsWith(enReference) && " kácení bylo " in words &&
+                            handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
+                    }, routedReference = changeReference,
+                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                    routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
+                val controlSince = System.currentTimeMillis()
+                record("late_language_en_control", opening + english, stopLabel, englishPreview,
+                    matchesFinal = { words -> words.trim() == "$openingReference $enReference" },
+                    routedReference = "$openingReference $enReference",
+                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                    routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+                automation.awaitRoutingLog(controlSince, "late route language=en opening=en")
+                check(routedMismatches.isEmpty()) { "Late language change or its English control did not match the reference" }
             } else if (finalRouteChange) {
                 val samples = routeHandoffFixture(context)
                 suspend fun recordHandoff(observe: ((String) -> Unit)? = null) {

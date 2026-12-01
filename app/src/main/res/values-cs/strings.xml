@@ -96,7 +96,7 @@
     <string name="routing_automatic_fallback">Použít automatický přepis bez přiřazeného jazyka</string>
     <string name="routing_automatic_fallback_help">Pokud detektor neurčí jazyk nebo pro něj není přiřazený model, zkusí přepis náhradní model v automatickém režimu. To může pomoci u krátkých nahrávek.</string>
     <string name="routing_fallback_on_language_change">Použít náhradní model, když se určené jazyky liší</string>
-    <string name="routing_fallback_on_language_change_help">Při zapnutém náhledu přepíše náhradní model celý záznam, pokud první a finální kontrola určí různé přiřazené jazyky, které tento model podporuje.</string>
+    <string name="routing_fallback_on_language_change_help">Při zapnutém náhledu přepíše náhradní model celý záznam, pokud kontroly určí různé přiřazené jazyky, které podporuje. U delších nahrávek může aplikace zkontrolovat i závěr.</string>
     <string name="routing_fallback_on_language_change_unavailable">Přiřaďte stažené modely alespoň dvěma jazykům, které náhradní model podporuje. Alespoň jeden stažený přiřazený model musí umět průběžný přepis.</string>
     <string name="routing_choose_fallback_model">Vybrat náhradní model</string>
     <string name="routing_selected_fallback_model">Vybraný náhradní model je %1$s</string>

@@ -75,8 +75,8 @@ Advanced settings are collapsed by default:
   The fallback also tries short recordings when the detector returns no language.
   **Use fallback when language checks disagree** is a separate option. With live
   preview on and a streaming route, it can use the fallback for the whole
-  recording when the initial and final checks pick different assigned languages
-  that the fallback supports.
+  recording when checks pick different assigned languages that the fallback
+  supports. Longer recordings can also check for a switch near the end.
 * **Add Czech + English** shows which installed models will handle Czech and
   English and which detector will choose the language. It keeps existing
   assignments and fills missing routes, preferring Orukeet for Czech and
