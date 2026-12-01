@@ -247,8 +247,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                             Log.d("SeliaSpeakRouting", "original transcript chosen")
                         }
                         running.cleanupVerificationJob?.cancel()
-                        running.cleanup.worker?.cancel()
                         hideRawBubble()
+                        scope.launch { cancelCleanupForOriginal(running) }
                     }
                 } else restoreLastEdit(useRaw = true)
             }
@@ -460,10 +460,14 @@ class VoiceAccessibilityService : AccessibilityService() {
                     ?: throw IllegalArgumentException("No speech text")
                 rawText = transcript
                 val language = result.language ?: recognition.choice.language.orEmpty()
-                if (running.config.semanticEnabled && running.keepOriginal?.isCompleted != true &&
-                    running.config.livePreview && !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
-                    val preview = running.cleanup.previewText(transcript, language)
-                    if (preview.isNotBlank()) running.fieldWork.withLock { applyDraft(running, preview) }
+                if (running.config.semanticEnabled && running.config.livePreview &&
+                    !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
+                    running.fieldWork.withLock {
+                        if (session === running && running.keepOriginal?.isCompleted != true) {
+                            val preview = running.cleanup.previewText(transcript, language)
+                            if (preview.isNotBlank()) applyDraft(running, preview)
+                        }
+                    }
                     coroutineContext.ensureActive()
                 }
                 val finalText = if (running.config.semanticEnabled) finishCleanup(running, transcript, language)
@@ -512,11 +516,8 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private suspend fun finishCleanup(running: DictationSession, transcript: String, language: String): String {
         val keepOriginal = checkNotNull(running.keepOriginal)
-        fun originalTranscript(): String {
-            // Commit now. New recordings wait until the cleanup engine closes.
-            val editing = running.cleanup.worker
-            editing?.cancel()
-            cleanupDrain = editing?.takeUnless { it.isCompleted }
+        suspend fun originalTranscript(): String {
+            cancelCleanupForOriginal(running)
             return transcript
         }
         try {
@@ -553,6 +554,16 @@ class VoiceAccessibilityService : AccessibilityService() {
         } finally {
             running.keepOriginal = null
             if (session === running) hideRawBubble()
+        }
+    }
+
+    private suspend fun cancelCleanupForOriginal(running: DictationSession) {
+        // Stop blocks new preview writes. Let an accepted write finish before cancelling its worker.
+        running.fieldWork.withLock {
+            if (session !== running) return
+            val editing = running.cleanup.worker
+            editing?.cancel()
+            cleanupDrain = editing?.takeUnless { it.isCompleted }
         }
     }
 
@@ -866,7 +877,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
             quietWindow = running.quietWindow.takeIf { reusePreview },
         ) {
-            withContext(Dispatchers.Main.immediate) { running.cleanup.retireWorker() }
+            withContext(Dispatchers.Main.immediate) {
+                running.fieldWork.withLock { running.cleanup.retireWorker() }
+            }
         }
     }
 

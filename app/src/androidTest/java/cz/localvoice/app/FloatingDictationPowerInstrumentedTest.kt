@@ -600,11 +600,14 @@ class FloatingDictationPowerInstrumentedTest {
         val speechModel = args.getString("externalSpeechModel") ?: "zipformer-en-streaming"
         val editsAfterStop = args.getString("externalCleanupAfterStop") == "true"
         val scratchDraft = args.getString("externalScratchDraft") == "true"
+        val keepOriginalWithPendingEdit = args.getString("externalPendingCleanupWrite") == "true"
+        require(!keepOriginalWithPendingEdit || !editsAfterStop && !scratchDraft)
         require(speechModel == "zipformer-en-streaming" || speechModel == ModelCatalog.ORUKEET_MODEL_ID)
         require(ModelCatalog.byId(cleanupModel)?.role == ModelRole.SEMANTIC)
         val owner = instrumentation.context.packageName
         val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra(ExternalEditorActivity.DEFER_CLEANED_TEXT, keepOriginalWithPendingEdit)
         check(owner != context.packageName)
         check(UserSettings.accessibilityDisclosureAccepted(context))
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -672,7 +675,21 @@ class FloatingDictationPowerInstrumentedTest {
             })
             Log.i("SeliaSpeakQA", "external_live_cleanup stage=raw_before_stop preview_ms=${SystemClock.elapsedRealtime() - started}")
             fun corrected(words: String): Boolean = words == if (scratchDraft) "ready" else "cancel the appointment"
-            if (editsAfterStop) {
+            var originalWords = ""
+            if (keepOriginalWithPendingEdit) {
+                val pending = automation.awaitControl(stop, 45_000L, editorOwner = owner, editorMatches = {
+                    it.contentDescription?.toString() == ExternalEditorActivity.CLEANED_TEXT_PENDING &&
+                        "exactly the words" in inserted(it)
+                })
+                originalWords = inserted(checkNotNull(automation.windows.focusedTestEditor(owner)))
+                check(originalWords.endsWith("cancel the appointment"))
+                pending.click()
+                automation.awaitControl(raw, editorOwner = owner).click()
+                Log.i("SeliaSpeakQA", "external_live_cleanup stage=keep_original_pending_write")
+                val focus = checkNotNull(automation.windows.focusedTestEditor(owner))
+                val release = focus.actionList.single { it.label?.toString() == PendingCleanupWrite.RELEASE_LABEL }
+                check(focus.performAction(release.id)) { "The editor did not release its pending correction" }
+            } else if (editsAfterStop) {
                 automation.tap(rawPreview)
             } else {
                 val revised = automation.awaitControl(stop, 45_000L, editorOwner = owner,
@@ -680,7 +697,18 @@ class FloatingDictationPowerInstrumentedTest {
                 Log.i("SeliaSpeakQA", "external_live_cleanup stage=revised_before_stop elapsed_ms=${SystemClock.elapsedRealtime() - started}")
                 automation.tap(revised)
             }
-            val revert = automation.awaitControl(undo, 90_000L, editorOwner = owner, editorMatches = { corrected(inserted(it)) })
+            var observedOriginal = false
+            val revert = automation.awaitControl(undo, 90_000L, editorOwner = owner, editorMatches = {
+                if (keepOriginalWithPendingEdit) {
+                    val restoredRaw = it.contentDescription?.toString() == ExternalEditorActivity.CLEANED_TEXT_RELEASED &&
+                        inserted(it) == originalWords
+                    if (restoredRaw && !observedOriginal) {
+                        observedOriginal = true
+                        Log.i("SeliaSpeakQA", "external_live_cleanup stage=original_after_editor_ack")
+                    }
+                    restoredRaw
+                } else corrected(inserted(it))
+            })
             automation.tap(revert)
             automation.awaitControl(start, without = raw, editorOwner = owner, editorMatches = ::restored)
             val other = automation.windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
@@ -698,6 +726,8 @@ class FloatingDictationPowerInstrumentedTest {
                     check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
                 }
             }
+            if (keepOriginalWithPendingEdit) context.startActivity(Intent(editor)
+                .putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
         }
     }
 

@@ -2301,6 +2301,22 @@ Omit `routedPcmReplay` to play the same file through the phone speaker into
 its microphone. The opt-in test temporarily selects the two models and
 restores the original saved configuration afterward.
 
+#### Keeping the original transcript during a delayed editor write
+
+Add `-e externalPendingCleanupWrite true` to the external editor command
+above. The separate editor accepts the cleaned live text and delays applying
+it. The test stops dictation, chooses **Use original transcript**, and then
+releases the editor's write without changing focus. It checks that the
+original normalized words reach the caret and that Undo restores the original
+text and selection. The second field must stay unchanged.
+
+The candidate passed this check on the offline Huawei YAL-L21 with USB
+power, Gboard, Zipformer English, and Qwen3 1.7B. The runner saw the original
+words 134 ms after the editor applied the delayed correction. The full test
+took 33.602 s. The debug APK SHA-256 was
+`5563ce03867e290a6a966cf98cbec779af1db24334f17866babfe10b3b7ff0ab`.
+This check uses paced PCM and verifies the Android editor handoff.
+
 #### Contextual editing from Orukeet phrases
 
 Orukeet sends cumulative phrase previews to the same local editing worker
