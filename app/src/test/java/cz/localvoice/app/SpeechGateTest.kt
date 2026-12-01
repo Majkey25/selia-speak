@@ -138,12 +138,18 @@ class SpeechGateTest {
             probe: (suspend (FloatArray) -> Boolean)? = null,
         ): SpeechGate.RoutedPrefix {
             val input = ArrayDeque(chunks)
-            return gate.readRoutedPrefix(rate, prepareShortOpening = prepare, acceptShortOpening = probe) {
+            return gate.readRoutedPrefix(rate, prepareOpening = prepare, acceptShortOpening = probe) {
                 input.removeFirstOrNull()
             }
         }
 
         val original = read()
+        var warmups = 0
+        val prepared = read(prepare = { warmups++ })
+        assertEquals(1, warmups)
+        assertContentEquals(original.previewAudio, prepared.previewAudio)
+        assertEquals(original.languageOffset, prepared.languageOffset)
+
         var preparations = 0
         var trials = 0
         val deferred = read(prepare = { preparations++ }) {

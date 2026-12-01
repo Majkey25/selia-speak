@@ -1055,12 +1055,12 @@ class VoiceAccessibilityService : AccessibilityService() {
             var quietChoice: RecognitionChoice? = null
             var quietOpening: FloatArray? = null
             var shortChoice: RecognitionChoice? = null
-            val shortRoute = if (previewNeeded && running.config.routingEnabled &&
-                running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
-                !running.config.routingFallbackOnLanguageChange) {
+            val preparesOpening = previewNeeded && running.config.routingEnabled &&
+                running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID
+            val shortRoute = if (preparesOpening && !running.config.routingFallbackOnLanguageChange) {
                 selectPreviewModel("en")?.takeIf { it.model.id == "zipformer-en-streaming" }
             } else null
-            suspend fun prepareShortOpening() {
+            suspend fun prepareOpening() {
                 if (running.overflow || !stillListening()) return
                 try {
                     val spec = checkNotNull(ModelCatalog.byId(running.config.detectorModelId))
@@ -1069,6 +1069,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     val detector = SpeechLanguageDetector(this, spec)
                     openingDetector = detector
                     detector.prepareVoxLingua()
+                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview detector prepared")
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -1125,7 +1126,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 try {
                     speechGate.readRoutedPrefix(
                         AudioCapture.SAMPLE_RATE, checkQuiet,
-                        prepareShortOpening = if (shortRoute != null) ::prepareShortOpening else null,
+                        prepareOpening = if (preparesOpening) ::prepareOpening else null,
                         acceptShortOpening = shortOpening, nextChunk = running::nextPreviewSamples,
                     )
                 } catch (error: IllegalArgumentException) {

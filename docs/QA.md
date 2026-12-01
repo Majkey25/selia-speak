@@ -1571,6 +1571,39 @@ required the selected model, language and complete result to agree.
 adb -s DEVICE shell am instrument -w -e voxLinguaCheck true -e reuseFinalDetectorBenchmark true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Preparing VoxLingua before the opening window fills
+
+The Huawei YAL-L21 compared Preview 17 with the detector-preparation
+change in baseline, candidate, candidate, baseline order. Each run started
+a fresh process, used the same paced PCM fixtures, kept USB connected, and
+had no active default network. Both builds used the ordinary 50,304-sample
+opening window and the enabled language-change fallback.
+
+| First visible text from the Start action | Baseline, two runs | Candidate, two runs |
+|---|---:|---:|
+| English opening with a Czech ending | 6.711 / 6.351 s | 5.970 / 6.371 s |
+| English-only control | 5.987 / 6.089 s | 5.772 / 5.837 s |
+
+The median decrease was 361 ms for the bilingual fixture and 234 ms for
+the English control. Each bilingual run showed Zipformer preview text before
+committing all 62 words through Orukeet. The English control kept Zipformer
+and all 68 words. Undo restored text and caret in all eight recordings.
+Stop-to-commit times overlapped across builds. The test did not time Stop
+during native initialization, when final routing can need a second detector
+open, or measure battery discharge.
+
+On the same candidate, the saved-routing dashboard test also passed all
+five speaker-to-microphone checks at media volume 10 of 15, with USB power
+and no default network. Manual Czech Orukeet and English Zipformer runs
+matched all reference words. The saved VoxLingua routes selected Orukeet,
+Zipformer and Orukeet for Czech, English and Czech. Word edits were 0/11,
+0/17 and 1/11. Both preference files, the installed APKs and media volume
+matched their original values after restoration.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Final insertion with the keyboard hidden
 
 On Huawei YAL-L21, the test used paced PCM on USB power with no active

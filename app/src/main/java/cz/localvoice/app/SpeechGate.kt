@@ -84,7 +84,7 @@ class SpeechGate(
     internal suspend fun readRoutedPrefix(
         sampleRate: Int,
         recoverQuietPrefix: (suspend (FloatArray) -> Bounds?)? = null,
-        prepareShortOpening: (suspend () -> Unit)? = null,
+        prepareOpening: (suspend () -> Unit)? = null,
         acceptShortOpening: (suspend (FloatArray) -> Boolean)? = null,
         nextChunk: suspend () -> FloatArray?,
     ): RoutedPrefix {
@@ -102,7 +102,7 @@ class SpeechGate(
         var bufferStart = 0
         var prefixStart = -1
         var quietProbe = recoverQuietPrefix
-        var prepareShortProbe = prepareShortOpening
+        var prepare = prepareOpening
         var shortProbe = acceptShortOpening
         var quietContext = context
         fun copyFrom(first: Int): FloatArray {
@@ -148,9 +148,9 @@ class SpeechGate(
             if (prefixStart >= 0 && !frames.quietOnset) {
                 val count = size - prefixStart
                 if (count in sampleRate until shortContext) {
-                    prepareShortProbe?.let { prepare ->
-                        prepareShortProbe = null
-                        prepare()
+                    prepare?.let { warmUp ->
+                        prepare = null
+                        warmUp()
                     }
                 }
                 val probe = shortProbe
