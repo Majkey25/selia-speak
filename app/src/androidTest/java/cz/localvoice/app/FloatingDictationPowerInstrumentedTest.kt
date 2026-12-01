@@ -1787,6 +1787,52 @@ class FloatingDictationPowerInstrumentedTest {
         suspend fun recordLateLanguageChange() {
             check(config.routingFallbackOnLanguageChange && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID)
             val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            if (auditArguments.getString("shortLateLanguageChange") == "true") {
+                check(replayRoutingAudio) { "Replay the exact short bilingual input" }
+                val rate = AudioCapture.SAMPLE_RATE
+                val gap = FloatArray(rate)
+                val opening = english + gap + english
+                val reference = LOOPBACK_ENGLISH_REFERENCE
+                val openingReference = "$reference $reference"
+                val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+                    "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
+                val englishPreview: (String) -> Boolean = { " country can do for you " in it }
+                fun checkShortTail(id: String, audio: FloatArray) {
+                    val pcm = publicFixturePcm16(audio).normalizedPcm16()
+                    val bounds = SpeechGate().speechRange(pcm, rate)
+                    val trailingSamples = bounds.routingSamples - ROUTING_FINAL_SAMPLES
+                    check(trailingSamples in (2 * rate) until (3 * rate)) {
+                        "$id must have between two and three seconds after the final language window: $trailingSamples samples"
+                    }
+                    Log.i("SeliaSpeakQA", "short_language_tail id=$id samples=$trailingSamples")
+                }
+                val mixed = opening + gap + czech
+                val mixedReference = "$openingReference kácení bylo napalované na úterý"
+                checkShortTail("mixed", mixed)
+                val mixedSince = System.currentTimeMillis()
+                record("short_late_language_change", mixed, stopLabel, englishPreview,
+                    matchesFinal = { words ->
+                        val expectedOpening = " $openingReference "
+                        words.startsWith(expectedOpening) && " bylo " in words.substring(expectedOpening.length) &&
+                            words.endsWith(" na úterý ") && wordEdits(mixedReference, words.trim()) <= 2
+                    }, routedReference = mixedReference,
+                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en")
+                if (routedMismatches.isEmpty()) {
+                    automation.awaitRoutingLog(mixedSince, "late route language=cs opening=en")
+                    automation.awaitRoutingLog(mixedSince, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                }
+                val englishOnly = opening + FloatArray(rate / 4) + english
+                val englishReference = "$openingReference $reference"
+                checkShortTail("english", englishOnly)
+                val englishSince = System.currentTimeMillis()
+                record("short_late_language_english", englishOnly, stopLabel, englishPreview,
+                    matchesFinal = { it.trim() == englishReference }, routedReference = englishReference,
+                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                    routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+                check(routedMismatches.isEmpty()) { "Short trailing language transcript mismatches: $routedMismatches" }
+                automation.awaitRoutingLog(englishSince, "late route language=en opening=en")
+                return
+            }
             val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
                 val gain = 10f.pow(10f / 20f)
                 for (index in indices) this[index] *= gain

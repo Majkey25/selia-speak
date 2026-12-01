@@ -32,6 +32,7 @@ internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val MIN_ROUTING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
+private const val VOX_MIN_ROUTING_TAIL_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 private const val VOX_ROUTING_PADDING_SAMPLES = 800 * AudioCapture.SAMPLE_RATE / 1_000
 private const val ORUKEET_HANDOFF_LEAD_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 
@@ -354,11 +355,14 @@ internal class DictationRecognition(
         val (samples, bounds) = speech
         val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
         val start = maxOf(openingRange.last + 1, end - ROUTING_TAIL_SAMPLES)
-        if (end - start < MIN_ROUTING_TAIL_SAMPLES) return opening
+        val minimumTailSamples = if (config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
+            VOX_MIN_ROUTING_TAIL_SAMPLES
+        } else MIN_ROUTING_TAIL_SAMPLES
+        if (end - start < minimumTailSamples) return opening
         val caller = coroutineContext
         val tail = SpeechGate().findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
             startInclusive = start, checkpoint = { caller.ensureActive() }) ?: return opening
-        if (tail.routingSamples < MIN_ROUTING_TAIL_SAMPLES) return opening
+        if (tail.routingSamples < minimumTailSamples) return opening
         val detected = try {
             detectLanguage(tail.trim(samples))
         } catch (_: LanguageDetectorException) {

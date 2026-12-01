@@ -1868,6 +1868,38 @@ samples stayed in memory. The audit logged match flags and counts.
 adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedCzechEndingAudit true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Short language changes at Stop
+
+With language-change fallback enabled, VoxLingua checks a tail when at least
+two seconds remain after the opening check and after speech gating. The
+three-second minimum still applies to Whisper. A configured language change
+can select the multilingual fallback for the full recording.
+
+The paired test replays identical PCM16 on the offline Huawei YAL-L21 over
+USB with Zipformer live preview and Orukeet as the automatic fallback. It
+plays two English passages followed by the pinned Czech weekday recording.
+The speech gate leaves 34,880 samples (2.18 seconds) after the ten-second
+opening check. At `a010a5b`, the three-second minimum skipped that tail.
+Zipformer committed six word edits against the 39-word reference and lost the
+Czech ending. The all-English control has 45,760 tail samples (2.86 seconds).
+
+With the shorter VoxLingua window, the opening check reported English and the
+tail check reported Czech. The final route used automatic Orukeet. Both English
+passages and `bylo napalované na úterý` reached the editor. Orukeet rendered
+the first Czech word as `kc ní`, leaving two word edits. The all-English
+control stayed on Zipformer with zero edits. Undo restored the text and caret
+in both cases. In the paired debug runs, Stop to insertion went from 1.01 to
+5.97 seconds for the mixed recording and from 0.90 to 1.03 seconds for the
+control.
+
+Stage `parakeet-en.wav` in `files` and `cs-weekday.wav` in
+`files/context-cleanup`, using the pinned hashes in the test. This test uses
+device inference and editor actions with injected PCM.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e shortLateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of

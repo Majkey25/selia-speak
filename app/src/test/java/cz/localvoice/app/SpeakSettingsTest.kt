@@ -68,12 +68,12 @@ class SpeakSettingsTest {
         val rate = AudioCapture.SAMPLE_RATE
         val preview = SessionRecognition(RecognitionChoice(english, "en"), RecognitionResult("confirmed", "en"),
             languageContextSamples = 3 * rate)
-        val audio = FloatArray(16 * rate) { if (it % 2 == 0) 0.1f else -0.1f }
         val recognition = DictationRecognition(context)
 
-        for (enabled in listOf(false, true)) {
+        suspend fun checkTail(detector: String, tailSamples: Int, expectedTail: Int?, enabled: Boolean = true) {
+            val audio = FloatArray(10 * rate + tailSamples) { if (it % 2 == 0) 0.1f else -0.1f }
             val checked = mutableListOf<Int>()
-            val result = recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled),
+            val result = recognition.finish(config.copy(detectorModelId = detector, routingFallbackOnLanguageChange = enabled),
                 preview, false, audio, SpeechGate.Bounds(audio.indices, audio.size),
                 verifyModel = { error("The confirmed English stream should be reused") },
                 detectLanguage = { samples ->
@@ -82,8 +82,14 @@ class SpeakSettingsTest {
                 },
                 previewLanguage = "en", retireLiveCleanup = {})
             assertEquals(preview, result)
-            assertEquals(if (enabled) listOf(10 * rate, 6 * rate) else listOf(10 * rate), checked)
+            assertEquals(listOfNotNull(10 * rate, expectedTail), checked, "$detector with $tailSamples tail samples")
         }
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 6 * rate, null, enabled = false)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 6 * rate, 6 * rate)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate - 1, null)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate)
+        checkTail("whisper-base-lid", 2 * rate, null)
+        checkTail("whisper-base-lid", 3 * rate, 3 * rate)
     }
 
     @Test
