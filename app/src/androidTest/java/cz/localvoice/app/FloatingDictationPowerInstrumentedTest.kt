@@ -1370,6 +1370,7 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
+            val initialCpu = if (fallbackPreviewProbe != null) Process.getElapsedCpuTime() else 0L
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
                 routed && keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) System.currentTimeMillis() else 0
             val replayFinished = CompletableDeferred<Unit>()
@@ -1421,6 +1422,9 @@ class FloatingDictationPowerInstrumentedTest {
                     throw error
                 }
                 Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language preview_ms=${SystemClock.elapsedRealtime() - started}")
+                if (fallbackPreviewProbe != null) {
+                    Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language preview_cpu_ms=${Process.getElapsedCpuTime() - initialCpu}")
+                }
                 if (contextualFixture) Log.i("SeliaSpeakQA", "contextual_overlay stage=raw_preview cleanup=$cleanup")
                 if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
                     alternative = alternativeRoutingLogBeforeEnd)
@@ -1700,6 +1704,9 @@ class FloatingDictationPowerInstrumentedTest {
             }
             Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language " +
                 "recording_ms=${ending - started} end_to_restore_ms=${SystemClock.elapsedRealtime() - ending}")
+            if (fallbackPreviewProbe != null) {
+                Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language total_cpu_ms=${Process.getElapsedCpuTime() - initialCpu}")
+            }
         }
 
         suspend fun recordBatchRoute() {

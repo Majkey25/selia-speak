@@ -1153,16 +1153,18 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (BuildConfig.DEBUG && routedPrefix?.quiet == true) {
                 Log.d("SeliaSpeakRouting", "quiet preview route language=${quietChoice?.language}")
             }
-            suspend fun detectPreview(audio: FloatArray, retry: Boolean = false): RecognitionChoice? {
+            suspend fun detectPreviewLanguage(audio: FloatArray, retry: Boolean = false): String? {
+                val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
                 val label = detectLanguage(running, audio, provisional = true, openingDetector = openingDetector)
                 if (BuildConfig.DEBUG) {
                     val phase = if (retry) "retry" else "prefix samples=${audio.size}"
-                    Log.d("SeliaSpeakRouting", "preview $phase language=$label")
+                    Log.d("SeliaSpeakRouting", "preview $phase language=$label detect_ms=${SystemClock.elapsedRealtime() - started}")
                 }
-                val configured = selectPreviewModel(label)
-                if (configured != null || !retry || !running.config.routingAutomaticFallback) return configured
-                // Only an explicitly enabled fallback can supply provisional phrases after both route checks miss.
-                return selectPreviewModel(label, allowAutomaticFallback = true)?.takeIf {
+                return label
+            }
+            fun selectOrukeetFallback(language: String?): RecognitionChoice? {
+                if (!running.config.routingAutomaticFallback) return null
+                return selectPreviewModel(language, allowAutomaticFallback = true)?.takeIf {
                     it.model.id == ModelCatalog.ORUKEET_MODEL_ID && it.language == null
                 }
             }
@@ -1172,26 +1174,61 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (prefix != null) {
                     // Early Stop uses the trimmed final recording for language detection.
                     if (!stillListening()) return null
-                    previewChoice = shortChoice ?: detectPreview(prefix)
+                    val label = if (shortChoice == null) detectPreviewLanguage(prefix) else null
+                    previewChoice = shortChoice ?: selectPreviewModel(label)
                     if (previewChoice == null && running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
-                        routedPrefix = checkNotNull(routedPrefix).extendLanguageWindow(
-                            ROUTING_PREVIEW_RETRY_SAMPLES, running::nextPreviewSamples,
-                        ) ?: return null
-                        if (running.overflow || !stillListening()) return null
-                        prefix = routedPrefix.languageAudio()
+                        val opening = checkNotNull(routedPrefix)
+                        val fallback = label?.let(::selectOrukeetFallback)?.model?.takeIf { label in it.languages }
+                        val (extended, audio, selected) = coroutineScope {
+                            // Hash an eligible fallback while gathering the longer window. The retry still chooses the model.
+                            val verification = fallback?.let { model ->
+                                launch {
+                                    val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+                                    try {
+                                        verifyModel(running, model, invalidateOnMismatch = false)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (_: Exception) {
+                                        return@launch // The selected route verifies again if this check failed.
+                                    }
+                                    if (BuildConfig.DEBUG) {
+                                        Log.d("SeliaSpeakRouting", "preview fallback verified verify_ms=${SystemClock.elapsedRealtime() - started}")
+                                    }
+                                }
+                            }
+                            try {
+                                val extendedPrefix = opening.extendLanguageWindow(
+                                    ROUTING_PREVIEW_RETRY_SAMPLES, running::nextPreviewSamples,
+                                ) ?: return@coroutineScope null
+                                if (running.overflow || !stillListening()) return@coroutineScope null
+                                val retryAudio = extendedPrefix.languageAudio()
+                                val retryChoice = try {
+                                    val retryLabel = detectPreviewLanguage(retryAudio, retry = true)
+                                    (selectPreviewModel(retryLabel) ?: selectOrukeetFallback(retryLabel))
+                                        ?.takeIf { it.model.directLivePreview }
+                                } catch (error: Exception) {
+                                    if (error !is LanguageDetectorException && error !is ModelIntegrityException) throw error
+                                    null
+                                }
+                                if (retryChoice?.model == fallback) verification?.join()
+                                Triple(extendedPrefix, retryAudio, retryChoice)
+                            } finally {
+                                verification?.cancel()
+                            }
+                        } ?: return null
+                        routedPrefix = extended
+                        prefix = audio
                         checkedLongerWindow = true
-                        previewChoice = detectPreview(prefix, retry = true)?.takeIf { it.model.directLivePreview }
+                        previewChoice = selected
                     }
                 } else if (previewChoice == null) {
                     previewChoice = selectPreviewModel(null)
                 }
             } catch (error: Exception) {
                 if (error !is LanguageDetectorException && error !is ModelIntegrityException) throw error
-                if (!checkedLongerWindow) {
-                    // Preview is optional. Stop can retry detection with the saved audio.
-                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview detector deferred until Stop")
-                    return null
-                }
+                // Preview is optional. Stop can retry detection with the saved audio.
+                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview detector deferred until Stop")
+                return null
             } finally {
                 closeOpeningDetector()
             }
@@ -1206,9 +1243,16 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
                 if (!listening) return null
                 val recognizer = try {
+                    val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
                     verifyModel(running, choice.model, invalidateOnMismatch = false)
                     if (!running.needsPreviewSamples()) return null
-                    dictationRecognition.openSpeechModel(choice)
+                    val verified = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+                    dictationRecognition.openSpeechModel(choice).also {
+                        if (BuildConfig.DEBUG) {
+                            Log.d("SeliaSpeakRouting", "preview Orukeet setup verify_ms=${verified - started} " +
+                                "open_ms=${SystemClock.elapsedRealtime() - verified}")
+                        }
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {

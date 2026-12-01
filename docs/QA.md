@@ -4763,6 +4763,43 @@ Omit `routedPcmReplay` to capture the fixture through the microphone.
 adb -s DEVICE shell am instrument -w -e unmatchedOverlayFallback true -e handoffDetector voxlingua107-ecapa-int8-lid -e unmatchedFallbackPreview candidate -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#recoversAnUnmatchedRouteWithTheSeparateFallback' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Verifying fallback files during the longer preview window
+
+When the first unassigned language is supported by the enabled Orukeet
+fallback, the service can verify its files while collecting the longer
+VoxLingua window. The retry still chooses the preview route before any
+speech recognizer opens. Stop checks the final recording independently.
+
+The paired Huawei YAL-L21 test above ran with the same paced PCM, the same
+instrumentation APK, USB power, and no default network. Each run started
+a fresh process. The order was baseline, candidate, candidate, baseline.
+The baseline had the Preview 21 behavior with the same timing diagnostics.
+The first Czech take exercised Cancel with cold file verification. The
+second exercised Stop and Undo with verification already cached.
+
+| Measurement | Baseline, two runs | Candidate, two runs |
+| --- | ---: | ---: |
+| Start to first Czech preview, cold verification | 13.164 s, 13.437 s | 12.596 s, 12.633 s |
+| File verification after the six-second retry, cold | 571 ms, 720 ms | 0 ms, 0 ms |
+| Process CPU to first Czech preview, cold | 7.195 s, 7.277 s | 7.379 s, 7.401 s |
+| Start to Czech preview, cached verification | 12.616 s, 12.602 s | 12.540 s, 12.642 s |
+| Stop to Czech editor commit, cached verification | 1.738 s, 1.651 s | 1.785 s, 1.715 s |
+
+Early verification took 803 and 812 ms and completed before both longer
+checks. Opening Orukeet after the retry still took 2.76 to 2.85 s across
+the four cold runs. All four runs passed. They committed the same normalized
+Czech transcript hash as above, with one edit in 11 words. The English
+control stayed on Zipformer and matched all 17 reference words. Cancel and
+Undo restored the original editor and caret. The process CPU readings
+include app and test activity. They do not measure unplugged discharge.
+
+Baseline debug APK SHA-256 was
+`3261ebb4c199657a95897a1e8623a0bdaf2965d4c5baee113d396f8175ad49cf`.
+Candidate debug APK SHA-256 was
+`190319ebd8719c6115543bd702af30440319700b48f54bdee46b066c00386caf`.
+The shared instrumentation APK SHA-256 was
+`0bc6bfb855450115c69add22b266f67025373ba6c3b23e77d316cfdb26bdf10f`.
+
 #### Busy language detector through the floating microphone
 
 The Huawei YAL-L21 played the pinned English sample through its speaker
