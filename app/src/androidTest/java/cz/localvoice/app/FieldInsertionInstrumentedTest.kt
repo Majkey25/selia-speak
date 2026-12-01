@@ -3,6 +3,7 @@ package cz.localvoice.app
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputFilter
+import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.StyleSpan
@@ -130,6 +131,27 @@ class FieldInsertionInstrumentedTest {
                 assertEquals(expected.indexOf(" After"), node.textSelectionEnd)
                 assertEquals(node.textSelectionEnd, node.textSelectionStart)
             }
+
+            val email = "john.smith@example.org"
+            val addressType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            scenario.onActivity {
+                editor.inputType = addressType
+                editor.filters = arrayOf(InputFilter.LengthFilter(email.length))
+                editor.setText("smith@example.org")
+                editor.setSelection(0)
+            }
+            assertTrue(node.refresh())
+            val address = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            assertEquals(addressType, address.inputType)
+            assertEquals(email.length, node.maxTextLength)
+            val addressDraft = FieldDraft(FieldSnapshot.from(address))
+            val prefix = checkNotNull(addressDraft.previewWithinLimit("john.", null, node.maxTextLength))
+            val completed = checkNotNull(addressDraft.replacement(prefix, address))
+            assertTrue(service.setField(node, completed.text, completed.cursor, completed.cursor, emptySet(), addressDraft))
+            assertTrue(node.refresh())
+            assertEquals(email, node.text.toString())
+            assertEquals(5, node.textSelectionStart)
+            assertEquals(5, node.textSelectionEnd)
         }
     }
 

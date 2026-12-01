@@ -109,6 +109,23 @@ class FieldDraftTest {
         assertEquals("Hotovo. Next", FieldDraft(FieldSnapshot.from(spaced)).replacement("Next", spaced)?.text)
     }
 
+    @Test fun insertingBeforeAnAddressKeepsTheCharactersContiguousAtTheLengthLimit() {
+        for ((variation, suffix, prefix) in listOf(
+            Triple(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, "smith@example.org", "john."),
+            Triple(InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, "smith@example.org", "john."),
+            Triple(InputType.TYPE_TEXT_VARIATION_URI, "example.org", "https://www."),
+        )) {
+            val current = field.copy(text = suffix, selectionStart = 0, selectionEnd = 0,
+                inputType = InputType.TYPE_CLASS_TEXT or variation)
+            val draft = FieldDraft(FieldSnapshot.from(current))
+            val expected = prefix + suffix
+            assertEquals(expected, draft.replacement(prefix, current)?.text)
+            assertEquals(prefix.length, draft.replacement(prefix, current, final = true)?.cursor)
+            assertEquals(prefix, draft.previewWithinLimit(prefix, fallback = null, editorLimit = expected.length))
+            assertNull(draft.previewWithinLimit(prefix, fallback = null, editorLimit = expected.length - 1))
+        }
+    }
+
     @Test fun existingSelectionIsNeverOverwrittenByInterimText() {
         val selected = field.copy(selectionEnd = 8)
         val draft = FieldDraft(FieldSnapshot.from(selected))

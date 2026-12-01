@@ -54,10 +54,15 @@ class FieldDraft(val original: FieldSnapshot) {
     }
 
     private fun needsSuffixSpace(text: String): Boolean {
-        val field = original.facts.text
-        val caret = original.facts.selectionStart
-        if (text.isEmpty() || caret == field.length || (caret > 0 && !field[caret - 1].isWhitespace())) return false
-        val next = field.codePointAt(caret)
+        val field = original.facts
+        when (field.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> return false
+        }
+        val caret = field.selectionStart
+        if (text.isEmpty() || caret == field.text.length || (caret > 0 && !field.text[caret - 1].isWhitespace())) return false
+        val next = field.text.codePointAt(caret)
         if (!isLatinLetter(next)) return false
         val last = text.codePointBefore(text.length)
         return endsSentence(last) || Character.UnicodeScript.of(last) == Character.UnicodeScript.LATIN || Character.isDigit(last)
