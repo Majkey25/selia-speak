@@ -1,7 +1,12 @@
 package cz.localvoice.app
 
+import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputFilter
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.text.style.URLSpan
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -17,6 +22,56 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class FieldInsertionInstrumentedTest {
+    @Test
+    fun formattedNativeEditorKeepsItsSpansWhenPlainTextReplacementIsOffered() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var editor: EditText
+            automation.executeAndWaitForEvent({
+                scenario.onActivity { activity ->
+                    editor = EditText(activity).apply {
+                        setText(SpannableString("Bold link").apply {
+                            setSpan(StyleSpan(Typeface.BOLD), 0, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            setSpan(URLSpan("https://example.com"), 5, 9, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        })
+                    }
+                    activity.setContentView(editor)
+                    editor.requestFocus()
+                    editor.setSelection(9)
+                }
+            }, { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }, 5_000)
+            instrumentation.waitForIdleSync()
+            val root = checkNotNull(automation.rootInActiveWindow)
+            val node = root.findAccessibilityNodeInfosByText("Bold link").single { it.isEditable }
+            val service = VoiceAccessibilityService()
+            val accepted = service.setField(node, "Bold link dictated", 18, 18, emptySet())
+            scenario.onActivity {
+                val value = editor.text
+                assertEquals("The existing bold span must survive", Typeface.BOLD,
+                    value.getSpans(0, value.length, StyleSpan::class.java).singleOrNull()?.style)
+                assertEquals("The existing link must survive", "https://example.com",
+                    value.getSpans(0, value.length, URLSpan::class.java).singleOrNull()?.url)
+                assertEquals("Bold link", value.toString())
+                assertEquals(9, editor.selectionStart)
+                assertEquals(9, editor.selectionEnd)
+            }
+            assertFalse(accepted)
+            assertTrue(with(service) { checkNotNull(node.toFacts(emptySet())).copyOnly })
+
+            scenario.onActivity {
+                editor.text.getSpans(0, editor.text.length, URLSpan::class.java).forEach(editor.text::removeSpan)
+            }
+            assertTrue(node.refresh())
+            assertTrue(with(service) { checkNotNull(node.toFacts(emptySet())).copyOnly })
+            assertFalse(service.setField(node, "Bold link dictated", 18, 18, emptySet()))
+            scenario.onActivity {
+                assertEquals("Bold link", editor.text.toString())
+                assertEquals(Typeface.BOLD, editor.text.getSpans(0, 4, StyleSpan::class.java).single().style)
+            }
+        }
+    }
+
     @Test
     fun lengthLimitedEditorKeepsItsTextAndCaretWhenInsertionWouldTruncateTheSuffix() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -101,6 +156,20 @@ class FieldInsertionInstrumentedTest {
             assertEquals("Before Hotovo. After", node.text.toString())
             assertEquals(14, node.textSelectionStart)
             assertEquals(14, node.textSelectionEnd)
+
+            scenario.onActivity {
+                editor.setText("Hotovo.")
+                editor.setSelection(editor.text.length)
+            }
+            assertTrue(node.refresh())
+            val afterFirst = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            val appended = checkNotNull(FieldDraft(FieldSnapshot.from(afterFirst))
+                .replacement("Pokračujeme.", afterFirst, final = true))
+            assertTrue(service.setField(node, appended.text, appended.cursor, appended.cursor, emptySet()))
+            assertTrue(node.refresh())
+            assertEquals("Hotovo. Pokračujeme.", node.text.toString())
+            assertEquals(appended.text.length, node.textSelectionStart)
+            assertEquals(appended.text.length, node.textSelectionEnd)
             assertTrue(service.setField(node, "Before", 6, 6, emptySet()))
 
             scenario.onActivity {

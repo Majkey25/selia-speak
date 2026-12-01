@@ -18,8 +18,13 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Bundle
 import android.os.PersistableBundle
-import android.text.InputType
 import android.os.SystemClock
+import android.text.Annotation
+import android.text.InputType
+import android.text.Spanned
+import android.text.style.CharacterStyle
+import android.text.style.ParagraphStyle
+import android.text.style.SuggestionSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -1668,7 +1673,18 @@ class VoiceAccessibilityService : AccessibilityService() {
         val anchor = if (value.isEmpty()) 0 else textSelectionStart
         val focus = if (value.isEmpty()) 0 else textSelectionEnd
         if (anchor !in 0..value.length || focus !in 0..value.length) return null
-        return metadata.copy(text = value.toString(), selectionStart = minOf(anchor, focus), selectionEnd = maxOf(anchor, focus))
+        return metadata.copy(
+            text = value.toString(),
+            selectionStart = minOf(anchor, focus),
+            selectionEnd = maxOf(anchor, focus),
+            copyOnly = metadata.copyOnly || value is Spanned && value.hasDocumentSpans(),
+        )
+    }
+
+    private fun Spanned.hasDocumentSpans(): Boolean = getSpans(0, length, Any::class.java).any { span ->
+        // A whole-field plain-text write erases document spans, including those outside the dictation.
+        getSpanStart(span) < getSpanEnd(span) && getSpanFlags(span) and Spanned.SPAN_COMPOSING == 0 &&
+            (span is Annotation || span is ParagraphStyle || span is CharacterStyle && span !is SuggestionSpan)
     }
 
     private fun AccessibilityNodeInfo.fieldMetadata(excluded: Set<String>): FieldFacts? {

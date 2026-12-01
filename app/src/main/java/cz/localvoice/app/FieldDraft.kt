@@ -1,5 +1,7 @@
 package cz.localvoice.app
 
+import android.text.InputType
+
 /** Owns only the text inserted by the current dictation. */
 class FieldDraft(val original: FieldSnapshot) {
     var expected: FieldSnapshot = original
@@ -8,8 +10,13 @@ class FieldDraft(val original: FieldSnapshot) {
     fun replacement(text: String, current: FieldFacts, final: Boolean = false): TextEditResult? {
         if (!FieldTargetPolicy.isFresh(expected, current)) return null
         if (original.selectedText.isNotEmpty() && (!final || text.isBlank())) return null
-        val addSuffixSpace = original.selectedText.isEmpty() && needsSuffixSpace(text)
-        val inserted = if (addSuffixSpace) "$text " else text
+        val atCaret = original.selectedText.isEmpty()
+        val addSuffixSpace = atCaret && needsSuffixSpace(text)
+        val inserted = when {
+            atCaret && needsPrefixSpace(text) -> " $text"
+            addSuffixSpace -> "$text "
+            else -> text
+        }
         val result = TextEditor.apply(
             original.facts.text,
             original.facts.selectionStart,
@@ -24,7 +31,20 @@ class FieldDraft(val original: FieldSnapshot) {
         if (original.selectedText.isNotEmpty()) return false
         val limit = if (editorLimit < 0) MAX_FIELD_CHARS else minOf(editorLimit, MAX_FIELD_CHARS)
         val available = limit - original.facts.text.length
-        return text.length > available || text.length == available && needsSuffixSpace(text)
+        return text.length > available || text.length == available && (needsPrefixSpace(text) || needsSuffixSpace(text))
+    }
+
+    private fun needsPrefixSpace(text: String): Boolean {
+        val field = original.facts
+        val caret = field.selectionStart
+        if (caret == 0 || caret != field.text.length || text.isEmpty() ||
+            !endsSentence(field.text.codePointBefore(caret)) || !isLatinLetter(text.codePointAt(0)) ||
+            field.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        return when (field.inputType and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_NORMAL, InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
+            InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT -> true
+            else -> false
+        }
     }
 
     private fun needsSuffixSpace(text: String): Boolean {
@@ -32,12 +52,17 @@ class FieldDraft(val original: FieldSnapshot) {
         val caret = original.facts.selectionStart
         if (text.isEmpty() || caret == field.length || (caret > 0 && !field[caret - 1].isWhitespace())) return false
         val next = field.codePointAt(caret)
-        if (!Character.isLetter(next) || Character.UnicodeScript.of(next) != Character.UnicodeScript.LATIN) return false
+        if (!isLatinLetter(next)) return false
         val last = text.codePointBefore(text.length)
-        return when (last) {
-            '.'.code, '!'.code, '?'.code, '…'.code -> true
-            else -> Character.UnicodeScript.of(last) == Character.UnicodeScript.LATIN || Character.isDigit(last)
-        }
+        return endsSentence(last) || Character.UnicodeScript.of(last) == Character.UnicodeScript.LATIN || Character.isDigit(last)
+    }
+
+    private fun isLatinLetter(codePoint: Int): Boolean =
+        Character.isLetter(codePoint) && Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.LATIN
+
+    private fun endsSentence(codePoint: Int): Boolean = when (codePoint) {
+        '.'.code, '!'.code, '?'.code, '…'.code -> true
+        else -> false
     }
 
     fun acknowledge(result: TextEditResult) {

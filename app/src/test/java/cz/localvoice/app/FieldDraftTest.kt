@@ -73,6 +73,31 @@ class FieldDraftTest {
         assertTrue(draft.previewExceedsLengthLimit("A", editorLimit = MAX_FIELD_CHARS - 1))
     }
 
+    @Test fun successiveDictationsSeparateSentencesWithoutAccumulatingSpaces() {
+        val empty = field.copy(text = "", selectionStart = 0, selectionEnd = 0)
+        val first = FieldDraft(FieldSnapshot.from(empty))
+        first.acknowledge(assertNotNull(first.replacement("Hotovo.", empty, final = true)))
+
+        val second = FieldDraft(first.expected)
+        assertTrue(second.previewExceedsLengthLimit("Hotovo.", editorLimit = 14))
+        val provisional = assertNotNull(second.replacement("Později", second.original.facts))
+        assertEquals("Hotovo. Později", provisional.text)
+        second.acknowledge(provisional)
+        val revised = assertNotNull(second.replacement("Pokračujeme.", second.expected.facts, final = true))
+        assertEquals("Hotovo. Pokračujeme.", revised.text)
+        assertEquals(revised.text.length, revised.cursor)
+    }
+
+    @Test fun aSentenceSeparatorDoesNotChangeLiteralInputOrExistingSpaces() {
+        val original = field.copy(text = "www.", selectionStart = 4, selectionEnd = 4)
+        for (variation in listOf(InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)) {
+            val literal = original.copy(inputType = InputType.TYPE_CLASS_TEXT or variation)
+            assertEquals("www.example", FieldDraft(FieldSnapshot.from(literal)).replacement("example", literal)?.text)
+        }
+        val spaced = field.copy(text = "Hotovo. ", selectionStart = 8, selectionEnd = 8)
+        assertEquals("Hotovo. Next", FieldDraft(FieldSnapshot.from(spaced)).replacement("Next", spaced)?.text)
+    }
+
     @Test fun existingSelectionIsNeverOverwrittenByInterimText() {
         val selected = field.copy(selectionEnd = 8)
         val draft = FieldDraft(FieldSnapshot.from(selected))
