@@ -102,10 +102,12 @@ first few seconds of speech and run the selected detector before opening a
 streaming recognizer. The dashboard links directly to models with live text
 when the current model produces text after Stop.
 
-To add punctuation and capitalization to short Czech and English dictation,
+To add punctuation and capitalization to Czech and English dictation,
 open **Advanced settings → Punctuation and capitalization** and install the
 optional model. Live preview shows formatting when the recognizer supplies
-interim text. Contextual cleanup supplies the final text when selected.
+interim text. When the draft grows, the formatter revises the end and reuses
+earlier formatting while its source words and context stay the same.
+Contextual cleanup supplies the final text when selected.
 The app preserves the recognized text if the formatting model is unavailable.
 
 Choose optional experimental text cleanup on the dashboard. It uses sentence

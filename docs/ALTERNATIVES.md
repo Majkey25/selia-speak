@@ -224,6 +224,26 @@ production tokenizer and JNI source matched 342 out of 342 token and offset
 cases and 17 out of 18 formatted sentences in two standalone runs. The warm
 medians were 28.6 to 31.9 ms and the p95 values were 54.1 to 54.4 ms.
 
+For longer dictation, the formatter keeps completed portions while their source
+and surrounding words match. A changed opening invalidates affected portions.
+Each inference sees at most 200 characters and 64 tokens, including context. Where
+an unusually long or token-heavy word prevents useful context, surrounding text
+can still be formatted and the word is preserved.
+
+The same native probe reproduced the old loss of capitalization beyond 200
+characters on Huawei. With the windowed formatter, the 273-character Czech and
+259-character English passages kept casing, preserved their words and added
+terminal punctuation in final-text mode. Editing an earlier word preserved the revised
+word. Extending a 1,598-character sample's draft used one inference window
+instead of the twelve needed to format the initial draft. In two runs, initial
+formatting took 888 to 903 ms and the extension took about 51 ms. These timings
+measure text formatting with the model loaded, using USB power.
+
+To exercise the production editor path across the old limit, run the replay
+command above with `-e longFormatterOverlay true`. The test repeats the Czech
+audio to produce a long draft, checks live formatting and Stop, undoes the
+result, then checks Cancel using the short recording.
+
 <details>
 <summary>Exact text cases</summary>
 

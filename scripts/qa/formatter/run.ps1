@@ -40,7 +40,7 @@ $RelativeLib = 'jni/arm64-v8a/libonnxruntime.so'
 & tar.exe -xf $Aar -C $Work $RelativeLib
 if ($LASTEXITCODE -ne 0) { throw 'Could not extract app runtime.' }
 $Library = Join-Path $Work $RelativeLib
-$Probe = Join-Path $Work 'libformatprobe.so'
+$Probe = Join-Path $Work 'libselia_vox_lid.so'
 & (Join-Path $Ndk 'aarch64-linux-android28-clang.cmd') -shared -fPIC -std=c11 -O2 -Wall -Wextra -Werror `
     '-Wl,-z,max-page-size=16384' -I $Headers (Join-Path $Project 'app/src/main/cpp/text_formatter.c') $Library -o $Probe
 if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }

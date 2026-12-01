@@ -614,6 +614,8 @@ class FloatingDictationPowerInstrumentedTest {
         require(mode in setOf("baseline", "candidate"))
         val candidate = mode == "candidate"
         val replay = args.getString("routedPcmReplay") == "true"
+        val longReplay = args.getString("longFormatterOverlay") == "true"
+        require(!longReplay || candidate && replay)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val repository = ModelRepository(context)
@@ -634,7 +636,7 @@ class FloatingDictationPowerInstrumentedTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         val fixture = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
             "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
-        val audio = FloatArray(AudioCapture.SAMPLE_RATE / 2) + fixture + FloatArray(AudioCapture.SAMPLE_RATE)
+        val phraseAudio = FloatArray(AudioCapture.SAMPLE_RATE / 2) + fixture + FloatArray(AudioCapture.SAMPLE_RATE)
         val settings = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val info = automation.serviceInfo
@@ -665,13 +667,25 @@ class FloatingDictationPowerInstrumentedTest {
             context.startActivity(editor)
             Log.i("SeliaSpeakQA", "live_formatter stage=waiting_for_service mode=$mode")
             for (cancelTake in listOf(false, true)) {
+                val longTake = longReplay && !cancelTake
+                val audio = if (longTake) FloatArray(8 * phraseAudio.size) { phraseAudio[it % phraseAudio.size] }
+                    else phraseAudio
+                val audioMs = audio.size * 1_000L / AudioCapture.SAMPLE_RATE
                 val preview = AtomicReference<String?>(null)
                 val final = AtomicReference<String?>(null)
+                fun matchesFormat(field: AccessibilityNodeInfo, expected: String?, finished: Boolean): Boolean {
+                    if (expected == null) return false
+                    if (!longTake) return containsAtCaret(field, expected)
+                    val actual = field.text.toString().removePrefix("Before ").removeSuffix(" After")
+                    return containsAtCaret(field, actual) && actual.wordsOnly() == expected.wordsOnly() &&
+                        actual.firstOrNull()?.isUpperCase() == true && actual.endsWith(".") == finished
+                }
                 val transform: (String, Boolean) -> String = { transcript, finished ->
                     // Lowercase the first letter to model a raw hypothesis before capitalization.
                     val source = transcript.replaceFirstChar { it.lowercaseChar() }.trimEnd('.')
                     val words = source.wordsOnly()
-                    if (words.startsWith("kácení ") && "napalovan" in words && "úter" in words) {
+                    if ((!longTake || source.length > 200) && words.startsWith("kácení ") &&
+                        "napalovan" in words && "úter" in words) {
                         val expected = if (candidate) source.replaceFirstChar { it.uppercaseChar() }.let {
                             if (finished) "$it." else it
                         } else source
@@ -699,25 +713,26 @@ class FloatingDictationPowerInstrumentedTest {
                     automation.awaitControl(stop, editorOwner = owner)
                     val (listening, previewLatency) = coroutineScope {
                         val observation = async {
-                            val control = automation.awaitControl(stop, 12_000L, editorOwner = owner, editorMatches = { field ->
-                                preview.get()?.let { containsAtCaret(field, it) } == true
+                            val control = automation.awaitControl(stop, maxOf(12_000L, audioMs + 8_000L),
+                                editorOwner = owner, editorMatches = { field ->
+                                matchesFormat(field, preview.get(), finished = false)
                             })
                             control to (SystemClock.elapsedRealtime() - started)
                         }
-                        withTimeout(audio.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) {
+                        withTimeout(audioMs + 4_000L) {
                             if (replay) complete.await() else playPublicFixture(audio)
                         }
                         observation.await()
                     }
                     Log.i("SeliaSpeakQA", "live_formatter stage=preview mode=$mode cancel=$cancelTake " +
-                        "preview_ms=$previewLatency " +
+                        "preview_ms=$previewLatency long=$longTake chars=${preview.get()?.length} " +
                         "before_pss=$pssBefore ready_pss=$pssReady preview_pss=${Debug.getPss()}")
                     if (cancelTake) {
                         automation.tap(automation.awaitControl(cancel, editorOwner = owner))
                     } else {
                         automation.tap(listening)
                         val revert = automation.awaitControl(undo, 15_000L, editorOwner = owner, editorMatches = { field ->
-                            final.get()?.let { containsAtCaret(field, it) } == true
+                            matchesFormat(field, final.get(), finished = true)
                         })
                         automation.tap(revert)
                     }

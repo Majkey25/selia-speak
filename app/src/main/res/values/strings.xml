@@ -131,7 +131,7 @@
     <string name="role_language_detection">Language detection</string>
     <string name="role_semantic">Text cleanup</string>
     <string name="role_formatter">Punctuation and capitalization</string>
-    <string name="formatter_help">Install to format short Czech and English dictation on this device. Enable Live text preview to see formatting as you speak. Contextual cleanup supplies the final text when enabled.</string>
+    <string name="formatter_help">Install to format Czech and English dictation on this device. Enable Live text preview to see formatting as you speak. Contextual cleanup supplies the final text when enabled.</string>
     <string name="search_models">Search models or languages</string>
     <string name="preparing_model_search">Preparing model search…</string>
     <string name="model_filters">More filters</string>

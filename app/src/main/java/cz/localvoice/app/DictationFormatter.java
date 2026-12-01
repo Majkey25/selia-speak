@@ -19,8 +19,9 @@ public final class DictationFormatter implements AutoCloseable {
     private static final char SPACE = '▁';
     private static final Pattern WORDS = Pattern.compile("[^\\u0009-\\u000D\\u001C-\\u0020\\u0085\\p{Z}]+");
     private static final int MAX_TOKENS = 512;
-    static final int MAX_LIVE_CHARS = 200;
-    private static final int MAX_LIVE_TOKENS = 64;
+    private static final int WINDOW_CHARS = 200;
+    private static final int WINDOW_TOKENS = 64;
+    private static final int CONTEXT_CHARS = 32;
 
     private final Map<Integer, Integer> chars = new HashMap<>(32768);
     private final int[] bytes = new int[256];
@@ -31,7 +32,21 @@ public final class DictationFormatter implements AutoCloseable {
     private final Map<String, Boolean> strip = new HashMap<>();
     private final Pattern addedPattern;
     private final String[] labels;
+    private final List<FormattedPrefix> prefixes = new ArrayList<>();
+    private String previousInput = "";
     private long session;
+
+    private static final class FormattedPrefix {
+        final int end;
+        final int contextEnd;
+        final String text;
+
+        FormattedPrefix(int end, int contextEnd, String text) {
+            this.end = end;
+            this.contextEnd = contextEnd;
+            this.text = text;
+        }
+    }
 
     static final class Token {
         final int id;
@@ -170,17 +185,21 @@ public final class DictationFormatter implements AutoCloseable {
     }
 
     String format(String input, boolean done, List<Token> tokens, int[] classes) {
+        return formatRange(input, done, tokens, classes, 0, input.length());
+    }
+
+    private String formatRange(String input, boolean done, List<Token> tokens, int[] classes, int begin, int end) {
         require(tokens.size() == classes.length, "Label length");
         // Case conversion can expand a code point and move every subsequent offset.
-        if (input.length() != input.toLowerCase(Locale.ROOT).length()) return input;
+        if (input.length() != input.toLowerCase(Locale.ROOT).length()) return input.substring(begin, end);
         Map<Integer, String> byEnd = new HashMap<>();
         for (int i = 0; i < classes.length; i++) {
             if (tokens.get(i).end != 0) byEnd.put(tokens.get(i).end, labels[classes[i]]);
         }
-        Matcher matcher = WORDS.matcher(input);
-        StringBuilder text = new StringBuilder(input.length());
-        int position = 0;
-        while (matcher.find()) {
+        Matcher matcher = WORDS.matcher(input).region(begin, input.length());
+        StringBuilder text = new StringBuilder(end - begin);
+        int position = begin;
+        while (matcher.find() && matcher.start() < end) {
             text.append(input, position, matcher.start());
             String word = matcher.group();
             position = matcher.end();
@@ -204,7 +223,7 @@ public final class DictationFormatter implements AutoCloseable {
                 }
             } else text.append(word);
         }
-        return text.append(input, position, input.length()).toString();
+        return text.append(input, position, end).toString();
     }
 
     static native long open(String model, int threads);
@@ -223,15 +242,81 @@ public final class DictationFormatter implements AutoCloseable {
         return formatter;
     }
 
-    public synchronized String apply(String input, boolean finished) {
-        if (session == 0 || input.length() > MAX_LIVE_CHARS) return input;
-        List<Token> tokens = tokens(input.toLowerCase(Locale.ROOT));
-        if (tokens.size() > MAX_LIVE_TOKENS) return input;
-        int[] ids = tokens.stream().mapToInt(token -> token.id).toArray();
-        return format(input, finished, tokens, classify(session, ids));
+    public synchronized String apply(String input, boolean finished, Runnable checkpoint) {
+        if (session == 0 || input.isEmpty()) return input;
+        StringBuilder result = new StringBuilder(input.length());
+        int shared = 0;
+        int shorter = Math.min(input.length(), previousInput.length());
+        while (shared < shorter && input.charAt(shared) == previousInput.charAt(shared)) shared++;
+        previousInput = input;
+
+        int cursor = 0;
+        int reusable = 0;
+        for (FormattedPrefix prefix : prefixes) {
+            if (prefix.contextEnd > shared) break;
+            result.append(prefix.text);
+            cursor = prefix.end;
+            reusable++;
+        }
+        prefixes.subList(reusable, prefixes.size()).clear();
+        while (cursor < input.length()) {
+            checkpoint.run();
+            int begin = Math.max(0, cursor - CONTEXT_CHARS);
+            while (!boundary(input, begin)) begin++;
+            int end = boundaryBefore(input, cursor, Math.min(input.length(), begin + WINDOW_CHARS));
+            List<Token> tokens = null;
+            String window = "";
+            while (end > cursor) {
+                window = input.substring(begin, end);
+                tokens = tokens(window.toLowerCase(Locale.ROOT));
+                if (tokens.size() <= WINDOW_TOKENS) break;
+                if (begin < cursor) begin = cursor;
+                else end = boundaryBefore(input, cursor, cursor + (end - cursor) / 2);
+            }
+            if (end == cursor) {
+                // A single oversized word stays intact. Only format complete words around it.
+                end = cursor + 1;
+                while (!boundary(input, end)) end++;
+                result.append(input, cursor, end);
+                if (end < input.length()) {
+                    prefixes.add(new FormattedPrefix(end, end + 1, input.substring(cursor, end)));
+                }
+                cursor = end;
+                continue;
+            }
+            boolean last = end == input.length();
+            int next = last ? end : boundaryBefore(input, cursor, Math.max(cursor, end - CONTEXT_CHARS));
+            // A word that fills a window has no right context for a punctuation decision.
+            if (next == cursor) next = end;
+            int[] ids = tokens.stream().mapToInt(token -> token.id).toArray();
+            String formatted = formatRange(window, finished && last, tokens, classify(session, ids),
+                    cursor - begin, next - begin);
+            result.append(formatted);
+            // Reuse only windows with confirmed following text, including the character at the boundary.
+            if (!last) prefixes.add(new FormattedPrefix(next, end + 1, formatted));
+            cursor = next;
+        }
+        return result.toString();
+    }
+
+    private static int boundaryBefore(String text, int start, int end) {
+        while (end > start && !boundary(text, end)) end--;
+        return end;
+    }
+
+    private static boolean boundary(String text, int index) {
+        return index == 0 || index == text.length() ||
+                separator(text.charAt(index - 1)) || separator(text.charAt(index));
+    }
+
+    private static boolean separator(char value) {
+        return value >= 0x09 && value <= 0x0D || value >= 0x1C && value <= 0x20 ||
+                value == 0x85 || Character.isSpaceChar(value);
     }
 
     @Override public synchronized void close() {
+        previousInput = "";
+        prefixes.clear();
         if (session == 0) return;
         close(session);
         session = 0;

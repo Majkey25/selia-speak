@@ -21,12 +21,15 @@ internal class SessionTextFormatting(private val context: Context, private val r
     suspend fun prepare() = withContext(Dispatchers.Default) { work.withLock { prepareLocked() } }
 
     suspend fun format(text: String, finished: Boolean): String {
-        if (text.isBlank() || text.length > DictationFormatter.MAX_LIVE_CHARS) return text
+        if (text.isBlank()) return text
         return withContext(Dispatchers.Default) {
+            val caller = currentCoroutineContext()
             work.withLock {
                 prepareLocked()
                 try {
-                    model?.apply(text, finished) ?: text
+                    model?.apply(text, finished) { caller.ensureActive() } ?: text
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (_: IllegalStateException) {
                     releaseLocked()
                     text
