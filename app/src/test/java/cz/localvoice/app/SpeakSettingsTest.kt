@@ -3,6 +3,7 @@ package cz.localvoice.app
 import android.content.Context
 import java.io.File
 import java.io.RandomAccessFile
+import kotlinx.coroutines.runBlocking
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -24,6 +25,26 @@ class SpeakSettingsTest {
     @Before
     fun resetSettings() {
         context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test fun recoveredPreviewDoesNotBypassTheFinalLanguageCheckOnShortSpeech() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id))
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), RecognitionResult("preview", "en"),
+            languageContextSamples = ROUTING_PREVIEW_RETRY_SAMPLES, requiresFinalLanguageCheck = true)
+        val audio = FloatArray(AudioCapture.SAMPLE_RATE / 2)
+        val recognition = DictationRecognition(context)
+
+        assertFailsWith<MissingLanguageRouteException> {
+            recognition.finish(config, preview, false, audio, SpeechGate.Bounds(audio.indices, audio.size),
+                verifyModel = { error("No speech model may be opened without a final language") },
+                detectLanguage = { samples ->
+                    assertEquals(audio.size, samples.size)
+                    null
+                },
+                retireLiveCleanup = {})
+        }
     }
 
     @Test fun anInstalledOrukeetRouteCanPreviewWithoutAStreamingRoute() {

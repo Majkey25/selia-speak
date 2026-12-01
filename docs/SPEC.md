@@ -60,10 +60,13 @@ context. It keeps a short lead-in while waiting, then closes the detector and
 selects an explicitly configured installed recognizer. A streaming recognizer
 replays the collected prefix. If Stop arrives before preview language detection
 begins, the final route uses the trimmed recording already captured.
-The app keeps recording when the prefix has no usable route. At Stop, it checks
-up to ten seconds of captured speech if no route was selected or at least a
-second of additional context is available. It reuses a live result when the
-route still matches. Turning off live preview postpones detection until Stop.
+The app keeps recording when the prefix has no usable route. With VoxLingua
+and live preview active, it can check once more after about six seconds and
+preview with a configured model that supports it. At Stop, it checks up to ten
+seconds of captured speech if the longer preview check recovered a route,
+no route was selected, or at least a second of additional context is available.
+It reuses a live result when the route still matches. Turning off live preview
+postpones detection until Stop.
 The current detector exposes no confidence score.
 The Whisper detector uses up to two CPU threads.
 

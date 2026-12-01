@@ -63,6 +63,8 @@ class FloatingDictationPowerInstrumentedTest {
         require(language == "en" || language == "cs")
         val kind = args.getString("webDictationEditor", "input")
         require(kind in setOf("input", "textarea", "rich", "textbox"))
+        val retryReplay = args.getString("webDictationRetryReplay") == "true"
+        require(!retryReplay || kind == "input")
         val copyOnly = kind != "input"
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -81,8 +83,27 @@ class FloatingDictationPowerInstrumentedTest {
         val stopLabel = context.getString(R.string.dictation_finish)
         val ready = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
-        val fixture = pinnedFixture(context, "parakeet-$language.wav", if (czech) PARAKEET_CZECH_SHA256 else PARAKEET_ENGLISH_SHA256)
-        val playback = if (czech) FloatArray(fixture.size) { (fixture[it] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f) } else fixture
+        val fixture = when {
+            !retryReplay -> pinnedFixture(context, "parakeet-$language.wav", if (czech) PARAKEET_CZECH_SHA256 else PARAKEET_ENGLISH_SHA256)
+            czech -> pinnedFixture(context, "retry-cs.wav", "a5aa8122ec9a41826e34ed9a8ebc8954db1f36fe75aed1cfb86dd22c44bc7588")
+            else -> pinnedFixture(context, "retry-en.wav", "f0a382fce7658e5fa519a36e9def206e9b38bef00d21356239fe8adbbb6c0c4e")
+        }
+        val playback = if (czech && !retryReplay) {
+            FloatArray(fixture.size) { (fixture[it] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f) }
+        } else fixture
+        val replayFinished = CompletableDeferred<Unit>()
+        val replay = if (retryReplay) {
+            val pcm = ShortArray(fixture.size) { (fixture[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
+            var offset = 0
+            val deliver: (ShortArray) -> Unit = { chunk ->
+                val count = minOf(chunk.size, pcm.size - offset)
+                pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+                chunk.fill(0, fromIndex = count)
+                offset += count
+                if (offset == pcm.size) replayFinished.complete(Unit)
+            }
+            deliver
+        } else null
         val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
             val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
@@ -123,11 +144,23 @@ class FloatingDictationPowerInstrumentedTest {
             fun restored(node: AccessibilityNodeInfo) = node.text?.toString() == "Before After" &&
                 node.textSelectionStart == 7 && node.textSelectionEnd == 7
             val button = automation.awaitControl(ready, editorOwner = owner, editorId = null, editorMatches = ::restored)
+            if (replay != null) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
             val started = SystemClock.elapsedRealtime()
             val logSince = System.currentTimeMillis()
             automation.tap(button)
             automation.awaitControl(stopLabel, editorOwner = owner, editorId = null)
-            withTimeout(playback.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { playPublicFixture(playback) }
+            // Read the retry event while the long fixture is still playing, before logcat rotates it out.
+            val retryLog = if (retryReplay) async {
+                try {
+                    automation.awaitRoutingLog(logSince, "preview retry language=$language", timeoutMs = 12_000)
+                    true
+                } catch (_: IllegalStateException) {
+                    false
+                }
+            } else null
+            withTimeout(playback.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) {
+                if (replay != null) replayFinished.await() else playPublicFixture(playback)
+            }
             fun inserted(node: AccessibilityNodeInfo): String {
                 val text = node.text?.toString().orEmpty()
                 val caret = node.textSelectionEnd
@@ -166,7 +199,12 @@ class FloatingDictationPowerInstrumentedTest {
                 result to shown
             }
             automation.awaitRoutingLog(logSince, "final model=$model language=$language")
-            val reference = if (czech) CZECH_REFERENCE.wordsOnly() else LOOPBACK_ENGLISH_REFERENCE
+            val reference = when {
+                retryReplay && czech -> "Epocha tří království byla jednou z nejkrvavějších epoch v historii starověké Číny, kdy zemřelo tisíce lidí v boji o získání trůnu ve velkém paláci v Si-anu.".wordsOnly()
+                retryReplay -> "Since 1966 the Sundarbans have been a wildlife sanctuary, and it is estimated that there are now 400 Royal Bengal tigers and about 30,000 spotted deer in the area.".wordsOnly()
+                czech -> CZECH_REFERENCE.wordsOnly()
+                else -> LOOPBACK_ENGLISH_REFERENCE
+            }
             val edits = wordEdits(reference, words)
             automation.tap(fixtureNode("Check fixture"))
             fixtureNode("Fixture unchanged")
@@ -178,9 +216,16 @@ class FloatingDictationPowerInstrumentedTest {
             automation.awaitHiddenControl(owner, editorIsPassword = true, editorId = null)
             Log.i("SeliaSpeakQA", "web_dictation language=$language editor=$kind edits=$edits preview_ms=$previewMs " +
                 "stop_ms=${resultAt - stopped} copy_only=$copyOnly preserved=true password_blocked=true")
-            check(edits <= if (czech) 2 else 1) { "Unexpected word edit count: $edits" }
             previewFailure?.let { throw AssertionError("Final dictation completed without a live preview", it) }
+            if (retryReplay) {
+                check(retryLog?.await() == true) { "No preview route was recovered in the retry window" }
+                // These two fixtures reproduce routing misses. Use the original build's word edits as the quality ceiling.
+                check(edits <= if (czech) 8 else 18) { "Retry increased the final word edit count: $edits" }
+            } else {
+                check(edits <= if (czech) 2 else 1) { "Unexpected word edit count: $edits" }
+            }
         } finally {
+            if (replay != null) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
             try {
                 context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
             } finally {
@@ -516,11 +561,11 @@ class FloatingDictationPowerInstrumentedTest {
         }
     }
 
-    private suspend fun UiAutomation.awaitRoutingLog(since: Long, message: String) {
+    private suspend fun UiAutomation.awaitRoutingLog(since: Long, message: String, timeoutMs: Long = 5_000) {
         val millis = (since % 1_000).toString().padStart(3, '0')
         val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s SeliaSpeakRouting:D"
         val observed = withContext(Dispatchers.IO) {
-            withTimeoutOrNull(5_000) {
+            withTimeoutOrNull(timeoutMs) {
                 while (true) {
                     val found = ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand(command))
                         .bufferedReader().use { reader -> reader.lineSequence().any { it == message } }

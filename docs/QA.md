@@ -3567,6 +3567,73 @@ The debug APK SHA-256 was
 adb -s DEVICE shell am instrument -w -e pairedRoutingWindows true -e pauseRoutingProbe true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesRoutingWindowsOnPairedMicrophoneAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Recovering a missing live route
+
+With VoxLingua and live preview enabled, an opening without a usable
+configured route gets one more check after at least six seconds of audio
+from the routing start. The check keeps the original lead-in and every
+sample consumed for the preview. Stop confirms the language on the final
+audio. The optional language-change fallback takes its starting language
+from the opening check.
+
+The paired digital probe on the offline USB-powered Huawei used the
+57 pinned FLEURS and control inputs above, with 4,096-sample reads and
+both Czech and English routes installed. Later windows were tried only
+after the opening produced no usable route.
+
+| Outcome | Opening | Six-second retry | Eight-second comparison |
+| --- | ---: | ---: | ---: |
+| Correct Czech route | 16/24 | 18/24 | 18/24 |
+| Correct English route | 21/24 | 24/24 | 24/24 |
+| Unconfigured inputs without a route | 9/9 | 9/9 | 9/9 |
+
+Seventeen inputs supplied a six-second retry window, including six of
+the nine control inputs. Warm six-second inference took 182–199 ms. This
+excludes collection time and native engine initialization. The final
+unpadded ten-second probe selected 22/24 Czech and 24/24 English routes.
+
+The test in the separate WebView replayed two of the pinned fixtures at
+the recorder's PCM16 read cadence. The old build labeled the openings
+`hr` and `af` and both results appeared after Stop. The new build found
+`cs` and `en` on the longer window and inserted both previews before Stop.
+The test checks the final model and language, word edits against the old
+build's counts, surrounding text, and the original text and caret after
+Undo. These are replay checks.
+
+| Replay with the same PCM16 | Original word edits | New word edits | Original Stop to result | New Stop to result |
+| --- | ---: | ---: | ---: | ---: |
+| Czech, Orukeet | 8 | 8 | 5.549 s | 2.126 s |
+| English, Zipformer | 18 | 16 | 3.924 s | 0.959 s |
+
+The test checked for live text after each complete fixture had been fed,
+11.807 s after Start in Czech and 17.795 s in English. These are confirmation
+times that include fixture duration. The original build failed the live-text
+assertion in both cases and passed the final-result and Undo checks.
+
+Four controls used the Huawei speaker and microphone with the original
+`parakeet-cs.wav` and `parakeet-en.wav` fixtures in the separate WebView.
+The opening chose the correct language in all four, and each showed
+text before Stop and passed Undo and the password-field check. The three
+Czech runs had one word edit each out of 11. The English run had zero out
+of 17. Confirmation after Stop took 1.739–1.963 s in Czech and 0.698 s in
+English. The app ran without an active default network. USB remained connected.
+
+The debug APK SHA-256 for the editor checks was
+`961cb8dcd11918480c4a8adc2d4b947de6edf3b8dea5ffa0306b35ebbf399ea6`.
+
+For the WebView replay, copy `cs-15929511839221767915.wav` from the held-out
+corpus to `files/retry-cs.wav`. Copy `en-11766033532714442721.wav` from
+the first corpus to `files/retry-en.wav`. The test checks their hashes.
+Use the existing WebView service and microphone setup.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e languageCorpus true -e lidLiveRetryProbe true -e detectorModel voxlingua107-ecapa-int8-lid -e routeCzechModel orukeet-v0-1-0-int8 -e class cz.localvoice.app.LanguageCorpusInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationRetryReplay true -e webDictationLanguage cs -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesDictationIntoALocalWebEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Add `-e lidHoldout true -e lidSlovakControls true` for the held-out corpus
+or set `webDictationLanguage` to `en` for the English editor replay.
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and

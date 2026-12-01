@@ -17,6 +17,7 @@ internal class ModelIntegrityException : IllegalStateException("Model integrity 
 internal class LanguageDetectorException(cause: Throwable) : IllegalStateException("Language detection failed", cause)
 
 internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
+internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val VOX_ROUTING_PADDING_SAMPLES = 800 * AudioCapture.SAMPLE_RATE / 1_000
 private const val ORUKEET_HANDOFF_LEAD_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 
@@ -60,6 +61,7 @@ internal data class SessionRecognition(
     val choice: RecognitionChoice,
     val result: RecognitionResult?,
     val languageContextSamples: Int = 0,
+    val requiresFinalLanguageCheck: Boolean = false,
 )
 
 internal data class CapturedSpeech(val samples: FloatArray, val bounds: SpeechGate.Bounds) {
@@ -228,7 +230,8 @@ internal class DictationRecognition(
         val reusable = preview?.takeIf { it.result != null && !overflow }
         val contextSamples = minOf(bounds.routingSamples, ROUTING_FINAL_SAMPLES)
         val checkLanguage = config.routingEnabled &&
-            (preview == null || contextSamples - preview.languageContextSamples >= AudioCapture.SAMPLE_RATE)
+            (preview == null || preview.requiresFinalLanguageCheck ||
+                contextSamples - preview.languageContextSamples >= AudioCapture.SAMPLE_RATE)
         val routingRange = if (checkLanguage) {
             CapturedSpeech(samples, bounds).routingRange(ModelCatalog.byId(config.detectorModelId))
         } else null

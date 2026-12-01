@@ -57,6 +57,25 @@ class SpeechGate(
 
         fun languageAudio(): FloatArray =
             if (languageOffset == 0) previewAudio else previewAudio.copyOfRange(languageOffset, previewAudio.size)
+
+        suspend fun extendLanguageWindow(minimumSamples: Int, nextChunk: suspend () -> FloatArray?): RoutedPrefix? {
+            val wanted = languageOffset + minimumSamples
+            if (previewAudio.size >= wanted) return this
+            val chunks = mutableListOf<FloatArray>()
+            var size = previewAudio.size
+            while (size < wanted) {
+                val chunk = nextChunk() ?: return null
+                chunks += chunk
+                size += chunk.size
+            }
+            val extended = previewAudio.copyOf(size)
+            var offset = previewAudio.size
+            for (chunk in chunks) {
+                chunk.copyInto(extended, offset)
+                offset += chunk.size
+            }
+            return copy(previewAudio = extended)
+        }
     }
 
     internal suspend fun readLanguagePrefix(sampleRate: Int, nextChunk: suspend () -> FloatArray?): FloatArray =

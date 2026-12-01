@@ -113,6 +113,23 @@ class SpeechGateTest {
         assertFalse(gate.awaitSpeech(16_000) { input.receiveCatching().getOrNull() })
     }
 
+    @Test fun longerRoutingWindowKeepsTheLeadInAndTheCompleteLastChunk() = runBlocking<Unit> {
+        val opening = SpeechGate.RoutedPrefix(floatArrayOf(1f, 2f, 3f), languageOffset = 1)
+        val input = Channel<FloatArray>(3).apply {
+            send(floatArrayOf(4f, 5f))
+            send(floatArrayOf(6f, 7f, 8f))
+            send(floatArrayOf(9f))
+            close()
+        }
+        suspend fun nextChunk() = input.receiveCatching().getOrNull()
+
+        val longer = checkNotNull(opening.extendLanguageWindow(5, ::nextChunk))
+        assertContentEquals(floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f), longer.previewAudio)
+        assertContentEquals(floatArrayOf(2f, 3f, 4f, 5f, 6f, 7f, 8f), longer.languageAudio())
+        assertNull(longer.extendLanguageWindow(9, ::nextChunk))
+        assertContentEquals(floatArrayOf(1f, 2f, 3f), opening.previewAudio)
+    }
+
     @Test fun previewPublishesSeparatePhrasesAfterPauses() {
         val rate = AudioCapture.SAMPLE_RATE
         val preview = gate.PreviewPhrases(rate)

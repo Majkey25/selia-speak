@@ -31,6 +31,8 @@ class LanguageCorpusInstrumentedTest {
         val finalOnly = arguments.getString("lidFinalOnly") == "true"
         val compareShortPrefix = arguments.getString("lidCompareShortPrefix") == "true"
         require(!compareShortPrefix || !finalOnly)
+        val compareLiveRetry = arguments.getString("lidLiveRetryProbe") == "true"
+        require(!compareLiveRetry || !finalOnly)
         val exportWindows = arguments.getString("lidExportWindows") == "true"
         require(!exportWindows || finalOnly)
         val finalSeconds = arguments.getString("lidFinalSeconds")?.toInt() ?: 10
@@ -82,20 +84,28 @@ class LanguageCorpusInstrumentedTest {
             } catch (_: IllegalArgumentException) {
                 return@map RoutingWindows(clip, null, null, 0, null, 0)
             }
+            var retryWindows = emptyList<Pair<Int, FloatArray>>()
             val prefix = if (finalOnly) null else {
                 val chunks = Channel<FloatArray>(Channel.UNLIMITED)
                 for (offset in clip.samples.indices step 4_096) {
                     chunks.send(clip.samples.copyOfRange(offset, minOf(offset + 4_096, clip.samples.size)))
                 }
                 chunks.close()
-                gate.readLanguagePrefix(rate) { chunks.receiveCatching().getOrNull() }
+                suspend fun nextChunk() = chunks.receiveCatching().getOrNull()
+                val opening = gate.readRoutedPrefix(rate, nextChunk = ::nextChunk)
+                if (compareLiveRetry) {
+                    val six = opening.extendLanguageWindow(ROUTING_PREVIEW_RETRY_SAMPLES, ::nextChunk)
+                    val eight = six?.extendLanguageWindow(rate * 8, ::nextChunk)
+                    retryWindows = listOfNotNull(six?.let { 6 to it.languageAudio() }, eight?.let { 8 to it.languageAudio() })
+                }
+                opening.languageAudio()
             }
             val finalSamples = minOf(bounds.routingSamples, rate * finalSeconds)
             val start = bounds.audio.first
             val finalContext = clip.samples.copyOfRange(start, start + finalSamples)
             val extendedContext = extendedSeconds?.let { minOf(bounds.routingSamples, rate * it) }
                 ?.takeIf { it > finalSamples }?.let { clip.samples.copyOfRange(start, start + it) }
-            RoutingWindows(clip, prefix, finalContext, bounds.routingSamples, extendedContext, start)
+            RoutingWindows(clip, prefix, finalContext, bounds.routingSamples, extendedContext, start, retryWindows)
         }
         if (exportWindows) {
             val output = File(context.filesDir, "${data.name}-windows")
@@ -133,7 +143,7 @@ class LanguageCorpusInstrumentedTest {
                 val initMs = SystemClock.elapsedRealtime() - initStarted
                 Log.i("SeliaSpeakLid", "model=$id padding=$padding verify_ms=$verifyMs init_ms=$initMs " +
                     "base_pss_kib=$basePss ready_pss_kib=${Debug.getPss()}")
-                for ((clip, prefix, finalContext, routingSamples, extendedContext, routingStart) in words) {
+                for ((clip, prefix, finalContext, routingSamples, extendedContext, routingStart, retryWindows) in words) {
                     val record = "model=$id padding=$padding limit_s=$finalSeconds fixture=${clip.name} expected=${clip.language}"
                     if (finalContext == null) {
                         Log.i("SeliaSpeakLid", "$record gate=rejected early=null final=null route=null")
@@ -153,6 +163,14 @@ class LanguageCorpusInstrumentedTest {
                     } else earlyRoute
                     Log.i("SeliaSpeakLid", "$record early=$early final=$final route=$selected " +
                         "early_ms=$earlyElapsed final_ms=$finalElapsed final_cpu_ms=$finalCpuMs")
+                    if (compareLiveRetry && earlyRoute == null) {
+                        for ((seconds, audio) in retryWindows) {
+                            val started = SystemClock.elapsedRealtime()
+                            val label = engine.detect(audio)
+                            Log.i("SeliaSpeakLid", "$record retry_s=$seconds retry_samples=${audio.size} " +
+                                "retry_label=$label retry_route=${route(label)} retry_ms=${SystemClock.elapsedRealtime() - started}")
+                        }
+                    }
                     if (compareShortPrefix) {
                         val original = checkNotNull(prefix)
                         val shorter = original.copyOf(minOf(original.size, 2 * AudioCapture.SAMPLE_RATE))
@@ -187,6 +205,6 @@ class LanguageCorpusInstrumentedTest {
     private data class CorpusClip(val language: String, val name: String, val samples: FloatArray)
     private data class RoutingWindows(
         val clip: CorpusClip, val prefix: FloatArray?, val finalContext: FloatArray?, val routingSamples: Int,
-        val extendedContext: FloatArray?, val routingStart: Int,
+        val extendedContext: FloatArray?, val routingStart: Int, val retryWindows: List<Pair<Int, FloatArray>> = emptyList(),
     )
 }

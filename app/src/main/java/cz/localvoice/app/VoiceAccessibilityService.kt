@@ -987,7 +987,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (running.overflow) return null
             var quietChoice: RecognitionChoice? = null
             var quietOpening: FloatArray? = null
-            val routedPrefix = if (running.config.routingEnabled) {
+            var routedPrefix = if (running.config.routingEnabled) {
                 val checkQuiet: (suspend (FloatArray) -> SpeechGate.Bounds?)? =
                     if (BuildConfig.DEBUG && quietRoutePreviewForTest.get() && previewNeeded) {
                         { audio ->
@@ -1022,7 +1022,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
             } else null
             if (running.overflow) return null
-            val prefix = routedPrefix?.takeUnless { it.quiet }?.languageAudio()
+            var prefix = routedPrefix?.takeUnless { it.quiet }?.languageAudio()
             if (!previewNeeded) {
                 // A batch-only route has no preview to choose from the shorter prefix.
                 return prefix?.let { prepareRoutedOrukeet(running, it) }
@@ -1031,24 +1031,44 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (BuildConfig.DEBUG && routedPrefix?.quiet == true) {
                 Log.d("SeliaSpeakRouting", "quiet preview route language=${quietChoice?.language}")
             }
-            val language = prefix?.let { audio ->
-                // Early Stop uses the trimmed final recording for language detection.
-                if (!stillListening()) return null
-                try {
-                    detectLanguage(running, audio, provisional = true).also { label ->
-                        if (BuildConfig.DEBUG) {
-                            Log.d("SeliaSpeakRouting", "preview prefix samples=${audio.size} language=$label")
-                        }
+            suspend fun detectPreview(audio: FloatArray, retry: Boolean = false): RecognitionChoice? {
+                val label = detectLanguage(running, audio, provisional = true)
+                if (BuildConfig.DEBUG) {
+                    val phase = if (retry) "retry" else "prefix samples=${audio.size}"
+                    Log.d("SeliaSpeakRouting", "preview $phase language=$label")
+                }
+                return selectPreviewModel(label)
+            }
+            var previewChoice = quietChoice
+            var checkedLongerWindow = false
+            try {
+                if (prefix != null) {
+                    // Early Stop uses the trimmed final recording for language detection.
+                    if (!stillListening()) return null
+                    previewChoice = detectPreview(prefix)
+                    if (previewChoice == null && running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
+                        routedPrefix = checkNotNull(routedPrefix).extendLanguageWindow(
+                            ROUTING_PREVIEW_RETRY_SAMPLES, running::nextPreviewSamples,
+                        ) ?: return null
+                        if (running.overflow || !stillListening()) return null
+                        prefix = routedPrefix.languageAudio()
+                        checkedLongerWindow = true
+                        previewChoice = detectPreview(prefix, retry = true)?.takeIf { it.model.directLivePreview }
                     }
-                } catch (error: Exception) {
-                    if (error !is LanguageDetectorException && error !is ModelIntegrityException) throw error
+                } else if (previewChoice == null) {
+                    previewChoice = selectPreviewModel(null)
+                }
+            } catch (error: Exception) {
+                if (error !is LanguageDetectorException && error !is ModelIntegrityException) throw error
+                if (!checkedLongerWindow) {
                     // Preview is optional. Stop can retry detection with the saved audio.
                     if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview detector deferred until Stop")
                     return null
                 }
             }
-            val choice = quietChoice ?: selectPreviewModel(language)
-            running.previewRouteLanguage = choice?.language
+            val choice = previewChoice
+            // A recovered preview does not qualify as the initial route for bilingual fallback.
+            running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
                     val active = session === running && state == State.LISTENING && running.needsPreviewSamples()
@@ -1118,7 +1138,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                     lastText = partial.text
                 }
-            }.takeUnless { routedPrefix?.quiet == true }
+            }.takeUnless { routedPrefix?.quiet == true }?.let {
+                // Stop must still check the final audio after an unconfigured opening label.
+                if (checkedLongerWindow) it.copy(requiresFinalLanguageCheck = true) else it
+            }
         } finally {
             running.stopPreviewInput()
         }
