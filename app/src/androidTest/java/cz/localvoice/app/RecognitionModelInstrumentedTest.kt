@@ -1632,6 +1632,67 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun reusesOnlyTheIdenticalOrukeetPreviewAtStop() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetPreviewDecodeReuse") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val repository = ModelRepository(context)
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val fixtures = listOf(
+            "en" to pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256),
+            "cs" to pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+                "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a"),
+        )
+        repository.acquireVerified(model).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                for ((language, fixture) in fixtures) {
+                    val samples = publicFixturePcm16(fixture + FloatArray(rate)).normalizedPcm16()
+                    val phrases = gate.PreviewPhrases(rate)
+                    val preview = samples.indices.step(4_096).firstNotNullOf { start ->
+                        phrases.accept(samples.copyOfRange(start, minOf(start + 4_096, samples.size)))
+                    }
+                    val bounds = gate.speechRange(samples, rate)
+                    assertTrue("$language preview and final audio differ", preview.contentEquals(bounds.trim(samples)))
+
+                    suspend fun finish(input: FloatArray, rememberPreview: Boolean, label: String): Pair<RecognitionResult, Int> {
+                        val provisional = recognizer.transcribe(
+                            preview, splitOrukeetAtPauses = true, recoverOrukeetOmissions = false,
+                            rememberOrukeetPreview = rememberPreview,
+                        )
+                        assertTrue(provisional.text.isNotBlank())
+                        var decodes = 0
+                        val start = SystemClock.elapsedRealtime()
+                        val cpuStart = Process.getElapsedCpuTime()
+                        val final = recognizer.transcribe(
+                            input, splitOrukeetAtPauses = true, span = bounds.audio,
+                            onDecodeForTest = { decodes++ },
+                        )
+                        val cpu = Process.getElapsedCpuTime() - cpuStart
+                        val elapsed = SystemClock.elapsedRealtime() - start
+                        Log.i("SeliaSpeakQA", "orukeet_preview_reuse language=$language case=$label " +
+                            "remember=$rememberPreview decodes=$decodes wall_ms=$elapsed cpu_ms=$cpu")
+                        return final to decodes
+                    }
+
+                    val baseline = finish(samples, rememberPreview = false, label = "match")
+                    assertTrue(baseline.second > 0)
+                    repeat(2) {
+                        val candidate = finish(samples, rememberPreview = true, label = "match")
+                        assertEquals(baseline.first, candidate.first)
+                        assertEquals(baseline.second - 1, candidate.second)
+                    }
+                    assertEquals(baseline, finish(samples, rememberPreview = false, label = "match"))
+
+                    val changed = samples.copyOf().apply { this[bounds.audio.first] += 1f / 32_768 }
+                    val changedBaseline = finish(changed, rememberPreview = false, label = "changed")
+                    assertEquals(changedBaseline, finish(changed, rememberPreview = true, label = "changed"))
+                }
+            }
+        }
+    }
+
+    @Test
     fun recoversVoicedOrukeetGapWithoutChangingControlTranscripts() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetVoicedGap") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

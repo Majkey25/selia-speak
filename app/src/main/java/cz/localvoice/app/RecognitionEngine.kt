@@ -77,6 +77,9 @@ class LocalRecognizer internal constructor(
     private var online: OnlineRecognizer? = null
     private var activeStream: StreamingRecognition? = null
     private var closed = false
+    private var previewPrimary: OrukeetPreview? = null
+
+    private data class OrukeetPreview(val audio: FloatArray, val result: OfflineRecognizerResult)
 
     init {
         requireWorkerThread()
@@ -183,12 +186,14 @@ class LocalRecognizer internal constructor(
         recoverOrukeetOmissions: Boolean = splitOrukeetAtPauses,
         span: IntRange = samples.indices,
         recoverOrukeetInterior: Boolean = true,
+        rememberOrukeetPreview: Boolean = false,
         onDecodeForTest: (() -> Unit)? = null,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
             coroutineContext.ensureActive()
             ensureOpen()
             validateAudio(samples, MAX_SAMPLES, span)
+            val previousPreview = previewPrimary.also { previewPrimary = null }
             val sampleCount = span.last - span.first + 1
             if (spec.family == ModelFamily.PARAKEET) {
                 require(sampleCount >= AudioCapture.SAMPLE_RATE / 200) { "Audio is too short to decode" }
@@ -276,9 +281,17 @@ class LocalRecognizer internal constructor(
                 }
             }
             ranges.forEach { range ->
+                caller.ensureActive()
                 val segment = if (range == samples.indices) samples
                 else samples.copyOfRange(range.first, range.last + 1)
-                val result = decode(segment)
+                val matchingPreview = previousPreview?.takeIf {
+                    !rememberOrukeetPreview && range == span && segment.contentEquals(it.audio)
+                }
+                val result = matchingPreview?.result ?: decode(segment)
+                // Keep the native result so final transcription still runs its own speech recovery.
+                if (rememberOrukeetPreview && isOrukeet && range == span && segment.size <= AudioCapture.SAMPLE_RATE * 6) {
+                    previewPrimary = OrukeetPreview(segment.copyOf(), result)
+                }
                 val part = result.text.trim()
                 if (part.isNotEmpty()) {
                     if (text.isNotEmpty()) text.append(' ')
@@ -347,6 +360,7 @@ class LocalRecognizer internal constructor(
         requireWorkerThread()
         if (!closed) {
             closed = true
+            previewPrimary = null
             try {
                 activeStream?.releaseLocked()
                 offline?.release()

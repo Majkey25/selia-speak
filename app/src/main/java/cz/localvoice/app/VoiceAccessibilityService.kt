@@ -1107,7 +1107,9 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun previewOrukeet(recognizer: LocalRecognizer, audio: FloatArray): RecognitionResult? = try {
-        recognizer.transcribe(audio, splitOrukeetAtPauses = true, recoverOrukeetOmissions = false)
+        recognizer.transcribe(
+            audio, splitOrukeetAtPauses = true, recoverOrukeetOmissions = false, rememberOrukeetPreview = true,
+        )
     } catch (error: CancellationException) {
         throw error
     } catch (_: RuntimeException) {
