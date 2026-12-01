@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -9,9 +10,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Submissions and publications stay on the service dispatcher. */
-internal class LiveTextCleanup {
+internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
     // Equality compares text; identity (===) marks the newest offer.
     private data class Request(val transcript: String, val language: String) {
         fun extends(earlier: Request): Boolean = language == earlier.language &&
@@ -32,6 +34,7 @@ internal class LiveTextCleanup {
     private class Superseded : CancellationException("Cleanup superseded")
 
     private val pending = Channel<Request>(Channel.CONFLATED)
+    private val previewEnded = CompletableDeferred<Unit>()
     @Volatile private var latest: Request? = null
     @Volatile private var previewsStopped = false
     @Volatile private var closed = false
@@ -61,6 +64,7 @@ internal class LiveTextCleanup {
     /** Skip provisional work while ASR finishes. A matching final can still reuse the newest edit. */
     fun stopPreviews(): Boolean {
         previewsStopped = true
+        previewEnded.complete(Unit)
         val active = inference ?: return false
         if (active.request == latest) return false
         active.job.cancel(Superseded())
@@ -79,7 +83,10 @@ internal class LiveTextCleanup {
             active.job.cancel(Superseded())
         }
         check(pending.trySend(request).isSuccess) { "Local cleanup is closed" }
-        if (final) pending.close()
+        if (final) {
+            pending.close()
+            previewEnded.complete(Unit)
+        }
     }
 
     fun cancel() {
@@ -87,6 +94,7 @@ internal class LiveTextCleanup {
         latest = null
         completed = null
         pending.cancel()
+        previewEnded.complete(Unit)
     }
 
     suspend fun retireWorker() {
@@ -136,6 +144,9 @@ internal class LiveTextCleanup {
                 Edit(request, text)
             } catch (_: Superseded) {
                 currentCoroutineContext().ensureActive()
+                // Rapid revisions can arrive while a cancelled edit is draining. Let them
+                // replace the queued preview without holding up final cleanup.
+                if (!previewEnded.isCompleted) withTimeoutOrNull(revisionWindowMs) { previewEnded.await() }
                 continue
             } catch (error: CancellationException) {
                 throw error

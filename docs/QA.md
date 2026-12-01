@@ -2734,6 +2734,51 @@ Use `baseline` on the prior app and `candidate` on the new app.
 adb -s DEVICE shell am instrument -w -e staleLiveCleanupProbe candidate -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#finalCleanupCancelsAnObsoleteNativePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Rapid revisions during live cleanup
+
+When a changed hypothesis cancels an active preview edit, the worker allows
+up to 320 ms after cancellation drains for newer hypotheses to replace the
+queued preview. The initial preview has no extra wait. Stop, final submission
+and cancellation wake the wait immediately. Final cleanup still edits the
+final transcript or reuses its exact text and language match.
+
+The Huawei YAL-L21 test used a loaded Qwen3 1.7B GPU engine and synthetic
+English text on USB power. It offered an incompatible intermediate revision,
+waited for the first native edit's terminal callback, then offered the latest
+revision 160 ms later. Both arms used the same APK, weights and production
+prompt. Only the revision wait differed. Runs alternated in baseline,
+candidate, candidate, baseline order. Times start at the intermediate offer.
+
+| Measurement | No revision wait | 320 ms revision window |
+| --- | ---: | ---: |
+| Intermediate edits started per run | 1 | 0 |
+| Latest edit started | 0.297 s, 11.612 s | 0.356 s, 0.455 s |
+| Latest edit published | 24.191–24.374 s | 12.997–13.087 s |
+| App process CPU through publication | 1.053–1.136 s | 0.814–0.839 s |
+
+All four runs published `OK` before Stop and reused the result for an
+identical final request, ignoring optional terminal punctuation in the
+assertion. The timings cover text delivered to the worker. They exclude
+engine initialization, microphone capture, editor writes and battery draw.
+A single incompatible revision can still incur the bounded wait. The
+original app and instrumentation APKs and settings were verified after
+restoration.
+
+The JVM regression failed without the wait because a third edit started.
+It passed with the wait, and a separate test verified final submission
+across Stop with a deliberately long revision window.
+
+The debug APK SHA-256 was
+`e245cf0f7e0d15b2c80eedad02efa0cb8595fe76f7a2996adb5321a158187080`.
+The test APK SHA-256 was
+`1a521bef11789756ba5cc50dcc5738d7a5af72d1f548fda7feef1f69e651c1a1`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e staleLiveCleanupProbe candidate -e cleanupRevisionBurst candidate -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#finalCleanupCancelsAnObsoleteNativePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Set `cleanupRevisionBurst` to `baseline` to repeat the no-wait arm.
+
 ### Orukeet latency and language switching on Huawei
 
 The 671,476,984-byte Orukeet INT8 model ran on the Huawei YAL-L21, Android 10,

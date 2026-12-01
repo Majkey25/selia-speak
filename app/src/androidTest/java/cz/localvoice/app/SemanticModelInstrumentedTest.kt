@@ -1127,8 +1127,10 @@ class SemanticModelInstrumentedTest {
     fun finalCleanupCancelsAnObsoleteNativePreview() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         val live = arguments.getString("staleLiveCleanupProbe")
+        val burst = arguments.getString("cleanupRevisionBurst")
         assumeTrue("Obsolete cleanup probe is opt-in", arguments.getString("staleCleanupProbe") == "true" || live != null)
         require(live == null || live in setOf("baseline", "candidate"))
+        require(burst == null || live == "candidate" && burst in setOf("baseline", "candidate"))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(arguments.getString("semanticModel") ?: "qwen3-17b-editing"))
         val repository = ModelRepository(context)
@@ -1145,6 +1147,7 @@ class SemanticModelInstrumentedTest {
                 engine.initialize()
                 val config = SemanticEngine.draftConversationConfigFor(model)
                 val finalTranscript = "Send the email tomorrow. Never mind, just say OK."
+                val intermediate = "Please send the email today."
                 val oldTranscript = if (live == null) "Please send the email tomorrow." else
                     "Please send the email tomorrow morning. Include the signed invoice, the delivery address, " +
                         "and the list of items that will be ready on Friday. Copy Jana from accounting " +
@@ -1155,20 +1158,22 @@ class SemanticModelInstrumentedTest {
                 val terminalCpu = AtomicLong()
                 withContext(Dispatchers.Main.immediate) {
                     coroutineScope {
-                        val updates = LiveTextCleanup()
+                        val updates = if (burst == "baseline") LiveTextCleanup(revisionWindowMs = 0) else LiveTextCleanup()
                         val published = mutableListOf<String>()
                         val firstPublication = CompletableDeferred<String>()
                         var finalStarted = 0L
                         var revisedEdits = 0
+                        var intermediateEdits = 0
                         val worker = async {
                             updates.run(edit = { transcript, language, checkpoint ->
+                                if (transcript == intermediate) intermediateEdits++
                                 if (transcript == finalTranscript) {
                                     assertTrue("Final edit started before the native preview terminated", terminal.isCompleted)
                                     revisedEdits++
                                     finalStarted = SystemClock.elapsedRealtime()
                                 }
                                 withContext(Dispatchers.Default) {
-                                    if (transcript != finalTranscript) {
+                                    if (transcript == oldTranscript) {
                                         val previewConfig = if (live != null) config else config.copy(
                                             initialMessages = emptyList(), maxOutputToken = 128,
                                             systemInstruction = Contents.of("Answer the following request directly."),
@@ -1204,8 +1209,19 @@ class SemanticModelInstrumentedTest {
                             val started = SystemClock.elapsedRealtime()
                             val cpu = Process.getElapsedCpuTime()
                             if (live != null) {
+                                if (burst != null) {
+                                    updates.offer(intermediate, "en")
+                                    withTimeout(60_000) { terminal.await() }
+                                    delay(160)
+                                }
                                 updates.offer(finalTranscript, "en")
                                 val preview = withTimeout(120_000) { firstPublication.await() }
+                                if (burst != null) {
+                                    Log.i("SeliaSpeakQA", "cleanup_revision_burst model=${model.id} arm=$burst " +
+                                        "intermediate_edits=$intermediateEdits queue_ms=${finalStarted - started} " +
+                                        "publish_ms=${SystemClock.elapsedRealtime() - started} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+                                    if (burst == "candidate") assertEquals(0, intermediateEdits)
+                                }
                                 assertEquals("OK", preview.trim().trimEnd('.'))
                                 Log.i("SeliaSpeakQA", "revised_live_preview model=${model.id} arm=$live " +
                                     "native_cancelled=${terminal.await() is CancellationException} " +

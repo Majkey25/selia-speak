@@ -372,6 +372,58 @@ class LiveTextCleanupTest {
         }
     }
 
+    @Test fun aBurstOfRevisionsStartsCleanupOnlyForTheLatestText() = runBlocking<Unit> {
+        withTimeout(2_000) {
+            val cleanup = LiveTextCleanup()
+            val edited = mutableListOf<String>()
+            val published = CompletableDeferred<String>()
+            val worker = async(Dispatchers.Unconfined) {
+                cleanup.run({ text, _, _ ->
+                    edited.add(text)
+                    if (text != "Please call Hana tomorrow.") awaitCancellation()
+                    text
+                }, { published.complete(it) })
+            }
+            try {
+                cleanup.offer("Please call Anna.", "en")
+                assertEquals(listOf("Please call Anna."), edited)
+                cleanup.offer("Please call Hana.", "en")
+                cleanup.offer("Please call Hana tomorrow.", "en")
+                assertEquals("Please call Hana tomorrow.", published.await())
+                assertEquals(listOf("Please call Anna.", "Please call Hana tomorrow."), edited)
+                cleanup.finish("Please call Hana tomorrow.", "en")
+                assertEquals("Please call Hana tomorrow.", worker.await())
+            } finally {
+                worker.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun finalSubmissionSkipsTheRevisionWindowAfterStop() = runBlocking<Unit> {
+        withTimeout(2_000) {
+            val cleanup = LiveTextCleanup(revisionWindowMs = 60_000)
+            val edited = mutableListOf<String>()
+            val worker = async(Dispatchers.Unconfined) {
+                cleanup.run({ text, _, _ ->
+                    edited.add(text)
+                    if (text == "old hypothesis") awaitCancellation()
+                    text
+                }, {})
+            }
+            try {
+                cleanup.offer("old hypothesis", "en")
+                cleanup.offer("revised hypothesis", "en")
+                assertEquals(listOf("old hypothesis"), edited)
+                cleanup.stopPreviews()
+                cleanup.finish("final hypothesis", "en")
+                assertEquals("final hypothesis", worker.await())
+                assertEquals(listOf("old hypothesis", "final hypothesis"), edited)
+            } finally {
+                worker.cancelAndJoin()
+            }
+        }
+    }
+
     @Test fun identicalFinalDuringInferenceReusesThatInferenceInsteadOfRestarting() = runBlocking<Unit> {
         val cleanup = LiveTextCleanup()
         val started = CompletableDeferred<Unit>()
