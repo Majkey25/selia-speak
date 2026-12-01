@@ -2636,6 +2636,34 @@ adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionMode
 adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' -e acousticLoopback true -e acousticModel orukeet-v0-1-0-int8 com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Three threads on a longer bilingual input
+
+On the Huawei, the thread probe ran the 62-word late-handoff fixture through
+the production Orukeet decoder with two and three threads. Three English
+passages separated by 1.3-second gaps precede the Czech passage at +10 dB.
+The probe uses the speech gate's decoder range and reopens the model for
+each trial. The order was 2, 3, 3, 2, 2, 3, 3, 2. Verification took 771 ms
+once. These are medians of four trials per thread count.
+
+| Phase | Two threads | Three threads |
+| --- | ---: | ---: |
+| Native model open | 2,543 ms | 2,549 ms |
+| English decode | 406 ms | 370 ms |
+| Czech decode | 1,067 ms | 1,024 ms |
+| Bilingual decode | 2,628 ms | 2,416 ms |
+| Bilingual decode, process CPU | 5,554 ms | 8,013 ms |
+
+Both counts returned identical results for every trial. The two single-language
+clips matched their references. The bilingual transcript had one edit in 62
+words. The third thread saved about 0.21 s on the bilingual decode and used 44%
+more process CPU during that phase. Opening the model still took about 2.55 s.
+The production default stays at two threads. The test decoded pinned PCM on USB
+with no default network. It skipped the microphone, detector and editor.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetThreadProbe true -e orukeetHandoffThreads true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetCpuThreadComparison' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Orukeet switches languages across a pause
 
 On Huawei YAL-L21 (Android 10, USB powered), both versions used the same

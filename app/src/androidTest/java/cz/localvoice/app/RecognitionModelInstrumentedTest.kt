@@ -1771,17 +1771,29 @@ class RecognitionModelInstrumentedTest {
 
     @Test
     fun orukeetCpuThreadComparison() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetThreadProbe") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("orukeetThreadProbe") == "true")
+        val lateHandoff = arguments.getString("orukeetHandoffThreads") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         val repository = ModelRepository(context)
         val en = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
         val cs = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val rate = AudioCapture.SAMPLE_RATE
         val clips = listOf(
             Triple("en", en, ENGLISH_REFERENCE),
             Triple("cs", cs, CZECH_REFERENCE),
-            Triple("en_cs", en + FloatArray(AudioCapture.SAMPLE_RATE * 2 / 5) + cs, "$ENGLISH_REFERENCE $CZECH_REFERENCE"),
-        )
+        ) + if (lateHandoff) {
+            val phrase = en + FloatArray(rate * 13 / 10)
+            val boostedCzech = cs.copyOf().apply {
+                val gain = 10f.pow(10f / 20f)
+                for (index in indices) this[index] *= gain
+            }
+            val reference = List(3) { ENGLISH_REFERENCE }.joinToString(" ") + " $CZECH_REFERENCE"
+            listOf(Triple("late_en_cs", phrase + phrase + phrase + boostedCzech, reference))
+        } else listOf(Triple("en_cs", en + FloatArray(rate * 2 / 5) + cs, "$ENGLISH_REFERENCE $CZECH_REFERENCE"))
+        val order = if (lateHandoff) listOf(2, 3, 3, 2, 2, 3, 3, 2) else listOf(1, 2, 4, 4, 2, 1)
+        val gate = SpeechGate()
         val baseline = mutableMapOf<String, RecognitionResult>()
         var verificationAttempts = 0
         DictationModelFiles {
@@ -1791,7 +1803,7 @@ class RecognitionModelInstrumentedTest {
             val verifyStarted = SystemClock.elapsedRealtime()
             files.verify(model)
             val verifyMs = SystemClock.elapsedRealtime() - verifyStarted
-            for (threads in listOf(1, 2, 4, 4, 2, 1)) {
+            for (threads in order) {
                 val openStarted = SystemClock.elapsedRealtime()
                 files.verify(model)
                 val reuseMs = SystemClock.elapsedRealtime() - openStarted
@@ -1800,15 +1812,16 @@ class RecognitionModelInstrumentedTest {
                     Log.i("SeliaSpeakQA", "orukeet_threads threads=$threads load_ms=${SystemClock.elapsedRealtime() - openStarted - reuseMs} " +
                         "load_cpu_ms=${Process.getElapsedCpuTime() - cpuStarted} pss_kib=${Debug.getPss()}")
                     for ((language, audio, reference) in clips) {
+                        val span = if (language == "late_en_cs") gate.speechRange(audio, rate).audio else audio.indices
                         val started = SystemClock.elapsedRealtime()
                         val cpu = Process.getElapsedCpuTime()
-                        val result = recognizer.transcribe(audio)
+                        val result = recognizer.transcribe(audio, splitOrukeetAtPauses = true, span = span)
                         val elapsed = SystemClock.elapsedRealtime() - started
                         val cpuMs = Process.getElapsedCpuTime() - cpu
                         val edits = wordEdits(reference.wordsOnly(), result.text.wordsOnly())
                         Log.i("SeliaSpeakQA", "orukeet_threads threads=$threads language=$language " +
                             "decode_ms=$elapsed cpu_ms=$cpuMs word_edits=$edits")
-                        if (language != "en_cs") assertEquals(0, edits)
+                        if (language == "en" || language == "cs") assertEquals(0, edits)
                         assertEquals(baseline.getOrPut(language) { result }, result)
                     }
                 }
