@@ -1286,7 +1286,7 @@ class RecognitionModelInstrumentedTest {
                 try {
                     assertTrue(open.transcribe(preview, splitOrukeetAtPauses = true,
                         recoverOrukeetOmissions = false).text.isNotBlank())
-                    if (reuse) check(recognition.canCheckVoxLinguaWhileOrukeetIsOpen()) {
+                    if (reuse) check(recognition.canCheckVoxLinguaWithOrukeet()) {
                         "The reuse path requires enough available memory"
                     }
                     val started = SystemClock.elapsedRealtime()

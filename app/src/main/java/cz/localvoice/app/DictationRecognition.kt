@@ -116,11 +116,11 @@ internal class DictationRecognition(
         return ModelCatalog.allowsLiveCleanup(speech, SpeakSettings.semanticModel(config), memory.totalMem)
     }
 
-    fun canCheckVoxLinguaWhileOrukeetIsOpen(): Boolean {
+    fun canCheckVoxLinguaWithOrukeet(bytesToLoad: Long = 0): Boolean {
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         // Leave room for a short detector session above Android's low-memory threshold.
-        return !memory.lowMemory && memory.availMem - memory.threshold >= 1_024L * 1_024 * 1_024
+        return !memory.lowMemory && memory.availMem - memory.threshold >= 1_024L * 1_024 * 1_024 + bytesToLoad
     }
 
     suspend fun recognizeBatch(

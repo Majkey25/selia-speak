@@ -3414,6 +3414,53 @@ separately observed the Android message from a recording.
 adb -s DEVICE shell am instrument -w -e routedWarmProbe true -e routedWarmDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#routedOrukeetCanVerifyDuringShortRecordings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Opening the only batch model during short routed dictation
+
+When Orukeet is the only possible recognizer, the batch worker can open it
+after the speech prefix while recording continues. This path requires
+VoxLingua, cleanup off, a free native slot and memory for both operations.
+Stop still classifies the final audio and applies the saved route. If the
+worker lacks memory to run the detector with Orukeet open, final recognition
+can release the early model and continue through the ordinary route.
+For a long recording, the worker can classify the full 10-second opening
+while the user speaks. It reuses that label only when the exact samples
+match the final routing window.
+
+The Huawei YAL-L21 replayed the same Czech PCM twice on each build through
+the floating button and native editor. The test stopped at the same playback
+boundary and checked preparation after the run. The two builds committed
+the same normalized transcript in all four runs (one edit in 11 words) and
+restored the field and caret with Undo. VoxLingua selected Czech each time.
+
+| Build | Start to Stop | Stop to insertion |
+| --- | ---: | ---: |
+| Before preopening | 11.901–11.932 s | 4.503–4.675 s |
+| Early open | 11.893–11.939 s | 1.809–1.942 s |
+
+With speaker playback and the hardware microphone, the new build preopened
+Orukeet and then selected Czech on both recordings. It inserted text in
+2.010 and 1.790 s after Stop. Both transcripts matched all 11 reference
+words and both passed Undo. All tests ran with no default network and USB
+attached.
+
+A separate paced run canceled after Orukeet and the opening check were ready.
+The original field and Ready control returned after 375 ms. The next
+dictation opened Orukeet, reused the exact opening label at Stop and wrote
+the 22-word reference with one edit after 2.327 s. Undo restored the field.
+
+Baseline debug APK SHA-256
+`a4c76a3303d763fb33e3e754eabb7dd891a214a10e30a9abc0d86eb7b1f9b731`.
+Updated debug APK SHA-256
+`a8751eb9da75cd001b6c69462d01c83e2272ce13340fc26afec847008bf0e5d2`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e shortBatchRoute true -e shortBatchEarlyOpen true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#verifiesTheOnlyBatchRouteDuringShortDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e batchRouteCancel true -e shortBatchEarlyOpen true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#cancelReleasesThePreparedBatchRouteAndRestartsDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `shortBatchEarlyOpen` on the baseline. Omit `routedPcmReplay` for the
+speaker-to-microphone check.
+
 ### Routed Orukeet through the physical microphone
 
 The Huawei ran the debug APK with SHA-256

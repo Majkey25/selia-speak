@@ -576,6 +576,7 @@ class FloatingDictationPowerInstrumentedTest {
 
     private suspend fun UiAutomation.awaitRoutingLog(
         since: Long, message: String, timeoutMs: Long = 5_000, tag: String = "SeliaSpeakRouting",
+        alternative: String? = null,
     ) {
         val millis = (since % 1_000).toString().padStart(3, '0')
         val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s $tag:D"
@@ -583,7 +584,7 @@ class FloatingDictationPowerInstrumentedTest {
             withTimeoutOrNull(timeoutMs) {
                 while (true) {
                     val found = ParcelFileDescriptor.AutoCloseInputStream(executeShellCommand(command))
-                        .bufferedReader().use { reader -> reader.lineSequence().any { it == message } }
+                        .bufferedReader().use { reader -> reader.lineSequence().any { it == message || it == alternative } }
                     if (found) break
                     delay(100)
                 }
@@ -1226,8 +1227,11 @@ class FloatingDictationPowerInstrumentedTest {
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
         val shortMixedBatch = auditArguments.getString("shortMixedBatch") == "true"
+        val shortBatchRoute = auditArguments.getString("shortBatchRoute") == "true"
+        val cancelPreparedBatch = auditArguments.getString("batchRouteCancel") == "true"
         val earlyOriginal = auditArguments.getString("routedEarlyOriginal") == "true"
-        require(!replayRoutingAudio || continuousBilingual || routed && (shortMixedBatch || finalRouteChange || reverseRouteChange ||
+        require(!replayRoutingAudio || continuousBilingual || routed && (shortBatchRoute || cancelPreparedBatch ||
+            shortMixedBatch || finalRouteChange || reverseRouteChange ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
         if (routedSoak) {
@@ -1285,8 +1289,6 @@ class FloatingDictationPowerInstrumentedTest {
             else -> "$prefix$selectedText $suffix"
         }
         val auditEnding = auditArguments.getString("routedCzechEndingAudit") == "true"
-        val cancelPreparedBatch = auditArguments.getString("batchRouteCancel") == "true"
-        val shortBatchRoute = auditArguments.getString("shortBatchRoute") == "true"
         val batchRouteOnly = shortBatchRoute || cancelPreparedBatch || auditArguments.getString("batchRoutePreparation") == "true"
         val routedMismatches = mutableListOf<String>()
         val power = if (routedSoak) context.getSystemService(PowerManager::class.java) else null
@@ -1350,6 +1352,7 @@ class FloatingDictationPowerInstrumentedTest {
             keepOriginalAfterCleanupFailure: Boolean = false,
             onCommittedWords: ((String) -> Unit)? = null,
             routingLogBeforeEnd: String? = null,
+            alternativeRoutingLogBeforeEnd: String? = null,
             routingLogAfterEnd: String? = null,
             diagnosePreview: Boolean = false,
             keyboardDuringCleanup: String? = null,
@@ -1406,10 +1409,12 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.awaitControl(stopLabel, editorMatches = hasPreview)
                 Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language preview_ms=${SystemClock.elapsedRealtime() - started}")
                 if (contextualFixture) Log.i("SeliaSpeakQA", "contextual_overlay stage=raw_preview cleanup=$cleanup")
-                if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
+                if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
+                    alternative = alternativeRoutingLogBeforeEnd)
             }
             playback.await()
-            if (!previewExpected && routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
+            if (!previewExpected && routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
+                alternative = alternativeRoutingLogBeforeEnd)
             // Observe matching editor text again while the service still exposes Stop.
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = when {
@@ -1694,21 +1699,40 @@ class FloatingDictationPowerInstrumentedTest {
             val playback = if (shortBatchRoute) czech else czech + FloatArray(AudioCapture.SAMPLE_RATE / 4) + czech
             val reference = if (shortBatchRoute) czechReference else "$czechReference $czechReference"
             val preparedLog = "prepared model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs"
+            val earlyOpenLog = "prepared model=${ModelCatalog.ORUKEET_MODEL_ID} language=pending"
+            val expectEarlyOpen = auditArguments.getString("shortBatchEarlyOpen") == "true"
+            require(!expectEarlyOpen || shortBatchRoute || cancelPreparedBatch)
             val requiredLog = when {
+                cancelPreparedBatch && expectEarlyOpen -> earlyOpenLog
                 cancelPreparedBatch || unavailable -> preparedLog
-                shortBatchRoute && auditArguments.getString("shortBatchBaseline") != "true" ->
-                    "batch route files verified model=${ModelCatalog.ORUKEET_MODEL_ID}"
                 else -> null
             }
+            val alternativeLog = earlyOpenLog.takeIf { cancelPreparedBatch && !expectEarlyOpen }
             if (cancelPreparedBatch) {
                 record("batch_cancel_cs", playback, cancelLabel, matches = { it.isNotBlank() },
-                    previewExpected = false, routingLogBeforeEnd = preparedLog)
+                    previewExpected = false, routingLogBeforeEnd = requiredLog, alternativeRoutingLogBeforeEnd = alternativeLog)
             }
             val label = if (shortBatchRoute) "short_batch_route_cs" else "batch_route_cs"
             val maximumEdits = if (shortBatchRoute) 2 else 3
             repeat(if (cancelPreparedBatch || unavailable) 1 else 2) {
+                val since = System.currentTimeMillis()
                 record(label, playback, stopLabel, matches = { wordEdits(reference, it.trim()) <= maximumEdits },
-                    previewExpected = false, routedReference = reference, routingLogBeforeEnd = requiredLog)
+                    previewExpected = false, routedReference = reference, routingLogBeforeEnd = requiredLog,
+                    alternativeRoutingLogBeforeEnd = alternativeLog, routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs",
+                    onCommittedWords = if (shortBatchRoute) { words ->
+                        val digest = MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
+                            .joinToString("") { "%02x".format(it) }
+                        Log.i("SeliaSpeakQA", "short_batch_transcript normalized_sha256=$digest")
+                    } else null)
+                if (shortBatchRoute && auditArguments.getString("shortBatchBaseline") != "true") {
+                    automation.awaitRoutingLog(since, "batch route files verified model=${ModelCatalog.ORUKEET_MODEL_ID}")
+                }
+                if (expectEarlyOpen) {
+                    automation.awaitRoutingLog(since, earlyOpenLog)
+                    val finalCheck = if (shortBatchRoute) "final VoxLingua with Orukeet open language=cs"
+                    else "reused final VoxLingua language=cs"
+                    automation.awaitRoutingLog(since, finalCheck)
+                }
             }
             check(routedMismatches.isEmpty()) { "The batch route did not transcribe the Czech fixture" }
         }

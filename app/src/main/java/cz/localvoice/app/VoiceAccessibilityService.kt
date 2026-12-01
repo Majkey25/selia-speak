@@ -1278,20 +1278,80 @@ class VoiceAccessibilityService : AccessibilityService() {
     private suspend fun finishRoutedOrukeetPreview(
         running: DictationSession,
         recognizer: LocalRecognizer,
+        checkedOpening: Pair<FloatArray, String?>? = null,
     ): SessionRecognition? {
         if (running.overflow || running.config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID) return null
         val stopping = withContext(Dispatchers.Main.immediate) { session === running && state == State.PROCESSING }
-        if (!stopping || !dictationRecognition.canCheckVoxLinguaWhileOrukeetIsOpen()) return null
+        if (!stopping) return null
         val speech = running.batchAudio?.await() ?: return null
-        if (!dictationRecognition.canCheckVoxLinguaWhileOrukeetIsOpen()) return null
+        val checked = checkedOpening?.takeIf { speech.matches(it.first) }
+        if (checked == null && !dictationRecognition.canCheckVoxLinguaWithOrukeet()) return null
         return try {
             dictationRecognition.finishWithOpenOrukeet(running.config, recognizer, speech, running.previewRouteLanguage) { audio ->
-                detectLanguage(running, audio, openOrukeet = recognizer).also { label ->
-                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final VoxLingua with Orukeet open language=$label")
+                if (checked != null) {
+                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
+                    checked.second
+                } else {
+                    detectLanguage(running, audio, openOrukeet = recognizer).also { label ->
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final VoxLingua with Orukeet open language=$label")
+                    }
                 }
             }
         } catch (_: LanguageDetectorException) {
             null // Retry with the primary slot after Orukeet has closed.
+        }
+    }
+
+    private suspend fun prepareOnlyRoutedOrukeet(
+        running: DictationSession,
+        finalAudio: CompletableDeferred<CapturedSpeech>,
+        model: ModelSpec,
+        stillListening: suspend () -> Boolean,
+        window: Deferred<FloatArray?>,
+    ): SessionRecognition? {
+        val work = dictationRecognition.nativeWork
+        if (!dictationRecognition.canCheckVoxLinguaWithOrukeet(model.totalBytes) || !work.tryLock()) return null
+        try {
+            val recognizer = try {
+                if (!stillListening()) return null
+                verifyModel(running, model, invalidateOnMismatch = false)
+                if (!stillListening() || !dictationRecognition.canCheckVoxLinguaWithOrukeet(model.totalBytes)) return null
+                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "batch route files verified model=${model.id}")
+                if (running.overflow) return null
+                coroutineContext.ensureActive()
+                dictationRecognition.openSpeechModel(RecognitionChoice(model, null))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Stop owns errors if speculative verification or loading fails.
+                return null
+            }
+            return recognizer.use {
+                if (!dictationRecognition.canCheckVoxLinguaWithOrukeet()) return null
+                if (BuildConfig.DEBUG && stillListening()) {
+                    Log.d("SeliaSpeakRouting", "prepared model=${model.id} language=pending")
+                }
+                // Long recordings already have the complete opening window before Stop.
+                val opening = window.await()
+                if (running.overflow) return null
+                val checkedOpening = if (opening != null && stillListening() &&
+                    dictationRecognition.canCheckVoxLinguaWithOrukeet()) {
+                    try {
+                        val language = detectLanguage(running, opening, provisional = true, openOrukeet = recognizer)
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "prepared VoxLingua with Orukeet open language=$language")
+                        opening to language
+                    } catch (_: LanguageDetectorException) {
+                        null
+                    } catch (_: ModelIntegrityException) {
+                        null
+                    }
+                } else null
+                // Stop applies the route from the full capture, reusing only an identical window.
+                finalAudio.await()
+                finishRoutedOrukeetPreview(running, recognizer, checkedOpening)
+            }
+        } finally {
+            work.unlock()
         }
     }
 
@@ -1339,11 +1399,17 @@ class VoiceAccessibilityService : AccessibilityService() {
             val config = running.config
             val onlyOrukeet = config.routes.values.all { it == ModelCatalog.ORUKEET_MODEL_ID } &&
                 (!config.routingAutomaticFallback || SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
-            val verification = if (onlyOrukeet) launch {
+            val soleModel = ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID).takeIf { onlyOrukeet }
+            // The input must keep draining while the native recognizer is initialized.
+            val opening = async { readWindow() }
+            if (soleModel != null && !config.semanticEnabled && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
+                val prepared = prepareOnlyRoutedOrukeet(running, finalAudio, soleModel, ::stillListening, opening)
+                if (prepared != null) return@coroutineScope prepared
+            }
+            val verification = if (soleModel != null) launch {
                 if (!stillListening()) return@launch
-                val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
                 try {
-                    verifyModel(running, model, invalidateOnMismatch = false)
+                    verifyModel(running, soleModel, invalidateOnMismatch = false)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -1351,11 +1417,11 @@ class VoiceAccessibilityService : AccessibilityService() {
                     return@launch
                 }
                 if (BuildConfig.DEBUG && stillListening()) {
-                    Log.d("SeliaSpeakRouting", "batch route files verified model=${model.id}")
+                    Log.d("SeliaSpeakRouting", "batch route files verified model=${soleModel.id}")
                 }
             } else null
             // Collect audio and verify any sole candidate without taking the native recognition slot.
-            val window = readWindow()
+            val window = opening.await()
             if (window == null) {
                 verification?.cancel()
                 return@coroutineScope null
