@@ -205,6 +205,41 @@ class SpeakSettingsTest {
         checkTail("whisper-base-lid", 3 * rate, 3 * rate)
     }
 
+    @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val nemotron = requireNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))
+        markModelInstalled(orukeet)
+        markModelInstalled(nemotron.id)
+        val config = SpeakConfig(activeModelId = orukeet, routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("cs" to orukeet, "ja" to nemotron.id), routingFallbackModelId = nemotron.id,
+            routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val pauseStart = 14 * rate
+        val pauseEnd = pauseStart + rate * 2 / 5
+        val recognition = DictationRecognition(context)
+
+        suspend fun prepare(paused: Boolean, vararg labels: String): Int? {
+            val audio = FloatArray(pauseEnd + 6 * rate) { index ->
+                if (paused && index in pauseStart until pauseEnd) 0f else if (index % 2 == 0) 0.1f else -0.1f
+            }
+            val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
+            val detected = labels.iterator()
+            val prepared = checkNotNull(recognition.prepareRoutedOrukeet(config, null, { audio.copyOf(ROUTING_FINAL_SAMPLES) },
+                verifyModel = { error("The fallback is opened at Stop") },
+                detectLanguage = { detected.next() },
+                verifyCandidate = { error("The provisional Orukeet model must stay closed") },
+                finalAudio = { speech },
+            ))
+            assertFalse(detected.hasNext())
+            assertEquals(RecognitionChoice(nemotron, null), prepared.choice)
+            return prepared.splitAt
+        }
+
+        assertEquals((pauseStart + pauseEnd) / 2, prepare(true, "cs", "ja", "cs", "ja"))
+        assertNull(prepare(true, "cs", "ja", "cs", "cs"))
+        assertNull(prepare(false, "cs", "ja"))
+    }
+
     @Test fun shortNewLanguageCanOverlapTheFinalCheckAfterAStreamingOpening() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))

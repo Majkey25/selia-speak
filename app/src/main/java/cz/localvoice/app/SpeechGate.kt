@@ -29,6 +29,31 @@ class SpeechGate(
     internal fun speechRange(samples: FloatArray, sampleRate: Int): Bounds =
         requireNotNull(findSpeechRange(samples, sampleRate)) { "No speech detected" }
 
+    internal fun languagePauseMidpoint(
+        samples: FloatArray, sampleRate: Int, search: IntRange, checkpoint: () -> Unit,
+    ): Int? {
+        val frame = samplesPerFrame(sampleRate)
+        val quietLimit = frame * minimumRms * minimumRms
+        var longest = (LANGUAGE_PAUSE_MS / FRAME_MS - 1) * frame
+        var quiet = 0
+        var midpoint: Int? = null
+        for (start in search.first..search.last + 1 - frame step frame) {
+            checkpoint()
+            val end = start + frame
+            var energy = 0.0
+            for (index in start until end) {
+                val sample = samples[index].toDouble()
+                energy += sample * sample
+            }
+            quiet = if (energy < quietLimit) quiet + frame else 0
+            if (quiet > longest) {
+                longest = quiet
+                midpoint = end - quiet / 2
+            }
+        }
+        return midpoint
+    }
+
     internal fun findSpeechRange(
         samples: FloatArray,
         sampleRate: Int,
@@ -341,6 +366,7 @@ class SpeechGate(
     internal companion object {
         const val DEFAULT_MINIMUM_RMS = 0.005
         private const val FRAME_MS = 20
+        private const val LANGUAGE_PAUSE_MS = 320
         private const val QUIET_PADDING_MS = 1_000
     }
 }

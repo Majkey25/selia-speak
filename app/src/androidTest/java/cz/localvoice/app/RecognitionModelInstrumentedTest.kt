@@ -1270,6 +1270,7 @@ class RecognitionModelInstrumentedTest {
                 Log.i("SeliaSpeakQA", "prepared_orukeet_switch ending=$language labels=$labels " +
                     "selected=${prepared?.choice?.model?.id} opened_before_final=$opened preview=$preview")
                 val expected = if (language == "ja") RecognitionChoice(fallback, null) else RecognitionChoice(orukeet, "cs")
+                val expectSplit = language == "ja" && fallback.family == ModelFamily.NEMOTRON
                 val previewModels = if (preview) listOf(orukeet.id) else emptyList()
                 assertEquals(previewModels, opened)
                 if (preview) {
@@ -1277,18 +1278,28 @@ class RecognitionModelInstrumentedTest {
                     assertEquals(listOf("cs"), labels)
                     assertEquals(null, prepared)
                 } else {
-                    assertEquals(listOf("cs", language), labels)
+                    val expectedLabels = listOf("cs", language)
+                    assertEquals(if (expectSplit) expectedLabels + expectedLabels else expectedLabels, labels)
                     assertEquals(expected, checkNotNull(prepared).choice)
+                    assertEquals(expectSplit, prepared.splitAt != null)
                 }
+                val started = SystemClock.elapsedRealtime()
                 val result = recognition.finish(config, prepared, false, samples, bounds, files::verify,
                     detectLanguage = if (preview) null else { _ -> error("The prepared route already checked the final recording") },
                     retireLiveCleanup = {})
                 assertEquals(expected, result.choice)
                 assertEquals(previewModels + expected.model.id, opened)
-                val transcript = checkNotNull(result.result).text
+                val decoded = checkNotNull(result.result)
+                val transcript = decoded.text
                 check(transcript.isNotBlank())
+                if (expectSplit) {
+                    check("indickém oceánu" in transcript.wordsOnly())
+                    check("散策" in transcript) { "The Japanese phrase must survive the final decode" }
+                    assertEquals(null, decoded.language)
+                }
                 Log.i("SeliaSpeakQA", "prepared_orukeet_switch committed_model=${result.choice.model.id} " +
-                    "ending=$language japanese_characters=${transcript.count { it in '\u3040'..'\u30ff' }}")
+                    "ending=$language japanese_characters=${transcript.count { it in '\u3040'..'\u30ff' }} " +
+                    "final_decode_ms=${SystemClock.elapsedRealtime() - started}")
             }
         }
     }
