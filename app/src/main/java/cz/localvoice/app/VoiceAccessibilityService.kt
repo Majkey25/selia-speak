@@ -881,25 +881,14 @@ class VoiceAccessibilityService : AccessibilityService() {
         openingDetector: SpeechLanguageDetector? = null,
     ): String? {
         val detector = requireNotNull(ModelCatalog.byId(running.config.detectorModelId))
-        return try {
+        return withLanguageDetectorErrors {
             val language = if (openingDetector != null) openingDetector.detect(samples) else {
                 verifyModel(running, detector, invalidateOnMismatch = !provisional)
                 if (openOrukeet != null) openOrukeet.checkLanguageWithVoxLingua(detector, samples)
                 else SpeechLanguageDetector(this, detector).use { it.detect(samples) }
             }
             coroutineContext.ensureActive()
-            if (BuildConfig.DEBUG && !provisional && openOrukeet == null) {
-                Log.d("SeliaSpeakRouting", "final detector language=$language")
-            }
             language
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: ModelIntegrityException) {
-            throw error
-        } catch (error: Exception) {
-            throw LanguageDetectorException(error)
-        } catch (error: LinkageError) {
-            throw LanguageDetectorException(error)
         }
     }
 
@@ -920,10 +909,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             verifyModel = {
                 val started = if (measure) SystemClock.elapsedRealtime() else 0L
                 verifyModel(running, it)
-                if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=verify_speech " +
+                if (measure && it.role == ModelRole.ASR) Log.i("SeliaSpeakQA", "routed_cleanup stage=verify_speech " +
                     "verify_ms=${SystemClock.elapsedRealtime() - started}")
             },
-            detectLanguage = { detectLanguage(running, it) },
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
             quietWindow = running.quietWindow.takeIf { reusePreview },
         ) {

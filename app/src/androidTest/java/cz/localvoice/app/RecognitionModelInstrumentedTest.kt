@@ -1190,6 +1190,29 @@ class RecognitionModelInstrumentedTest {
         val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
         val czechSpeech = CapturedSpeech(czech, SpeechGate().speechRange(czech, rate))
         val englishSpeech = CapturedSpeech(samples, bounds)
+        if (arguments.getString("reuseFinalDetectorBenchmark") == "true") {
+            val opening = (english + FloatArray(rate) + english + FloatArray(rate) + english)
+                .copyOf(ROUTING_FINAL_SAMPLES)
+            val ending = czechSpeech.trimmed().takeLast(6 * rate).toFloatArray()
+            val windows = listOf(opening, ending)
+            checkNotNull(repository.acquireVerified(detector)).use {
+                repeat(6) { pair ->
+                    for (reuse in if (pair % 2 == 0) listOf(false, true) else listOf(true, false)) {
+                        val started = SystemClock.elapsedRealtime()
+                        val cpu = Process.getElapsedCpuTime()
+                        val labels = if (reuse) SpeechLanguageDetector(context, detector).use { engine ->
+                            windows.map(engine::detect)
+                        } else windows.map { window ->
+                            SpeechLanguageDetector(context, detector).use { it.detect(window) }
+                        }
+                        val elapsed = SystemClock.elapsedRealtime() - started
+                        val cpuMs = Process.getElapsedCpuTime() - cpu
+                        assertEquals(listOf("en", "cs"), labels)
+                        Log.i("SeliaSpeakQA", "final_detector_pair pair=$pair reuse=$reuse wall_ms=$elapsed cpu_ms=$cpuMs")
+                    }
+                }
+            }
+        }
         suspend fun finish(speech: CapturedSpeech, choice: SessionRecognition? = null): SessionRecognition =
             DictationModelFiles(repository::acquireVerified).use { models ->
                 recognition.finish(config, choice, overflow = false, speech.samples, speech.bounds,
@@ -1204,6 +1227,14 @@ class RecognitionModelInstrumentedTest {
             }
         val freshCzech = finish(czechSpeech)
         val freshEnglish = finish(englishSpeech)
+        DictationModelFiles(repository::acquireVerified).use { models ->
+            for ((audio, expected) in listOf(czechSpeech to freshCzech, englishSpeech to freshEnglish)) {
+                assertEquals(expected, recognition.finish(config, preview = null, overflow = false,
+                    audio.samples, audio.bounds, verifyModel = models::verify,
+                    retireLiveCleanup = { error("The replay has no text cleanup") },
+                ))
+            }
+        }
         val switched = DictationModelFiles(repository::acquireVerified).use { models ->
             models.verify(orukeet)
             models.verify(detector)

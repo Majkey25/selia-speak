@@ -1532,6 +1532,45 @@ committed result with the required editor text and caret. Neither run
 establishes a faster successful end-to-end cleanup with this model.
 The probe restored the original APKs and settings after each run.
 
+#### Reusing the final language detector
+
+Final routing can check both the opening and the ending of one recording.
+It now evaluates both windows with one detector and releases it before
+opening the final speech recognizer. The preview detector still has its own
+lifetime. The routing settings, eligible languages and audio windows are
+the same as in the paired baseline.
+
+Huawei YAL-L21 ran the same offline paced PCM with USB power on both debug
+builds. The interval between the two final detector labels fell from 354 to
+190 ms without cleanup, from 399 to 234 ms with Qwen3 1.7B, and from 350 to
+186 ms on the English-only control. Both bilingual runs retained all 62
+normalized words. The English control stayed on Zipformer and retained all
+68. Undo restored text and caret in all three editor sequences on each
+build. The complete bilingual result took 7.607 versus 7.661 seconds after
+Stop without cleanup, and 48.814 versus 49.068 seconds with cleanup. This
+pair did not demonstrate faster bilingual insertion or battery savings.
+
+After the review changes, one repeat reached the complete raw bilingual
+text. Android then reported that the Gboard process died and delayed its
+restart. The service cancelled when the keyboard disappeared, and the
+editor never received the cleaned result. The device logs do not establish
+why the keyboard process died. The same debug APK passed the next repeat
+with the full bilingual result in 47.950 seconds after Stop and successful
+Undo. Losing the keyboard during processing remains a separate failure case.
+
+The paired native benchmark used a ten-second English window and a six-second
+Czech window. It kept the model files verified, alternated the order of the
+two modes over six pairs, and included opening, inference and closing in
+each timing. Both modes returned `en` then `cs` in every pair. In the final
+build, median wall time went from 804 to 648 ms and median process CPU time
+from 1,216 to 1,057 ms. The same test also compared production routing with
+independent detector opens on separate Czech and English fixtures and
+required the selected model, language and complete result to agree.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e voxLinguaCheck true -e reuseFinalDetectorBenchmark true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Recovering the original after a bilingual cleanup failure
 
 On the offline, USB-powered Huawei YAL-L21, Orukeet decoded the pinned

@@ -16,6 +16,18 @@ import kotlin.coroutines.coroutineContext
 internal class ModelIntegrityException : IllegalStateException("Model integrity check failed")
 internal class LanguageDetectorException(cause: Throwable) : IllegalStateException("Language detection failed", cause)
 
+internal inline fun <T> withLanguageDetectorErrors(operation: () -> T): T = try {
+    operation()
+} catch (error: CancellationException) {
+    throw error
+} catch (error: ModelIntegrityException) {
+    throw error
+} catch (error: Exception) {
+    throw LanguageDetectorException(error)
+} catch (error: LinkageError) {
+    throw LanguageDetectorException(error)
+}
+
 internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
@@ -224,7 +236,7 @@ internal class DictationRecognition(
         samples: FloatArray,
         bounds: SpeechGate.Bounds,
         verifyModel: suspend (ModelSpec) -> Unit,
-        detectLanguage: suspend (FloatArray) -> String?,
+        detectLanguage: (suspend (FloatArray) -> String?)? = null,
         previewLanguage: String? = null,
         quietWindow: IntRange? = null,
         retireLiveCleanup: suspend () -> Unit,
@@ -235,14 +247,34 @@ internal class DictationRecognition(
             (preview == null || preview.requiresFinalLanguageCheck ||
                 contextSamples - preview.languageContextSamples >= AudioCapture.SAMPLE_RATE)
         val speech = CapturedSpeech(samples, bounds)
-        val routingRange = if (checkLanguage) speech.routingRange(ModelCatalog.byId(config.detectorModelId)) else null
+        val detectorSpec = if (checkLanguage) ModelCatalog.byId(config.detectorModelId) else null
+        val routingRange = if (checkLanguage) speech.routingRange(detectorSpec) else null
         if (routingRange == null && reusable != null) return reusable
 
         return withContext(Dispatchers.Default) {
             nativeWork.withLock {
                 val choice = if (routingRange != null) {
-                    val opening = chooseRoute(config, samples, routingRange, previewLanguage, detectLanguage)
-                    checkLaterLanguage(config, opening, previewLanguage, speech, routingRange, detectLanguage)
+                    suspend fun resolve(detect: suspend (FloatArray) -> String?): RecognitionChoice {
+                        val opening = chooseRoute(config, samples, routingRange, previewLanguage, detect)
+                        return checkLaterLanguage(config, opening, previewLanguage, speech, routingRange, detect)
+                    }
+                    if (detectLanguage != null) resolve(detectLanguage) else {
+                        val spec = requireNotNull(detectorSpec)
+                        // Both final windows are independent inputs to the same detector.
+                        val detector = withLanguageDetectorErrors {
+                            verifyModel(spec)
+                            coroutineContext.ensureActive()
+                            SpeechLanguageDetector(context, spec)
+                        }
+                        AutoCloseable { withLanguageDetectorErrors(detector::close) }.use {
+                            resolve { audio ->
+                                withLanguageDetectorErrors { detector.detect(audio) }.also { language ->
+                                    coroutineContext.ensureActive()
+                                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final detector language=$language")
+                                }
+                            }
+                        }
+                    }
                 } else preview?.choice ?: selectModel(config, null)
                 if (reusable != null && reusable.choice == choice) return@withLock reusable
                 if (config.semanticEnabled && !allowsLiveCleanup(config, choice.model)) retireLiveCleanup()
