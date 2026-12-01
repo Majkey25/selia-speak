@@ -7556,6 +7556,61 @@ media stream to run the built-in speaker control instead.
 adb -s DEVICE shell am instrument -w -e externalSpeakerProbe true -e externalSpeakerId speakercheck01 -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#measureWindowsSpeakerSignalAtThePhoneMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Czech capture before playback and between known markers
+
+The Huawei YAL-L21 ran offline on USB with media volume 10 of 15. The test
+played the pinned Czech WAV at +10 dB through the built-in speaker. It added
+different known tone sequences before and after the speech in three captures
+per run. Android audio policy reported an active 16 kHz `VOICE_RECOGNITION`
+input patched from `AUDIO_DEVICE_IN_BUILTIN_MIC` during a sampled capture.
+
+The digital control decoded with one edit in 11 words. In the first run, two
+of three microphone captures had usable markers. One recovered all eight
+slots at both ends, with a spacing error of −5 ms. The two speech windows
+still produced 11 word edits each. Normal trimming and a 100 Hz high-pass
+filter did not improve those captures. In a nominal silence gap the measured
+RMS was 0.0016 of full scale in one capture and 0.0701 in the other.
+
+At the same volume, a follow-up could not locate any of the three marker
+pairs. Its unmarked microphone capture had 593 samples at or above 0.999 of
+full scale, compared to 18 in the first run. The test reported a failure
+with an unavailable speech interval. A later run localized one of three
+intervals. Its unmarked capture matched all 11 words before and after normal
+trimming. The usable marked capture needed one edit with the known speech
+window and two after normal trimming. Its energy envelope had a correlation
+of 0.250 with the digital source at the best tested fixed lag. That score
+has limited value for judging intelligibility and was dropped from the test.
+
+The first 4,096 samples in the later run were read before starting each
+playback. Their full-scale RMS values were 0.00164 for the unmarked capture
+and 0.13313, 0.01043, and 0.03975 for the three marked captures. The 81-fold
+spread in the first block precedes the corresponding stimulus. Capture
+quality varied even with marker timing and a known digital input. The source
+of the extra signal remains unknown.
+
+A separate capture kept the media stream at zero and the harness played
+neither the fixture nor the tones. Over 14.08 s the recorded signal had
+RMS 0.17106 of full scale, a peak of 0.99997, and 50 samples at or above
+0.999 of full scale. Neither tone sequence had any matching slots. This
+confirms that elevated input can occur without test playback. The run
+did not establish whether the signal came from the room or the capture
+hardware and Android audio path. The app debug APK was
+`6c5a3762eafe37175aadd77d045823d3fe700801726a3128c857cd2d1fae9ccb` and
+the muted input test APK was
+`dbe2e9c43724144a496be94b77396cc82de0ba94eac1bc9b5b396e0ff72c3d47`.
+
+Stage the pinned `files/parakeet-cs.wav`, install Orukeet, and grant
+microphone access. The test reports signal statistics and word-edit counts.
+It keeps microphone samples in memory and does not log the recognized text.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechPlaybackBoundaries true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesCzechCaptureWithKnownPlaybackBoundaries' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For the muted control, set media volume to zero, run the external speaker
+probe above without `externalSpeakerSelfControl`, and play no external
+audio. Read `rms`, `peak`, and `clipped` in the `result` log entry.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing

@@ -38,8 +38,9 @@ class ExternalSpeakerInstrumentedTest {
         assertEquals(patterns.map { 0 }, matchedSlots(FloatArray(control.size)))
         val actual = record(id, control.takeIf { selfControl })
         val scores = matchedSlots(actual)
+        val clipped = actual.count { abs(it) >= 0.999f }
         Log.i(tag, "result id=$id first_slots=${scores[0]} second_slots=${scores[1]} " +
-            "recorded_ms=${actual.size * 1_000L / rate}")
+            "recorded_ms=${actual.size * 1_000L / rate} rms=${rms(actual)} peak=${actual.maxOf { abs(it) }} clipped=$clipped")
         if (selfControl) assertEquals("Phone speaker control", patterns.map { it.size }, scores)
     }
 
@@ -66,9 +67,19 @@ class ExternalSpeakerInstrumentedTest {
         check(abs(syntheticMarkers.first().sample - expectedLead) <= gap / 4)
         check(abs(syntheticMarkers.last().sample - syntheticMarkers.first().sample - markerDistance) <= gap / 4)
 
+        suspend fun capture(id: String, stimulus: FloatArray): Pair<String, FloatArray> {
+            var beforePlaybackSize = 0
+            val pcm = recordPublicFixture(context, stimulus, onChunk = { size ->
+                // The fixture starts only after recordPublicFixture receives this first block.
+                if (beforePlaybackSize == 0) beforePlaybackSize = size
+            })
+            val beforePlayback = pcm.copyOfRange(0, beforePlaybackSize)
+            val clipped = beforePlayback.count { abs(it) >= 0.999f }
+            Log.i(tag, "before_playback id=$id samples=$beforePlaybackSize rms=${rms(beforePlayback)} clipped=$clipped")
+            return id to pcm
+        }
         val captures = ActivityScenario.launch(MainActivity::class.java).use {
-            listOf("unmarked" to recordPublicFixture(context, source)) +
-                List(3) { round -> "marked_${round + 1}" to recordPublicFixture(context, playback) }
+            listOf(capture("unmarked", source)) + List(3) { round -> capture("marked_${round + 1}", playback) }
         }
         val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         checkNotNull(ModelRepository(context).acquireVerified(model)).use {
