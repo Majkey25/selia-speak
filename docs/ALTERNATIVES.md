@@ -70,6 +70,81 @@ across different processors, workloads or cleanup behavior.
   The approach provides a Czech reference for bounded edits.
   [CzechCore report](https://github.com/Majkey25/CzechCore/blob/main/docs/RESEARCH_REPORT.md#51-complete-geccc-development-run)
 
+### Czech and English punctuation on Huawei
+
+The [pinned Horizon Labs small model](https://huggingface.co/Horizon-Labs/multilingual-punctuation-truecase-small/tree/7659418dcd2c0e44ecc6da3ea92e8443e3cf0f85)
+classifies punctuation and casing after each word. The Apache 2.0 export uses
+268,432,863 bytes for the quantized ONNX model and 34,363,286 bytes for its
+tokenizer. Both checksums matched the publisher's manifest.
+
+A Windows probe ran the actual export with ONNX Runtime 1.31.1 and the
+published tokenizer. It lowercased the model input, then applied the last
+subtoken's label only to eligible alphabetic words in the original text.
+It preserved tokens containing punctuation or numbers, existing mixed case,
+and the original spacing. For an unfinished preview it withheld punctuation
+after the last word.
+
+| Supplied cases | Exact expected text | First capital and trailing period control |
+| --- | ---: | ---: |
+| Czech | 8/9 | 4/9 |
+| English | 7/7 | 3/7 |
+| Czech and English in one passage | 2/2 | 0/2 |
+
+The cases included existing punctuation, `18. 2. 2026`, `847 Kč`, `€47.50`,
+literal `/stop`, a URL, and an unfinished Czech phrase extended with a city.
+The candidate rendered `přijdeš dnes večer` as `Přijdeš dnes večer.` where
+the reference ends with a question mark. It formatted the tree-felling
+sentence while preserving the original words, including `napalované`.
+The Windows two-thread median was 14.7 ms once the model and tokenizer
+were loaded, across three repeats of each case on a Ryzen 5 3600.
+
+The Huawei YAL-L21 ran the same token IDs with the app's bundled ARM64
+ONNX Runtime 1.27.1 in a standalone process on USB power. All token labels
+matched Windows in both thread configurations across three passes of each
+short case and four longer bilingual prefixes.
+
+| CPU inference with prepared token IDs | One thread | Two threads |
+| --- | ---: | ---: |
+| Session initialization | 1,211 ms | 1,213 ms |
+| Short input, 7 to 30 tokens, warm median / p95 | 46.6 / 96.2 ms | 28.1 / 53.7 ms |
+| 32 tokens, median | 101.7 ms | 56.5 ms |
+| 64 tokens, median | 198.6 ms | 106.0 ms |
+| 128 tokens, median | 437.9 ms | 226.0 ms |
+| 256 tokens, median | 924.3 ms | 493.5 ms |
+| Process CPU per short input, warm median | 46.6 ms | 49.8 ms |
+
+The short-input statistics exclude the first inference. The two-thread
+process used 303,711 KiB PSS after the longest case and peaked at 390,204 KiB
+RSS. The sweep supports starting with a bounded recent window. It measures
+classification on prepared tokens. Android tokenization, memory alongside
+recognition, editor updates, lexical repair, and battery drain remain open.
+
+<details>
+<summary>Exact text cases</summary>
+
+| Input | Expected formatting |
+| --- | --- |
+| přijdeš dnes večer | Přijdeš dnes večer? |
+| až skončí porada pošli mi prosím zápis | Až skončí porada, pošli mi prosím zápis. |
+| přijedu v úterý můžeš mě vyzvednout u nádraží | Přijedu v úterý. Můžeš mě vyzvednout u nádraží? |
+| jana žije v brně ale pracuje v praze | Jana žije v Brně, ale pracuje v Praze. |
+| kácení bylo napalované na úterý | Kácení bylo napalované na úterý. |
+| `Zapiš přesně /stop.` | Same as input |
+| Výměna proběhla 18. 2. 2026 a stála 847 Kč. | Same as input |
+| zítra ráno pojedeme | Zítra ráno pojedeme |
+| zítra ráno pojedeme do brna autobusem | Zítra ráno pojedeme do Brna autobusem. |
+| can you pick me up at the station | Can you pick me up at the station? |
+| although the office is closed please call anna | Although the office is closed, please call Anna. |
+| the train is late can you wait for me | The train is late. Can you wait for me? |
+| last monday i visited new york with daniel | Last Monday I visited New York with Daniel. |
+| `Keep /stop and https://example.com/a-b.` | Same as input |
+| The update costs €47.50. Please keep it. | Same as input |
+| Hello, Lydia. Please call me tomorrow. | Same as input |
+| zítra přijedu do prahy can you meet me at the station | Zítra přijedu do Prahy. Can you meet me at the station? |
+| the train is late omlouvám se za zpoždění | The train is late. Omlouvám se za zpoždění. |
+
+</details>
+
 ### Small-E-Czech word ranking on Windows
 
 The 54,245,363-byte [Small-E-Czech checkpoint](https://huggingface.co/Seznam/small-e-czech/tree/c8d6237db871e7d4bbfa7634f7ad2123422040ca)
