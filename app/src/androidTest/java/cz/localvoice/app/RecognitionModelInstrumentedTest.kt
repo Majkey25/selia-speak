@@ -1970,6 +1970,75 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun comparesOrukeetSessionInitialization() = runBlocking<Unit>(Dispatchers.Default) {
+        val mode = InstrumentationRegistry.getArguments().getString("orukeetSessionProbe")
+        assumeTrue(mode in listOf("true", "spin"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+            "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
+        val rate = AudioCapture.SAMPLE_RATE
+        val mixed = english + FloatArray(rate / 4) + english + FloatArray(rate * 2 / 5) + czech
+        val gate = SpeechGate()
+        val source = if (mode == "spin") {
+            val czechSpeech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+            mapOf("mixed" to mixed, "en" to english, "cs" to czechSpeech,
+                "long" to mixed + FloatArray(rate) + czechSpeech + FloatArray(rate) + english)
+        } else mapOf("mixed" to mixed, "en" to english, "cs" to czech)
+        val clips = source.mapValues { (_, audio) ->
+            CapturedSpeech(audio, gate.speechRange(audio, rate))
+        }
+        val profiles = if (mode == "spin") linkedMapOf(
+            "default" to null,
+            "no_spin" to "SessionConfig.session.intra_op.allow_spinning=0",
+            "spin_100us" to "SessionConfig.session.intra_op.spin_duration_us=100",
+            "spin_1000us" to null,
+        ) else linkedMapOf(
+            "default" to null,
+            "unoptimized" to "GraphOptimizationLevel=0",
+            "basic" to "GraphOptimizationLevel=1",
+            "extended" to "GraphOptimizationLevel=2",
+            "no_prepack" to "SessionConfig.session.disable_prepacking=1",
+        )
+        val baseline = mutableMapOf<String, RecognitionResult>()
+        val configFile = File.createTempFile("orukeet-profile-", ".conf", context.cacheDir)
+        try {
+            checkNotNull(ModelRepository(context).acquireVerified(model)).use {
+                for (id in profiles.keys.toList() + profiles.keys.reversed()) {
+                    val config = profiles.getValue(id)
+                    if (config != null) configFile.writeText("$config\nDEBUG=1\n")
+                    val provider = when {
+                        id == "spin_1000us" -> null
+                        config == null -> "cpu"
+                        else -> "cpu:${configFile.absolutePath}"
+                    }
+                    val start = SystemClock.elapsedRealtime()
+                    val cpu = Process.getElapsedCpuTime()
+                    LocalRecognizer(context, model, null, 2, orukeetProviderForTest = provider).use { recognizer ->
+                        Log.i("SeliaSpeakQA", "orukeet_session id=$id phase=open " +
+                            "wall_ms=${SystemClock.elapsedRealtime() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu} " +
+                            "pss_kib=${Debug.getPss()}")
+                        for ((clip, speech) in clips) {
+                            val decodeStarted = SystemClock.elapsedRealtime()
+                            val decodeCpu = Process.getElapsedCpuTime()
+                            val result = recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = speech.bounds.audio)
+                            check(result.text.isNotBlank())
+                            val expected = baseline.getOrPut(clip) { result }
+                            Log.i("SeliaSpeakQA", "orukeet_session id=$id phase=decode clip=$clip " +
+                                "wall_ms=${SystemClock.elapsedRealtime() - decodeStarted} cpu_ms=${Process.getElapsedCpuTime() - decodeCpu} " +
+                                "exact=${expected == result} word_edits=${wordEdits(expected.text.wordsOnly(), result.text.wordsOnly())}")
+                            if (id == "spin_1000us") assertEquals(expected, result)
+                        }
+                    }
+                }
+            }
+        } finally {
+            configFile.delete()
+        }
+    }
+
+    @Test
     fun orukeetPreparationMovesWorkBeforeStopAndReleasesOnCancel() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetPreparationProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

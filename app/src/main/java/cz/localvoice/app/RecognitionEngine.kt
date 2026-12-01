@@ -27,6 +27,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Semaphore
 import kotlin.math.roundToInt
@@ -61,6 +63,7 @@ class LocalRecognizer internal constructor(
     private val language: String?,
     transducerThreads: Int,
     orukeetBeamSearch: Boolean = false,
+    orukeetProviderForTest: String? = null,
 ) : AutoCloseable {
     // Orukeet's two-thread decode cuts latency on Huawei with a smaller CPU cost than four.
     constructor(context: Context, spec: ModelSpec, language: String?) : this(
@@ -89,6 +92,7 @@ class LocalRecognizer internal constructor(
         }
         require(language == null || spec.manualLanguage) { "This model does not accept a manual language hint" }
         require(!orukeetBeamSearch || spec.id == ModelCatalog.ORUKEET_MODEL_ID)
+        require(orukeetProviderForTest == null || BuildConfig.DEBUG && spec.id == ModelCatalog.ORUKEET_MODEL_ID)
         try {
             RecognitionSlot.acquire()
             slotHeld = true
@@ -121,20 +125,42 @@ class LocalRecognizer internal constructor(
                         enableEndpoint = false,
                     ),
                 )
-                ModelFamily.PARAKEET -> offline = OfflineRecognizer(
-                    config = OfflineRecognizerConfig(
-                        featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 128),
-                        modelConfig = OfflineModelConfig(
-                            transducer = OfflineTransducerModelConfig(
-                                encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
-                                joiner = path("joiner.onnx"),
+                ModelFamily.PARAKEET -> {
+                    // sherpa reads the profile synchronously while constructing the recognizer.
+                    val profile = if (orukeetProviderForTest == null && spec.id == ModelCatalog.ORUKEET_MODEL_ID &&
+                        transducerThreads > 1
+                    ) File(context.filesDir, "orukeet-cpu.conf") else null
+                    try {
+                        val provider = orukeetProviderForTest ?: profile?.let {
+                            try {
+                                it.writeText(
+                                    "SessionConfig.session.intra_op.spin_duration_us=1000\n" +
+                                        "SessionConfig.session.intra_op.spin_backoff_max=8\n",
+                                )
+                                "cpu:${it.absolutePath}"
+                            } catch (_: IOException) {
+                                "cpu"
+                            }
+                        } ?: "cpu"
+                        offline = OfflineRecognizer(
+                            config = OfflineRecognizerConfig(
+                                featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 128),
+                                modelConfig = OfflineModelConfig(
+                                    transducer = OfflineTransducerModelConfig(
+                                        encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
+                                        joiner = path("joiner.onnx"),
+                                    ),
+                                    tokens = path("tokens.txt"), modelType = "nemo_transducer", numThreads = transducerThreads,
+                                    provider = provider,
+                                ),
+                                decodingMethod = if (orukeetBeamSearch) "modified_beam_search" else "greedy_search",
+                                maxActivePaths = if (orukeetBeamSearch) 2 else 4,
                             ),
-                            tokens = path("tokens.txt"), modelType = "nemo_transducer", numThreads = transducerThreads,
-                        ),
-                        decodingMethod = if (orukeetBeamSearch) "modified_beam_search" else "greedy_search",
-                        maxActivePaths = if (orukeetBeamSearch) 2 else 4,
-                    ),
-                )
+                        )
+                    } finally {
+                        profile?.delete()
+                    }
+                }
                 ModelFamily.MOONSHINE -> offline = OfflineRecognizer(
                     config = OfflineRecognizerConfig(
                         modelConfig = OfflineModelConfig(

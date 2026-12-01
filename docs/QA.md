@@ -2117,6 +2117,70 @@ For this pair, use `-e overlappingLateLanguageChange true` in place of
 `-e shortLateLanguageChange true` in the [short language-change command](#short-language-changes-at-stop).
 Omit `-e routedPcmReplay true` for the microphone path.
 
+#### CPU work during mixed-language Stop
+
+[Sherpa's CPU provider options](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/session.cc)
+let Orukeet limit how long its ONNX Runtime workers spin while waiting for
+work. The candidate uses a one-millisecond limit with exponential backoff
+capped at eight. It uses the two-thread recognizer and the same weights and
+graph optimizations as Preview 32.
+
+On the offline Huawei YAL-L21, the opt-in spin probe reopened the same
+verified model twice per setting, running its settings in forward and
+reverse order. Four pinned clips covered English, Czech, an 11.45-second
+mixed input and a 27.86-second mixed input. All eight results from the
+production profile exactly matched the default, including punctuation
+and reported language.
+
+| Open and decode on Huawei | Default process CPU | Limited spinning process CPU |
+| --- | ---: | ---: |
+| 11.45-second mixed clip | 5.666 s | 5.418 s |
+| 27.86-second mixed clip | 9.479 s | 8.996 s |
+
+These are means of two runs. Process CPU includes other threads in the
+app and does not measure battery discharge. Closing the recognizer and
+writing the editor are outside these counters. The first open was slower
+than subsequent opens, and sampled PSS after opening varied across runs.
+The short mixed editor replay took 6.176 s on Preview 32 and 6.059 s
+with the profile. Most of the difference came from file verification.
+Both selected automatic Orukeet for the mixed recording, retained its
+Czech ending and passed Undo. The English control stayed on Zipformer,
+matched all 34 words and passed Undo.
+
+On the candidate's speaker-to-microphone run, both passages matched all
+39 reference words. Stop to editor took 6.089 s. The separate English
+control remained exact and committed in 1.048 s. Undo restored the text
+and caret in both recordings. These acoustic takes used volume 10 of 15,
+USB power and no default network. The first attempt timed out before
+Start with the accessibility service stuck in binding. Reinstalling the
+same APKs and enabling the service after the editor opened restored the
+test setup.
+
+A separate run put a nonempty directory at the internal profile path
+so the file could not be written. Both candidate-profile opens used the
+default CPU options and returned exact results on all four clips.
+
+The candidate debug APK SHA-256 was
+`42da23985f252a71999be3eeb6ca8f6c597583776b17561cb4d30bd2f79e4a69`.
+The shared instrumentation APK SHA-256 was
+`caec861ed2bd024a5848a70fdf657aa73e636ce83e40f9968f319026ee496284`.
+
+Other tested settings showed different tradeoffs. Disabling weight
+prepacking moved time from opening to decoding and increased combined
+process CPU on the short mixed clip. Turning off graph optimizations or
+using only basic optimizations changed Czech words. Both settings were
+left at their defaults.
+
+Stage the three pinned fixtures `parakeet-en.wav`, `parakeet-cs.wav`
+and `context-cleanup/cs-weekday.wav` in the app's `files` directory.
+Run the probe with the installed Orukeet model. The same test with
+`orukeetSessionProbe true` compares graph optimization and prepacking.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetSessionProbe spin -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#comparesOrukeetSessionInitialization' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
+```
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of
