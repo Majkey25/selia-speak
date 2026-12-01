@@ -323,7 +323,7 @@ class LiveTextCleanupTest {
         }
         cleanup.offer("old hypothesis", "en")
         started.await()
-        cleanup.offer("intermediate hypothesis", "en")
+        cleanup.offer("old hypothesis with more words", "en")
         cleanup.stopPreviews()
         try {
             cleanup.finish("final hypothesis", "en")
@@ -340,6 +340,33 @@ class LiveTextCleanupTest {
         } finally {
             release.complete(Unit)
             worker.cancelAndJoin()
+        }
+    }
+
+    @Test fun changedLiveHypothesisCancelsAnIncompatibleEditBeforeStop() = runBlocking<Unit> {
+        withTimeout(2_000) {
+            val cleanup = LiveTextCleanup()
+            val started = CompletableDeferred<Unit>()
+            val reedited = CompletableDeferred<String>()
+            val worker = async {
+                cleanup.run({ text, _, _ ->
+                    if (text == "old hypothesis") {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    }
+                    text.uppercase()
+                }, { reedited.complete(it) })
+            }
+            try {
+                cleanup.offer("old hypothesis", "en")
+                started.await()
+                cleanup.offer("revised hypothesis", "en")
+                assertEquals("REVISED HYPOTHESIS", reedited.await())
+                cleanup.finish("revised hypothesis", "en")
+                assertEquals("REVISED HYPOTHESIS", worker.await())
+            } finally {
+                worker.cancelAndJoin()
+            }
         }
     }
 

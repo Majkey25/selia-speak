@@ -994,21 +994,29 @@ class SemanticModelInstrumentedTest {
     @Test
     fun finalCleanupCancelsAnObsoleteNativePreview() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
-        assumeTrue("Obsolete cleanup probe is opt-in", arguments.getString("staleCleanupProbe") == "true")
+        val live = arguments.getString("staleLiveCleanupProbe")
+        assumeTrue("Obsolete cleanup probe is opt-in", arguments.getString("staleCleanupProbe") == "true" || live != null)
+        require(live == null || live in setOf("baseline", "candidate"))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(arguments.getString("semanticModel") ?: "qwen3-17b-editing"))
         val repository = ModelRepository(context)
         assertTrue(repository.verify(model))
+        val cache = if (live == null) context.cacheDir else
+            requireNotNull(repository.semanticCacheDirectory(model)).apply { mkdirs() }
         repository.acquire(model).use {
             Engine(EngineConfig(
                 modelPath = repository.file(model, "model.litertlm").path,
                 backend = Backend.GPU(),
                 maxNumTokens = 4_096,
-                cacheDir = context.cacheDir.path,
+                cacheDir = cache.path,
             )).use { engine ->
                 engine.initialize()
                 val config = SemanticEngine.draftConversationConfigFor(model)
                 val finalTranscript = "Send the email tomorrow. Never mind, just say OK."
+                val oldTranscript = if (live == null) "Please send the email tomorrow." else
+                    "Please send the email tomorrow morning. Include the signed invoice, the delivery address, " +
+                        "and the list of items that will be ready on Friday. Copy Jana from accounting " +
+                        "so she can check the dates before we send the confirmation."
                 val firstText = CompletableDeferred<Unit>()
                 val terminal = CompletableDeferred<Throwable?>()
                 val terminalMs = AtomicLong()
@@ -1017,25 +1025,33 @@ class SemanticModelInstrumentedTest {
                     coroutineScope {
                         val updates = LiveTextCleanup()
                         val published = mutableListOf<String>()
+                        val firstPublication = CompletableDeferred<String>()
                         var finalStarted = 0L
+                        var revisedEdits = 0
                         val worker = async {
                             updates.run(edit = { transcript, language, checkpoint ->
                                 if (transcript == finalTranscript) {
                                     assertTrue("Final edit started before the native preview terminated", terminal.isCompleted)
+                                    revisedEdits++
                                     finalStarted = SystemClock.elapsedRealtime()
                                 }
                                 withContext(Dispatchers.Default) {
                                     if (transcript != finalTranscript) {
-                                        engine.createConversation(config.copy(
+                                        val previewConfig = if (live != null) config else config.copy(
                                             initialMessages = emptyList(), maxOutputToken = 128,
                                             systemInstruction = Contents.of("Answer the following request directly."),
-                                        )).use { preview ->
-                                            preview.generateText("Write a numbered list of 200 different animals and their habitats.",
+                                        )
+                                        val request = SemanticDraft.request("", transcript, language)
+                                        val input = if (live != null) request.json
+                                            else "Write a numbered list of 200 different animals and their habitats."
+                                        engine.createConversation(previewConfig).use { preview ->
+                                            val output = preview.generateText(input,
                                                 onFirstText = { firstText.complete(Unit) }, onTerminal = {
                                                     terminalMs.set(SystemClock.elapsedRealtime())
                                                     terminalCpu.set(Process.getElapsedCpuTime())
                                                     terminal.complete(it)
                                                 })
+                                            if (live != null) SemanticDraft.apply(request, output) else output
                                         }
                                     } else {
                                         val request = SemanticDraft.request("", transcript, language)
@@ -1044,17 +1060,35 @@ class SemanticModelInstrumentedTest {
                                         }
                                     }.also { checkpoint() }
                                 }
-                            }, publish = { published.add(it) })
+                            }, publish = {
+                                published.add(it)
+                                firstPublication.complete(it)
+                            })
                         }
                         try {
-                            updates.offer("Please send the email tomorrow.", "en")
+                            updates.offer(oldTranscript, "en")
                             withTimeout(60_000) { firstText.await() }
-                            assertFalse("The preview finished before Stop", terminal.isCompleted)
-                            updates.stopPreviews()
+                            assertFalse("The first preview finished before it could be superseded", terminal.isCompleted)
                             val started = SystemClock.elapsedRealtime()
                             val cpu = Process.getElapsedCpuTime()
+                            if (live != null) {
+                                updates.offer(finalTranscript, "en")
+                                val preview = withTimeout(120_000) { firstPublication.await() }
+                                assertEquals("OK", preview.trim().trimEnd('.'))
+                                Log.i("SeliaSpeakQA", "revised_live_preview model=${model.id} arm=$live " +
+                                    "native_cancelled=${terminal.await() is CancellationException} " +
+                                    "terminal_ms=${terminalMs.get() - started} preview_cpu_ms=${terminalCpu.get() - cpu} " +
+                                    "queue_ms=${finalStarted - started} publish_ms=${SystemClock.elapsedRealtime() - started}")
+                            }
+                            updates.stopPreviews()
                             updates.finish(finalTranscript, "en")
                             assertEquals("OK", withTimeout(120_000) { worker.await() }.trim().trimEnd('.'))
+                            if (live != null) {
+                                assertEquals(listOf("OK", "OK"), published.map { it.trim().trimEnd('.') })
+                                assertEquals("An identical final should reuse the live edit", 1, revisedEdits)
+                                assertEquals(live == "candidate", terminal.await() is CancellationException)
+                                return@coroutineScope
+                            }
                             assertEquals(listOf("OK"), published.map { it.trim().trimEnd('.') })
                             val cancelled = terminal.await() is CancellationException
                             Log.i("SeliaSpeakQA", "obsolete_preview model=${model.id} native_cancelled=$cancelled " +

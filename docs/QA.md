@@ -2176,6 +2176,49 @@ correction as text after ASR.
 adb -s DEVICE shell am instrument -w -e staleCleanupProbe true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#finalCleanupCancelsAnObsoleteNativePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Cancelling an incompatible edit during recording
+
+The paired Huawei YAL-L21 test used Qwen3 1.7B on the GPU with USB power
+and no default network. After the first text callback from a synthetic
+English dictation, it submitted a revised transcript to the live worker.
+The first words changed, so the first edit could no longer update the
+draft. Both builds used the same production prompt and weights. Runs
+started at thermal status 0 in baseline, candidate, candidate, baseline
+order. Times start at the revised submission and exclude model loading.
+
+| Measurement across two runs per build | Baseline | Cancel during recording |
+| --- | ---: | ---: |
+| First edit terminated | 5.828–5.866 s | 0.100–0.110 s |
+| Process CPU until first edit terminated | 2.930–2.953 s | 0.040–0.052 s |
+| Revised edit started | 5.854–5.883 s | 0.114 s |
+| Revised result published | 18.446–18.484 s | 12.716–12.758 s |
+
+Both candidate runs received native cancellation before the revised edit
+started. Each published only `OK` while the worker was open for previews,
+then reused the same edit when the identical transcript was submitted at
+Stop. The JVM regression fails on the previous worker because the revised
+preview cannot start while the old edit is suspended. The existing controls
+still cover exact append, Stop and Cancel. These timings end at the worker's
+publication callback. They do not measure writing to an Android editor.
+
+The separate external-editor check stopped before recording on both
+builds. Android showed the accessibility service enabled and still binding,
+with no bound service. Launching the candidate app before the test did not
+clear that condition. Both builds also ran the existing 33.125-second
+Nemotron replay with Qwen3 0.6B. The final correction returned
+`unsupported` in both runs, so that replay did not provide an editor
+latency comparison. The original APKs and settings were verified after
+restoration. All device tests used USB power.
+
+Baseline and candidate debug APK SHA-256 values were
+`5563ce03867e290a6a966cf98cbec779af1db24334f17866babfe10b3b7ff0ab`
+and `358098e14e658034c4a8b7d9cf4bee1d0e24dc6fcca14baab752405a80a031ab`.
+Use `baseline` on the prior app and `candidate` on the new app.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e staleLiveCleanupProbe candidate -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#finalCleanupCancelsAnObsoleteNativePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Orukeet latency and language switching on Huawei
 
 The 671,476,984-byte Orukeet INT8 model ran on the Huawei YAL-L21, Android 10,

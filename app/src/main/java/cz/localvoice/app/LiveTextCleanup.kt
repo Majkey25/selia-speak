@@ -71,7 +71,9 @@ internal class LiveTextCleanup {
         latest = request
         closed = final
         val active = inference
-        if (final && active != null && active.request != request) active.job.cancel(Superseded())
+        if (active != null && active.request != request && !canExtend(active.request, request)) {
+            active.job.cancel(Superseded())
+        }
         check(pending.trySend(request).isSuccess) { "Local cleanup is closed" }
         if (final) pending.close()
     }

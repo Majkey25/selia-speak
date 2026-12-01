@@ -159,10 +159,11 @@ one cleanup worker processes complete hypotheses independently. Only the latest
 pending hypothesis is retained. While recording, a completed edit can update an
 exactly unchanged prefix in the same language when the newer text extends it at
 a whitespace boundary. The remaining words come from the newest hypothesis.
-Changes within that prefix or to its language prevent reuse. Stop submits the
-complete final transcript. If its text or language differs from the running
-preview edit, Stop cancels that edit and waits for native completion before
-starting the final edit. Matching text and language can reuse the running edit.
+Changes within that prefix or to its language cancel an incompatible edit
+in progress. Stop submits the complete final transcript. If its text or language
+differs from the running preview edit, Stop cancels it and waits for native
+completion before starting the final edit. Matching text and language can reuse
+the running edit.
 Cancellation suppresses publication immediately. Local text generation requests
 native cancellation and waits for its terminal callback before releasing the
 conversation. If decoding begins after the first cancellation request, the
