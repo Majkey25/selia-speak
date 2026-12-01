@@ -8064,6 +8064,46 @@ above. Enable the microphone permission and accessibility service.
 adb -s DEVICE shell am instrument -w -e liveFormatterOverlay candidate -e formatterCleanupHandoff true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#formatsLiveCzechInAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Memory and latency when live cleanup is active
+
+Two prototypes formatted the first preview before a live Qwen edit. On the
+Huawei, Gboard's process exited and the concurrent variant failed to complete
+the Czech edit. The highest sampled app PSS was 2,990,451 KiB. The cause
+of Gboard's exit remains unknown.
+
+The second variant freed Horizon before loading Qwen and kept the formatted
+preview for unchanged text. With Orukeet and Qwen3 0.6B, the Czech replay
+showed the capitalized preview at 7.589 s and finished the native live edit
+at about 22.5 s. Gboard kept its process ID. Stop and Undo passed. The test
+checked capitalization and a nonempty editor commit. Czech edit quality and
+punctuation before Stop remain unverified. The deferred Qwen3 1.7B workflow
+passed the final punctuation and original-transcript checks.
+
+Zipformer and Qwen3 1.7B inserted the exact expected English words before
+Stop and passed Undo in both the Preview 31 control and the second variant.
+The single pair showed the correction at 30.096 s for Preview 31 and
+32.403 s for the variant. The highest sampled app PSS was 3,026,917 KiB
+and 3,321,632 KiB, respectively. All editor runs used pinned PCM replays and
+USB power. Both prototypes were rejected.
+
+A separate native probe on the same Huawei compared Horizon with the
+[pinned MiniLM punctuation and casing export](https://huggingface.co/ldenoue/punctuator-multilingual-minilm-v2/blob/ae4b535bff7058bf0c3abcaacc23aef5e28dbb4e/onnx/model_quantized.onnx).
+The MiniLM graph is 34,371,782 bytes, SHA-256
+`0cf79a1938fce9534ca58680bf174212641efd78e66ea02931cc41e09b94175e`.
+The probe used the ONNX Runtime from the sherpa AAR, two inference threads,
+and fresh processes in Horizon, MiniLM, MiniLM, Horizon order. It checked the
+output tensor shape for token IDs 100 through 115 with an all-ones attention
+mask and zero token types where required.
+
+| Graph | Session open | Mean of eight warm calls | Process peak RSS |
+| --- | ---: | ---: | ---: |
+| Horizon | 1,186–1,227 ms | 31.42–31.56 ms | 389,964–390,408 KiB |
+| MiniLM | 310–317 ms | 8.02–8.29 ms | 73,340–73,716 KiB |
+
+These are standalone graph measurements with synthetic tokens. Tokenization,
+punctuation and casing accuracy on recognition output, editor integration,
+combined Qwen memory pressure, and battery discharge remain unverified.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing
