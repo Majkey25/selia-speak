@@ -6772,13 +6772,19 @@ above. The harness saves only gauge readings, timings and stage markers
 after sampling finishes.
 
 ```powershell
-adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/floating-dictation-power.txt
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/floating-dictation-discharge.txt
 ```
 
 Keep `-w` so Android supplies UI automation. The device-side `setsid`
 process keeps the instrumentation separate from the host ADB command.
-Omit `-e powerBatteryOnly true` only for a USB diagnostic. If the service
-was off before testing, turn it back off after the run.
+Omit `-e powerBatteryOnly true` only for a USB diagnostic. The USB diagnostic
+writes `cache/floating-dictation-power.txt` so it can be compared with the
+unplugged report. If the service was off before testing, turn it back off
+after the run.
+
+A rejected direct battery run on Huawei cleared the stale discharge report
+and preserved the USB report byte for byte. The previous runner deleted the
+USB report at the same model check. This exercised preflight only.
 
 On Huawei YAL-L21 with Gboard and no default network, the USB Zipformer
 and Orukeet diagnostics each completed six stages and confirmed both

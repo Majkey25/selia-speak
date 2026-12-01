@@ -357,17 +357,14 @@ class FloatingDictationPowerInstrumentedTest {
         val requestedCzechId = arguments.getString("powerOverlayCompareCzechModel")
         val batteryOnly = arguments.getString("powerBatteryOnly") == "true"
         val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
-        val reportName = when {
-            requestedCzechId != null -> if (batteryOnly) "floating-dictation-bilingual-discharge.txt"
-                else "floating-dictation-bilingual-power.txt"
-            compareIdle && requestedDetectorId != null -> if (batteryOnly) "floating-dictation-idle-routing-discharge.txt"
-                else "floating-dictation-idle-routing-power.txt"
-            compareIdle -> if (batteryOnly) "floating-dictation-idle-control-discharge.txt"
-                else "floating-dictation-idle-control-power.txt"
-            requestedDetectorId == null -> "floating-dictation-power.txt"
-            batteryOnly -> "floating-dictation-routing-discharge.txt"
-            else -> "floating-dictation-routing-power.txt"
+        val reportPrefix = when {
+            requestedCzechId != null -> "floating-dictation-bilingual"
+            compareIdle && requestedDetectorId != null -> "floating-dictation-idle-routing"
+            compareIdle -> "floating-dictation-idle-control"
+            requestedDetectorId != null -> "floating-dictation-routing"
+            else -> "floating-dictation"
         }
+        val reportName = "$reportPrefix-${if (batteryOnly) "discharge" else "power"}.txt"
         // A preflight failure must not leave the previous run's completed report at this path.
         val report = AtomicFile(File(context.cacheDir, reportName)).apply { delete() }
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
