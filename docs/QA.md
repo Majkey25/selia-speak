@@ -2424,6 +2424,31 @@ Omit `routedPcmReplay` to play the same file through the phone speaker into
 its microphone. The opt-in test temporarily selects the two models and
 restores the original saved configuration afterward.
 
+#### Retest of Preview 8 in a separate native editor
+
+The Huawei YAL-L21 ran the Preview 8 source at `4f62369`, using USB
+power and no active default network. Start the test with the Selia Speak
+accessibility service off. Enable it once the log shows
+`external_live_cleanup stage=waiting_for_service`. The two earlier
+attempts enabled the service before instrumentation and timed out before
+recording. Enabling it after the editor was ready produced a bound service
+and completed dictation in both follow-up runs. A separate cold launch of
+the app with no instrumentation also bound the service after enabling it.
+
+| Input to the recognizer | Original words at the caret | Corrected text before Stop |
+| --- | ---: | ---: |
+| Pinned PCM at the recorder's read cadence | 6.292 s | 30.793 s |
+| Built-in speaker to the hardware microphone at media volume 10/15 | 6.284 s | 31.352 s |
+
+Both runs used Zipformer English and Qwen3 1.7B. Times start at the tap
+on the floating microphone. Each inserted only `cancel the appointment`
+after the contextual edit, kept it on Stop, and restored the original
+text and caret on Undo. The other field stayed unchanged. The debug APK
+SHA-256 was
+`358098e14e658034c4a8b7d9cf4bee1d0e24dc6fcca14baab752405a80a031ab`.
+The original packages, settings and media volume were restored. These
+two runs cover one spoken instruction and one external Android editor.
+
 #### Keeping the original transcript during a delayed editor write
 
 Add `-e externalPendingCleanupWrite true` to the external editor command
@@ -3458,8 +3483,37 @@ Use the built-in speaker at media volume 10 of 15. After the test reports
 and keep the temporary editor open. On this Huawei, reinstalling the same
 debug APK cleared a stale accessibility binding after the first attempt.
 
+Preview 8 at `4f62369` repeated the routing check with Orukeet phrase
+previews enabled. Both offline Huawei runs started instrumentation with
+the service off and enabled it after `routed_overlay stage=waiting_for_service`.
+Both displayed the Czech preview and restored the original editor with Cancel.
+VoxLingua selected Orukeet for final Czech and Zipformer for final English
+in both runs. The test checked the inserted text and Undo for both languages.
+
+| Input on USB-powered Huawei YAL-L21 | Czech and its boundary words | English | Strict test |
+| --- | --- | --- | --- |
+| Built-in speaker to hardware microphone, media volume 10/15 | 1 edit in 11 words. First word matched. Last word differed. | 0 edits in 17 words | Failed the Czech last-word check |
+| Pinned PCM at the recorder's read cadence | 1 edit in 11 words. Both boundary words matched. | 0 edits in 17 words | Passed |
+
+During the acoustic run the first Czech prefix was classified as Japanese.
+The longer preview window recovered Czech before Stop, and the final check
+confirmed Czech. The two runs verify both final model choices. The unmatched
+Czech ending is still reproducible from the microphone and the recordings
+do not establish population accuracy. The debug APK SHA-256 was
+`358098e14e658034c4a8b7d9cf4bee1d0e24dc6fcca14baab752405a80a031ab`.
+The original packages, settings and media volume were restored.
+
+A separate WebView app on the same APK also received the pinned Czech
+fixture through the hardware microphone. VoxLingua selected the Czech
+Orukeet route, and the HTML input received live text. The final result
+matched all 11 reference words after case and punctuation normalization.
+The test confirmed the preview after 11.730 s and the final text 1.691 s
+after Stop. Undo restored the text and caret, and the password field
+stayed protected. This was one HTML input test.
+
 ```powershell
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationLanguage cs -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesDictationIntoALocalWebEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 #### Orukeet preview on a mixed language route
