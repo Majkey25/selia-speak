@@ -4629,6 +4629,56 @@ Install Parakeet TDT v3 and add `-e routedCzechModel parakeet-tdt-v3-int8`
 for the second configuration. Stream the log to a file during the run if
 the device log buffer is small.
 
+#### Acoustic routing on the Preview 30 source build
+
+The same offline Huawei YAL-L21 ran ten alternating English and Czech
+pairs, followed by the mixed recording and the English control from
+[the short language-change test](#short-language-changes-at-stop).
+The phone played the pinned WAVs at media volume 10 of 15. Android audio
+policy showed an active 16 kHz `VOICE_RECOGNITION` input patched from its
+built-in microphone during the alternating run. USB supplied power.
+
+All 20 alternating recordings used their assigned model. All 20 committed
+to the editor and Undo restored its exact text and caret. The run kept one
+app process for 202.130 s. Five Czech transcripts failed the assertion,
+and their last words differed from the reference. One Czech transcript
+matched every word.
+
+| Route | Total word edits | Expected phrase visible before Stop | Any text before Stop | Stop to insertion, median / longest |
+| --- | ---: | ---: | ---: | ---: |
+| English, Zipformer | 0/170 | 8/10 | 10/10 | 0.850 / 0.980 s |
+| Czech, Orukeet | 12/110 | 5/10 | 5/10 | 1.982 / 2.523 s |
+
+The mixed run showed an English Zipformer preview. At Stop, VoxLingua
+found Czech in the final 32,000 samples and selected automatic Orukeet.
+The committed transcript kept both language passages and both boundary
+words, with one edit in 39 words. The English control stayed on Zipformer
+and matched all 51 words. Stop to editor took 5.810 s and 1.039 s,
+respectively. Both recordings passed Undo. The mixed and control test
+passed in 37.016 s.
+
+In a separate run, three new routed Czech captures were replayed with
+both models on the exact samples and bounds from each editor insertion.
+Orukeet reproduced the editor text each time, with four edits in 33 words
+and the correct final word in two of three captures. Parakeet TDT v3
+matched all 33 words on the same inputs. Keeping the rest of the recorded
+tail recovered none of the missed endings and caused a new final-word
+error on another capture. The Orukeet editor test failed the strict
+assertion on one recording. These comparisons repeat one Czech sentence.
+
+A final editor run assigned Czech to Parakeet TDT v3 and kept Zipformer
+for English. The English, Czech, English sequence switched between the
+assigned models, matched all 45 reference words, and passed Undo in
+32.147 s. Czech text was committed after Stop in this batch route.
+Run the preceding overlay command with
+`-e routedCzechModel parakeet-tdt-v3-int8` in place of
+`-e routedOverlaySoak true` to reproduce this sequence.
+
+The debug APK SHA-256 was
+`8ab461d9a8886ae2573d770b8b0fb244eb39ad4e98b113ed270d7af21ea2401e`.
+The tests used the unmodified microphone data and cover repeated playback
+on one phone. Live human dictation and battery discharge remain unmeasured.
+
 #### Short English opening with Zipformer
 
 On the Huawei, the pinned 57-clip detector probe labeled 18/24 English
