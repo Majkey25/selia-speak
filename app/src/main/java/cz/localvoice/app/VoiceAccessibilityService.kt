@@ -418,7 +418,10 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun stopAndProcess() {
         if (state != State.LISTENING) return
         val running = session ?: return
-        running.cleanup.stopPreviews()
+        val cancelledPreview = running.cleanup.stopPreviews()
+        if (BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()) {
+            Log.i("SeliaSpeakQA", "routed_cleanup stage=stop stale_preview_cancelled=$cancelledPreview")
+        }
         setState(State.PROCESSING)
         if (running.orukeetPreview) running.stopPreviewInput()
         processingJob = scope.launch {
@@ -904,16 +907,25 @@ class VoiceAccessibilityService : AccessibilityService() {
         // A prepared Orukeet result used the full recording and the exact final route.
         if (running.batchAudio != null && preview?.result != null &&
             preview.choice.model.id == ModelCatalog.ORUKEET_MODEL_ID) return preview
+        val measure = BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()
         return dictationRecognition.finish(
             running.config, preview, running.overflow, samples, bounds,
-            verifyModel = { verifyModel(running, it) },
+            verifyModel = {
+                val started = if (measure) SystemClock.elapsedRealtime() else 0L
+                verifyModel(running, it)
+                if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=verify_speech " +
+                    "verify_ms=${SystemClock.elapsedRealtime() - started}")
+            },
             detectLanguage = { detectLanguage(running, it) },
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
             quietWindow = running.quietWindow.takeIf { reusePreview },
         ) {
+            val started = if (measure) SystemClock.elapsedRealtime() else 0L
             withContext(Dispatchers.Main.immediate) {
                 running.fieldWork.withLock { running.cleanup.retireWorker() }
             }
+            if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=retire_live " +
+                "retire_ms=${SystemClock.elapsedRealtime() - started}")
         }
     }
 

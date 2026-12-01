@@ -14,7 +14,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -204,7 +203,7 @@ class LiveTextCleanupTest {
     @Test fun stopSkipsQueuedPreviewsWhileWaitingForFinalRecognition() = runBlocking<Unit> {
         val cleanup = LiveTextCleanup()
         val started = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
         val edited = mutableListOf<String>()
         val published = mutableListOf<String>()
         val worker = async(start = CoroutineStart.UNDISPATCHED) {
@@ -212,17 +211,20 @@ class LiveTextCleanupTest {
                 edited += text
                 if (text == "active preview") {
                     started.complete(Unit)
-                    release.await()
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelled.complete(Unit)
+                    }
                 }
                 text.uppercase()
             }, published::add)
         }
         cleanup.offer("active preview", "en")
         started.await()
-        cleanup.offer("queued preview", "en")
-        cleanup.stopPreviews()
-        release.complete(Unit)
-        yield()
+        cleanup.offer("active preview and another sentence", "en")
+        assertTrue(cleanup.stopPreviews())
+        withTimeout(2_000) { cancelled.await() }
         assertEquals(listOf("active preview"), edited)
         assertEquals(emptyList(), published)
 

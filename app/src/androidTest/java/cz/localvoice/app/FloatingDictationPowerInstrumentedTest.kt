@@ -1153,10 +1153,13 @@ class FloatingDictationPowerInstrumentedTest {
                         } else InstrumentationRegistry.getArguments().getString("routedDetector", ModelCatalog.VOXLINGUA_MODEL_ID)
                         val languageChangeFallback = (reverseRouteChange || finalRouteChange) &&
                             InstrumentationRegistry.getArguments().getString("handoffLanguageChangeFallback") == "true"
+                        val cleanupModelId = if (finalRouteChange) {
+                            InstrumentationRegistry.getArguments().getString("semanticModel", "qwen3-17b-editing")
+                        } else "qwen3-17b-editing"
                         current.copy(
                             activeModelId = "moonshine-tiny-en-quantized", enabled = true, language = "en",
                             livePreview = livePreview, routingEnabled = true, semanticEnabled = cleanup,
-                            semanticModelId = if (cleanup) "qwen3-17b-editing" else current.semanticModelId,
+                            semanticModelId = if (cleanup) cleanupModelId else current.semanticModelId,
                             detectorModelId = detector,
                             routingAutomaticFallback = fallbackModelId != null,
                             routingFallbackModelId = if (reverseRouteChange || languageChangeFallback) {
@@ -1345,6 +1348,7 @@ class FloatingDictationPowerInstrumentedTest {
             onCommittedWords: ((String) -> Unit)? = null,
             routingLogBeforeEnd: String? = null,
             routingLogAfterEnd: String? = null,
+            diagnosePreview: Boolean = false,
         ) = coroutineScope {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
@@ -1388,8 +1392,18 @@ class FloatingDictationPowerInstrumentedTest {
             if (!previewExpected && routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd)
             // Observe matching editor text again while the service still exposes Stop.
             val stop = automation.awaitControl(stopLabel,
-                editorMatches = if (previewAfterStop || delayFinalWrite || batchRouteOnly ||
-                    routed && language == "en" && !previewExpected && !routedSoak) ::restored else hasPreview)
+                editorMatches = when {
+                    diagnosePreview -> { _ -> true }
+                    previewAfterStop || delayFinalWrite || batchRouteOnly ||
+                        routed && language == "en" && !previewExpected && !routedSoak -> ::restored
+                    else -> hasPreview
+                })
+            if (diagnosePreview) {
+                val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                val previewMatches = hasPreview(editor)
+                if (!previewMatches) routedMismatches += "${language}_preview"
+                Log.i("SeliaSpeakQA", "routed_cleanup stage=before_stop preview_matched=$previewMatches")
+            }
             val provisionalWords = if (routedSoak) {
                 automation.windows.focusedTestEditor(context.packageName)?.let(::insertedWords)
             } else null
@@ -1676,18 +1690,31 @@ class FloatingDictationPowerInstrumentedTest {
                 val cleanupConfig = checkNotNull(configure)(true)
                 check(ModelRepository(context).isInstalled(SpeakSettings.semanticModel(cleanupConfig)))
                 val finalRoute = CompletableDeferred<RecognitionChoice>()
+                val measureCleanup = auditArguments.getString("lateLanguageCleanupPhases") == "true"
                 check(DictationRecognition.observeBatchAudioForTest == null)
-                DictationRecognition.observeBatchAudioForTest = { choice, _ -> finalRoute.complete(choice) }
+                DictationRecognition.observeBatchAudioForTest = { choice, _ ->
+                    if (measureCleanup) Log.i("SeliaSpeakQA", "routed_cleanup stage=recognizer_open")
+                    finalRoute.complete(choice)
+                }
                 try {
+                    if (measureCleanup) {
+                        check(VoiceAccessibilityService.measureNextLiveCleanupForTest.compareAndSet(false, true))
+                        check(VoiceAccessibilityService.measureNextFinalCleanupForTest.compareAndSet(false, true))
+                    }
                     record("late_language_cleanup", opening + czech, stopLabel, englishPreview,
                         matchesFinal = { it.trim() == changeReference }, cleanup = true,
                         routedReference = changeReference,
-                        routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en")
+                        routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                        diagnosePreview = measureCleanup)
                     val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
                     check(finalRoute.isCompleted && finalRoute.await() == RecognitionChoice(orukeet, null))
                     check(SpeakSettings.load(context) == cleanupConfig)
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
+                    if (measureCleanup) {
+                        VoiceAccessibilityService.measureNextLiveCleanupForTest.set(false)
+                        VoiceAccessibilityService.measureNextFinalCleanupForTest.set(false)
+                    }
                 }
                 configure(false)
             }

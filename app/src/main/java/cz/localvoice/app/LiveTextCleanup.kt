@@ -58,9 +58,13 @@ internal class LiveTextCleanup {
         return completed?.preview(request)
     }
 
-    /** Skip provisional work while ASR finishes. An identical final can still reuse an edit in flight. */
-    fun stopPreviews() {
+    /** Skip provisional work while ASR finishes. A matching final can still reuse the newest edit. */
+    fun stopPreviews(): Boolean {
         previewsStopped = true
+        val active = inference ?: return false
+        if (active.request == latest) return false
+        active.job.cancel(Superseded())
+        return true
     }
 
     private fun submit(transcript: String, language: String, final: Boolean) {

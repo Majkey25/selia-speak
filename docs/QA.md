@@ -1493,6 +1493,45 @@ Updated debug app SHA-256
 Debug test APK SHA-256
 `9a30de51c7817dba88cd4ff391eda79fba7dd532a6f091d4ed34bab23e3f89da`.
 
+#### Timing the cleanup handoff at Stop
+
+Add `-e lateLanguageCleanupPhases true` to the paced bilingual cleanup
+command. The existing live and final edit timing logs then record model
+verification, Qwen initialization and generation. The final-route log
+also records the wait for live cleanup to close before Orukeet opens.
+
+The first before-and-after pair on Huawei YAL-L21 used Qwen3 1.7B, USB
+power, no default network and the same paced PCM. The updated build sent
+cancellation to an older live edit at Stop, before the final VoxLingua
+checks. A JVM test reproduced the old behavior and verifies that the edit
+now receives cancellation before the final request. Another test verifies
+that the latest unchanged in-flight edit remains reusable at Stop.
+
+| Phase in bilingual run | Baseline | Updated |
+| --- | ---: | ---: |
+| Wait for live engine retirement after the final route choice | 5.145 s | 5.197 s |
+| Speech model file verification | 4 ms | 4 ms |
+| Final Qwen initialization | 12.911 s | 13.578 s |
+| Final Qwen edit | 21.896 s | 21.950 s |
+| Stop to final editor text | 48.556 s | 49.278 s |
+
+Both runs committed all 62 words and passed Undo. The English-only
+control stayed on Zipformer and matched its reference. The early
+cancellation request did not shorten native retirement or final editor
+latency in this pair. Final Qwen initialization and editing took about
+35 seconds, the longest part of the wait. These measurements do not
+measure battery discharge or energy savings.
+
+Run the same profile with `-e semanticModel qwen3-06b-editing` to compare
+the smaller cleanup model. Its two Huawei runs did not pass. In the first,
+initialization took 6.336 s and a live edit took 8.118 s. The expected
+English preview then failed the check at Stop. The second run observed
+the expected English preview and automatic Orukeet returned its final
+recognition after the late Czech route check. The test did not observe a
+committed result with the required editor text and caret. Neither run
+establishes a faster successful end-to-end cleanup with this model.
+The probe restored the original APKs and settings after each run.
+
 #### Selecting one model for Czech and English
 
 The dashboard test starts with separate Czech and English routes. It cancels
