@@ -8187,6 +8187,78 @@ punctuation, longer and mixed-language dictation, microphone capture,
 x86_64 execution and unplugged energy remain unverified for this variant.
 The experimental loader was left out of the release build.
 
+#### Reducing contextual cleanup time on Huawei
+
+An opt-in probe ran the 15 independent inputs from
+`contextRepairsRecognitionErrorsWithoutChangingLiteralText` on the same
+initialized Qwen3 1.7B GPU engine. On an empty draft, the candidate dropped
+the two examples with prior dictated text and the instructions specific to
+editing outside the current passage. It kept the other seven examples and
+the same sampler, request schema and result parser. It alternated which
+configuration ran first for each input. Neither configuration included any
+of the 15 complete inputs in its instructions or examples.
+
+| On the loaded engine | Current prompt | Empty-draft prompt |
+| --- | ---: | ---: |
+| Accepted cases | 10/15 | 10/15 |
+| Median time to first native text | 11.700 s | 11.521 s |
+| Median time through validated result | 14.817 s | 14.115 s |
+| Median app CPU during one edit | 1.696 s | 1.623 s |
+
+The paired median saving was 186 ms to first text and 218 ms through
+validation. All previously accepted cases still passed, including literal
+`/stop`, the date and amount, and reported dialogue. On the automatic
+Czech scheduling input, both prompts missed the verb, and the shorter
+one also lost the weekday correction. The shorter prompt failed the quality check.
+The one JUnit invocation passed its baseline-regression assertion. These
+timings cover supplied text on USB power and exclude the 12.826 s model
+initialization, microphone capture and editor updates.
+
+#### CPU cleanup with a static prompt cache
+
+The Huawei also ran a standalone ARM64 CPU comparison with
+[llama.cpp b12758](https://github.com/ggml-org/llama.cpp/tree/5a09582d80600fb5b0a8966e870061bddc8a3732)
+and the [Qwen3 1.7B Q4_K_M GGUF export](https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/tree/daeb8e2d528a760970442092f6bf1e55c3b659eb).
+The 1,282,439,264-byte weight file had SHA-256
+`d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5`.
+The NDK 28.2 build targeted Android API 28 and Armv8.2 dot product with
+KleidiAI. Each fresh process used four CPU threads and a 2,048-token context.
+The probe rendered the app's full instructions and nine examples with
+Qwen3's chat template and used greedy generation with thinking disabled.
+The GGUF and production LiteRT-LM quantizations differ.
+
+A seed run cached 951 tokens containing only the static instructions,
+examples and the opening user-turn marker. Generating that 108,969,521-byte
+cache took 20.98 s. Its SHA-256 was unchanged after the probes, which loaded
+it read-only. The timed commands used `llama-completion --no-conversation
+--no-escape --no-warmup`, with `--prompt-cache FILE --prompt-cache-ro` for
+the cached runs and `--load-mode mmap --no-repack` for the mapped arm.
+
+| Input | Repacked, no cache | Repacked, cached | Mapped without repacking, cached |
+| --- | ---: | ---: | ---: |
+| English homophone | 22.70 s | 8.77 s | 4.45 s, 4.53 s |
+| Czech literal `/stop` | 23.26 s | 8.64 s | 6.83 s, 4.26 s |
+| Czech scheduling words | 24.07 s | 9.77 s | 5.34 s |
+
+The repacked mode dropped the English sentence opening with or without the
+cache. The mapped mode kept the full sentence and corrected the homophone.
+It also preserved literal `/stop`. Five RSS samples during the broader
+mapped run reached at most 1,534,324 KiB, versus 2,444,120 KiB RSS in one
+repacked snapshot. These are sampled standalone process readings.
+
+With the same 15 text inputs as the LiteRT-LM comparison, the mapped
+mode passed 9 of 15, versus 10 of 15 for the current model. It failed the
+same five word-choice cases and additionally mistook reported Czech
+dialogue for a command, dropping its surrounding sentence. A repeat with
+repacking still disabled and no prompt cache produced the same incorrect
+reply in 46.79 s. Wall time for the 15 cached requests from
+process start through response was 4.43–12.96 s (7.45 s median). Process CPU
+time was 15.18–48.86 s (27.06 s median). The LiteRT-LM timings above start
+after engine initialization. The CPU measurements cover standalone text
+with warm file caches over USB. Microphone capture, keyboard behavior and
+battery discharge remain unverified for this runtime. Preview 31 uses
+LiteRT-LM.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing
