@@ -576,8 +576,8 @@ class FloatingDictationPowerInstrumentedTest {
 
     private suspend fun UiAutomation.awaitRoutingLog(
         since: Long, message: String, timeoutMs: Long = 5_000, tag: String = "SeliaSpeakRouting",
-        alternative: String? = null, matchPrefix: Boolean = false,
-    ) {
+        alternative: String? = null, matchPrefix: Boolean = false, required: Boolean = true,
+    ): Boolean {
         val millis = (since % 1_000).toString().padStart(3, '0')
         val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s $tag:D"
         val observed = withContext(Dispatchers.IO) {
@@ -593,7 +593,8 @@ class FloatingDictationPowerInstrumentedTest {
                 true
             }
         }
-        check(observed == true) { "Routing did not report '$message' for the current recording" }
+        check(!required || observed == true) { "Routing did not report '$message' for the current recording" }
+        return observed == true
     }
 
     @Test
@@ -1429,6 +1430,12 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val hasPreview: (AccessibilityNodeInfo) -> Boolean = { !previewExpected || matches(insertedWords(it)) }
             val diagnoseAcousticPreview = diagnosePreview && !replayRoutingAudio
+            // A long playback can evict the opening route from the device's log ring before Stop.
+            val acousticRoute = if (diagnoseAcousticPreview && routingLogBeforeEnd != null) async {
+                automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
+                    timeoutMs = samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000,
+                    alternative = alternativeRoutingLogBeforeEnd, required = false)
+            } else null
             if (previewExpected && !diagnoseAcousticPreview) {
                 try {
                     automation.awaitControl(stopLabel, editorMatches = hasPreview)
@@ -1469,8 +1476,10 @@ class FloatingDictationPowerInstrumentedTest {
                 val previewMatches = hasPreview(editor)
                 if (!previewMatches) routedMismatches += "${language}_preview"
                 Log.i("SeliaSpeakQA", "routed_cleanup stage=before_stop preview_matched=$previewMatches")
-                if (diagnoseAcousticPreview && previewMatches && routingLogBeforeEnd != null) {
-                    automation.awaitRoutingLog(logStart, routingLogBeforeEnd, alternative = alternativeRoutingLogBeforeEnd)
+                if (previewMatches && acousticRoute != null) {
+                    check(acousticRoute.await()) { "Routing did not report '$routingLogBeforeEnd' during playback" }
+                } else {
+                    acousticRoute?.cancel()
                 }
             }
             val provisionalWords = if (routedSoak) {

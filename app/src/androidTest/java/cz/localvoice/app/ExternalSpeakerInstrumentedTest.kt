@@ -1,5 +1,9 @@
 package cz.localvoice.app
 
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
@@ -8,6 +12,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -20,11 +26,152 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 @RunWith(AndroidJUnit4::class)
 class ExternalSpeakerInstrumentedTest {
+    @Test
+    fun comparesMicrophoneCaptureRates() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("microphoneCaptureRates") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+            "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
+        val lowTone = FloatArray(highRate) { (0.25 * sin(2 * PI * 713 * it / highRate)).toFloat() }
+        val aliasTone = FloatArray(highRate) { (0.25 * sin(2 * PI * 12_000 * it / highRate)).toFloat() }
+        val filteredLow = downsample(lowTone)
+        assertEquals(rate, filteredLow.size)
+        check(abs(rms(lowTone) - rms(filteredLow)) < 0.002)
+        check(rms(downsample(aliasTone)) < 0.003)
+
+        data class Speech(val language: String, val reference: String, val playback: FloatArray)
+        data class Input(val speech: Speech, val round: Int, val captureRate: Int?, val audio: FloatArray)
+        val englishSpeech = Speech("en", ENGLISH_REFERENCE.wordsOnly(), english)
+        val czechSpeech = Speech("cs", "kácení bylo napalované na úterý", czech)
+        val inputs = mutableListOf(
+            Input(englishSpeech, 0, null, publicFixturePcm16(english).normalizedPcm16()),
+            Input(czechSpeech, 0, null, publicFixturePcm16(czech).normalizedPcm16()),
+        )
+        val gate = SpeechGate()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            for (round in 1..2) {
+                for (captureRate in if (round == 1) listOf(rate, highRate) else listOf(highRate, rate)) {
+                    val idle = captureAtRate(captureRate, null)
+                    val pcm = if (captureRate == rate) idle else downsample(idle)
+                    val clipped = idle.count { sample -> abs(sample) >= 0.999f }
+                    Log.i(tag, "capture_rate_idle round=$round rate=$captureRate raw_rms=${rms(idle)} " +
+                        "input_rms=${rms(pcm)} clipped=$clipped gate=${gate.findSpeechRange(pcm, rate) != null}")
+                }
+                for ((index, speech) in listOf(englishSpeech, czechSpeech).withIndex()) {
+                    val rates = if ((round + index) % 2 == 1) listOf(rate, highRate) else listOf(highRate, rate)
+                    for (captureRate in rates) {
+                        val raw = captureAtRate(captureRate, speech.playback)
+                        val pcm = if (captureRate == rate) raw else downsample(raw)
+                        inputs += Input(speech, round, captureRate, pcm)
+                        Log.i(tag, "capture_rate_signal lang=${speech.language} round=$round rate=$captureRate " +
+                            "raw_rms=${rms(raw)} input_rms=${rms(pcm)} " +
+                            "clipped=${raw.count { sample -> abs(sample) >= 0.999f }}")
+                    }
+                }
+            }
+        }
+        val windows = inputs.map { input -> gate.findSpeechRange(input.audio, rate)?.trim(input.audio) ?: input.audio }
+        val languages = checkNotNull(repository.acquireVerified(detector)).use {
+            SpeechLanguageDetector(context, detector).use { engine -> windows.map(engine::detect) }
+        }
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { engine ->
+                for ((index, input) in inputs.withIndex()) {
+                    val start = SystemClock.elapsedRealtime()
+                    val words = engine.transcribe(windows[index]).text.wordsOnly()
+                    val edits = wordEdits(input.speech.reference, words)
+                    Log.i(tag, "capture_rate_result lang=${input.speech.language} round=${input.round} " +
+                        "rate=${input.captureRate ?: "digital"} detected=${languages[index]} " +
+                        "edits=$edits words=${input.speech.reference.split(' ').size} " +
+                        "decode_ms=${SystemClock.elapsedRealtime() - start}")
+                    if (input.captureRate == null) {
+                        assertEquals(input.speech.language, languages[index])
+                        check(edits <= 1) { "The pinned digital control must decode" }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun captureAtRate(captureRate: Int, playback: FloatArray?): FloatArray = coroutineScope {
+        val channel = AudioFormat.CHANNEL_IN_MONO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+        val minimum = AudioRecord.getMinBufferSize(captureRate, channel, encoding)
+        check(minimum > 0) { "Unsupported microphone rate: $captureRate" }
+        val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, captureRate, channel, encoding,
+            max(minimum * 2, captureRate))
+        try {
+            check(recorder.state == AudioRecord.STATE_INITIALIZED)
+            assertEquals(captureRate, recorder.sampleRate)
+            recorder.startRecording()
+            val ready = CompletableDeferred<Unit>()
+            val duration = (playback?.size ?: 4 * rate) * (captureRate / rate) + 2 * captureRate
+            val read = async(Dispatchers.IO) {
+                val pcm = ShortArray(duration)
+                var accepted = 0
+                while (accepted < pcm.size) {
+                    val count = recorder.read(pcm, accepted, min(pcm.size - accepted, captureRate / 4))
+                    check(count > 0) { "Microphone read failed: $count" }
+                    accepted += count
+                    if (!ready.isCompleted) {
+                        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_MIC, recorder.routedDevice?.type)
+                        ready.complete(Unit)
+                    }
+                }
+                pcm.normalizedPcm16()
+            }
+            try {
+                withTimeout(duration * 1_000L / captureRate + 4_000) {
+                    ready.await()
+                    if (playback != null) playPublicFixture(playback)
+                    read.await()
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try {
+                        recorder.stop()
+                    } finally {
+                        read.cancelAndJoin()
+                    }
+                }
+            }
+        } finally {
+            recorder.release()
+        }
+    }
+
+    // Test-only 48-to-16 kHz decimator with a windowed low-pass filter.
+    private fun downsample(pcm: FloatArray): FloatArray {
+        val radius = 47
+        val cutoff = 7_000.0 / highRate
+        val taps = DoubleArray(2 * radius + 1) { index ->
+            val offset = index - radius
+            val sinc = if (offset == 0) 2 * cutoff else sin(2 * PI * cutoff * offset) / (PI * offset)
+            sinc * (0.54 + 0.46 * cos(PI * offset / radius))
+        }
+        val gain = taps.sum()
+        return FloatArray(pcm.size / 3) { index ->
+            val center = index * 3
+            var sample = 0.0
+            for (offset in -radius..radius) {
+                val position = center + offset
+                if (position in pcm.indices) sample += taps[offset + radius] * pcm[position]
+            }
+            (sample / gain).toFloat().coerceIn(-1f, 1f)
+        }
+    }
+
     @Test
     fun measureWindowsSpeakerSignalAtThePhoneMicrophone() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
@@ -237,6 +384,7 @@ class ExternalSpeakerInstrumentedTest {
     private companion object {
         const val tag = "SeliaSpeakExternal"
         const val rate = AudioCapture.SAMPLE_RATE
+        const val highRate = 48_000
         const val stride = rate / 200
         const val slot = rate / 4
         const val tone = rate * 17 / 100

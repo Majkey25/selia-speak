@@ -1912,8 +1912,7 @@ The English control reported `ar` on all three. No configured route matched.
 Both recordings left the original editor text and caret intact, with no
 insertion or Undo. The test failed the preview, final insertion, and
 short-tail assertions.
-The same-device speaker loopback remains unverified for this handoff. These
-results leave the source of the inconsistent microphone signal open.
+These runs left the source of the inconsistent microphone signal open.
 
 Stage `parakeet-en.wav` in `files` and `cs-weekday.wav` in
 `files/context-cleanup`, using the pinned hashes in the test. This test uses
@@ -1992,6 +1991,23 @@ The floating-microphone PCM replay also passed in the test editor with the
 usual English opening preview. Mixed dictation reached the field 6.081 s
 after Stop with two word edits. The English control committed in 1.105 s
 with zero edits. Undo restored the text and caret for both recordings.
+
+Two speaker-to-microphone runs on the offline Huawei at media volume
+10 of 15 passed through the floating microphone and editor over USB.
+Android reported an active 16 kHz `VOICE_RECOGNITION` input on the built-in
+microphone in the sampled run. Both fixtures showed the English preview
+on Zipformer in each run. For both mixed recordings, VoxLingua received
+32,000 samples (2.000 s) at the end and reported Czech. Automatic Orukeet
+committed the complete recording with two and one edits in 39 words,
+6.010 and 5.961 s after Stop. The English controls stayed on Zipformer
+and committed exactly in 1.146 and 1.075 s. Undo restored the original
+text and caret in all four recordings.
+
+The preceding acoustic attempt had also reached the English preview, but
+the test read the routing log only after playback. The early route line
+had already disappeared from the Huawei's 256 KiB log ring, though the
+live host trace retained it. The test now observes the required line
+during playback and keeps the text, route and Undo checks at Stop.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e finalOpeningRecovery true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#checksTheEndingAfterRecoveringTheOpeningRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
@@ -7795,6 +7811,44 @@ adb -s DEVICE shell am instrument -w -e czechPlaybackBoundaries true -e class 'c
 For the muted control, set media volume to zero, run the external speaker
 probe above without `externalSpeakerSelfControl`, and play no external
 audio. Read `rms`, `peak`, and `clipped` in the `result` log entry.
+
+#### Microphone capture at 16 and 48 kHz
+
+The offline Huawei YAL-L21 requested mono PCM16 at 16 kHz and 48 kHz from
+Android's built-in microphone with `VOICE_RECOGNITION`. It played the pinned
+English and Czech weekday WAVs at media volume 10 of 15, with two captures
+per clip and rate in alternating order. The test converted the 48 kHz PCM
+to 16 kHz with a low-pass filter and checked the filter with a passband tone
+and a tone above the output Nyquist limit. Both sets then used the same
+energy gate, VoxLingua and Orukeet. Rates refer to the PCM delivered to the
+test. Captures used the same phone speaker and took place sequentially.
+
+VoxLingua returned the expected language for all eight microphone captures
+and both digital controls. Orukeet transcribed both digital controls exactly.
+
+| Fixture | 16 kHz word edits, rounds 1 and 2 | 48 kHz word edits, rounds 1 and 2 |
+| --- | --- | --- |
+| English, 17 words | 4, 0 | 0, 0 |
+| Czech, 5 words | 0, 0 | 0, 1 |
+
+With no fixture playback, the ordinary speech gate opened at both rates in
+round 1. The input RMS was 0.0428 of full scale at 16 kHz and 0.0869 after
+the 48 kHz conversion. The raw 48 kHz capture contained 273 clipped samples.
+In round 2 the input RMS was approximately 0.0015 at both rates and
+neither opened the gate. This documents variation in the captured signal
+during the test. The recorder could still pick up sounds in the room.
+
+The differences were concentrated in two captures. This pilot compares
+end-to-end input paths and leaves the source of the raised input level open.
+It gives no basis to change the app's capture rate. The test keeps audio in
+memory and reports only aggregate signal and recognition metrics.
+
+Stage the same pinned WAVs as for the short-language test. Install VoxLingua
+and Orukeet, grant microphone access, and set audible media volume.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e microphoneCaptureRates true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesMicrophoneCaptureRates' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 ## Review
 
