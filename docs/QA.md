@@ -5583,6 +5583,62 @@ English, and Czech, and the configured models made zero, zero, and one word
 edit respectively. Final recognition took 4.763 s, 2.450 s, and 4.815 s
 for the routed clips, including verification and model startup.
 
+#### Czech contextual editing with identical PCM
+
+Two debug runs on the offline Huawei replayed the pinned Czech WAV in
+capture-sized PCM chunks while the floating microphone and editor ran.
+Each run tested the same fixture with Qwen3 1.7B disabled and then enabled.
+The raw preview in both arms included `napalované`. The unedited final
+already contained `na úterý`. Stop to editor commit took 0.691 s and
+0.637 s without cleanup, and 29.271 s and 29.556 s with cleanup. The
+cleaned results kept `napalované` and both runs failed the full repair
+assertion after Undo restored the text and caret. This replay bypasses
+the variable speaker-to-microphone signal.
+
+On the second run, the live cleanup worker began the first edit after
+Stop. The Huawei has less than 6 GiB of RAM, so this Orukeet and Qwen3
+1.7B pairing shows raw text during recording. Model verification completed
+while listening. The worker spent 13.281 s initializing, 14.817 s editing,
+and 0.236 s closing the engine. Debug APK SHA-256
+`d343d58650803e7c8196f93969e37ef0b52555078960e3ca38ca0f4eccf12150`.
+Test APK SHA-256
+`d949d7359168f8f72ac2d30e99b12a80cf945bcf6e46c34cfcdec9cbaa1faf9a`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualOverlay true -e contextualOverlayPhases true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#cleansCzechRecognitionErrorsAfterStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Gemma 3 270M CPU cleanup on Huawei
+
+The offline Huawei used LiteRT-LM 0.19.0 and the 304,005,120-byte INT8
+Gemma 3 270M export. The staged file matched the SHA-256 published in
+the original export metadata. The test kept the editing examples and
+parser, removed the Qwen-specific `/no_think` line and used the CPU backend.
+It checked that all 15 Czech and English inputs were absent from the
+loaded prompt and examples. [Original export](https://huggingface.co/litert-community/gemma-3-270m-it/tree/9d2093270fb5aa49a986b49b5779d763dde7b630) |
+[Byte-identical staged copy and terms](https://huggingface.co/moonlauncher/moon-models/tree/bbf238fa1804f295ea05df88502ac97a4732db30)
+
+Initialization took 1.044 s with a process PSS reading of 769,799 KiB.
+The first edit took 5.033 s after initialization. The next 14 edits took
+5.242 s at the median. App process CPU across all edits ranged from
+16.367 to 23.297 s per edit. These measurements cover supplied text on
+USB power.
+
+The model passed four checks. It preserved the candle flame, date and
+amount, ambiguous binoculars sentence, and reported dialogue. Four of
+the other responses failed edit validation. It kept the wrong scheduling
+verb and weekday, returned both literal requests with their introductions,
+and changed `pošleme` to `pošle` in a sentence whose wording had to stay
+intact. JUnit failed the accuracy assertion. The export stays in the test
+comparison. Live insertion, battery use and the GPU backend were unmeasured.
+
+Stage the file as `files/cleanup-candidates/gemma3-270m.litertlm`. The
+test checks its size and SHA-256 before engine initialization.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualAll true -e contextualIndependent true -e contextualBackend cpu -e semanticModel gemma3-270m -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Restoring the original transcript after cleanup
 
 The editor test records one synthetic English clip twice with direct Orukeet.

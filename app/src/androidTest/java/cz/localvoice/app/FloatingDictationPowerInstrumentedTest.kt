@@ -1071,12 +1071,18 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue("Contextual cleanup through the overlay is opt-in", arguments.getString("contextualOverlay") == "true")
         val measure = arguments.getString("contextualOverlayPhases") == "true"
         val deferVerification = arguments.getString("contextualOverlayDeferVerification") == "true"
-        if (measure) check(VoiceAccessibilityService.measureNextFinalCleanupForTest.compareAndSet(false, true))
+        if (measure) {
+            check(VoiceAccessibilityService.measureNextFinalCleanupForTest.compareAndSet(false, true))
+            check(VoiceAccessibilityService.measureNextLiveCleanupForTest.compareAndSet(false, true))
+        }
         if (deferVerification) VoiceAccessibilityService.deferCleanupVerificationForTest.set(true)
         try {
             checkConfiguredOverlay()
         } finally {
-            if (measure) VoiceAccessibilityService.measureNextFinalCleanupForTest.set(false)
+            if (measure) {
+                VoiceAccessibilityService.measureNextFinalCleanupForTest.set(false)
+                VoiceAccessibilityService.measureNextLiveCleanupForTest.set(false)
+            }
             if (deferVerification) VoiceAccessibilityService.deferCleanupVerificationForTest.set(false)
         }
     }
@@ -1244,7 +1250,10 @@ class FloatingDictationPowerInstrumentedTest {
         require(!(competingFallbackRoute || shortFallbackStop) || fallbackPreviewProbe == "candidate" && replayRoutingAudio)
         require(!competingFallbackRoute || !shortFallbackStop)
         val earlyOriginal = auditArguments.getString("routedEarlyOriginal") == "true"
-        require(!replayRoutingAudio || continuousBilingual || routed && (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
+        val contextualFixture = configure != null && !routed && maxFieldLength == null && !continuousBilingual
+        val contextualReplay = contextualFixture && auditArguments.getString("contextualOverlay") == "true"
+        require(!replayRoutingAudio || contextualReplay || continuousBilingual || routed &&
+            (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
             shortMixedBatch || finalRouteChange || reverseRouteChange ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
@@ -1252,7 +1261,6 @@ class FloatingDictationPowerInstrumentedTest {
             require(routed && !replayRoutingAudio && config.routes.keys == setOf("cs", "en") &&
                 config.routes.values.toSet().size == 2 && !config.semanticEnabled)
         }
-        val contextualFixture = configure != null && !routed && maxFieldLength == null && !continuousBilingual
         if (!routed && maxFieldLength == null) {
             val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
             check(config.enabled && config.activeModelId == model.id && config.language == null &&

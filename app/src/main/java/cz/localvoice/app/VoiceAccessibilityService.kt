@@ -408,7 +408,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                         },
                     )
                 } finally {
+                    val closingAt = if (measure) SystemClock.elapsedRealtime() else 0L
                     engine.close()
+                    if (measure) Log.i("SeliaSpeakQA", "live_cleanup_close close_ms=${SystemClock.elapsedRealtime() - closingAt}")
                 }
             }
         }

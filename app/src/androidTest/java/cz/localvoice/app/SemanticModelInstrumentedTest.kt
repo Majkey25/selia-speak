@@ -1726,6 +1726,8 @@ class SemanticModelInstrumentedTest {
 
     private companion object {
         val CLEANUP_CANDIDATES = mapOf(
+            "gemma3-270m" to CleanupCandidate(304_005_120L,
+                "757e9119fa5bd667a2774fb470ac4afcd3190a21c677f8e69a5d6bc908abdd63"),
             "qwen3-17b-int8" to CleanupCandidate(1_754_890_240L,
                 "e40599625f3e446d6522674586a40566d6a3a117af608f6e9ea46ac86d326461"),
             "gemma-4-e2b" to CleanupCandidate(2_588_147_712L,
