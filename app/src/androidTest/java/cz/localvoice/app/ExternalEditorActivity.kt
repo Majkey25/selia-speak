@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
 import android.util.Log
@@ -12,6 +13,13 @@ import android.widget.EditText
 import android.widget.LinearLayout
 
 class ExternalEditorActivity : Activity() {
+    private var typingBenchmarkButton: Button? = null
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent?.getBooleanExtra("run_idle_text_keyboard", false) == true) typingBenchmarkButton?.performClick()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra(CLOSE_FIXTURE, false)) {
@@ -37,7 +45,8 @@ class ExternalEditorActivity : Activity() {
             setText("Unrelated field")
         }
         val idleBenchmark = intent.getBooleanExtra("idle_text_benchmark", false)
-        if (idleBenchmark) {
+        val typingBenchmark = idleBenchmark && intent.getBooleanExtra("idle_text_keyboard", false)
+        if (idleBenchmark && !typingBenchmark) {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -47,21 +56,33 @@ class ExternalEditorActivity : Activity() {
             addView(second)
             if (idleBenchmark) addView(Button(context).apply {
                 text = "Run fixture updates"
+                if (typingBenchmark) typingBenchmarkButton = this
                 setOnClickListener {
+                    if (!isEnabled) return@setOnClickListener
                     isEnabled = false
-                    repeat(40) { index ->
+                    val updates = if (typingBenchmark) 120 else 40
+                    // This activity also runs directly from adb, outside the Kotlin instrumentation classpath.
+                    val applied = IntArray(1)
+                    repeat(updates) { index ->
                         first.postDelayed({
                             if (first.isAttachedToWindow) {
                                 first.setText("Fixture update $index")
-                                if (index == 39) Log.i("SeliaSpeakQA", "idle_external_updates=40")
+                                applied[0]++
+                                if (!typingBenchmark && index == updates - 1) {
+                                    Log.i("SeliaSpeakQA", "idle_external_updates=$updates")
+                                }
                             }
                         }, index * 150L)
                     }
+                    if (typingBenchmark) first.postDelayed({
+                        check(applied[0] == updates && first.text.toString().compareTo("Fixture update ${updates - 1}") == 0)
+                        Log.i("SeliaSpeakQA", "idle_external_updates=${applied[0]} keyboard=true")
+                    }, updates * 150L)
                 }
             })
         })
         first.requestFocus()
-        if (!idleBenchmark) {
+        if (!idleBenchmark || typingBenchmark) {
             first.post {
                 getSystemService(InputMethodManager::class.java).showSoftInput(first, InputMethodManager.SHOW_IMPLICIT)
             }

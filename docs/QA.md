@@ -705,6 +705,38 @@ keyboard is closed. The final field value is `Fixture update 39`.
 adb -s DEVICE shell am start -n com.majkeylab.seliaspeak.test/cz.localvoice.app.ExternalEditorActivity -f 0x10008000 --ez idle_text_benchmark true
 ```
 
+#### Typing with the keyboard open
+
+The offline Huawei YAL-L21 ran an independent editor with Gboard and the
+floating microphone visible. Each run applied and verified 120 synthetic
+text changes 150 ms apart. The host checked the focused editor, keyboard,
+overlay and text-change subscription at both ends. It read Selia's user
+and system CPU ticks from `/proc/PID/stat` before and after the updates.
+The kernel reported 100 ticks per second. USB supplied power.
+
+The candidate let a focused, still-eligible text-event source in the ready
+window bypass a repeated window and focus lookup. The baseline and
+candidate used the same fixture APK. In baseline, candidate, candidate,
+baseline order, Selia used **80, 90, 70, and 90 ms** of process CPU in
+18.206 to 18.592 s per run. Both ranges overlap, and the difference
+between their means is half one CPU tick. The candidate passed the
+keyboard close and reopen, pause and resume, caret cancellation, and
+password-field checks. The production shortcut was discarded because
+the benchmark found no measurable saving. This workload counts applied
+edits. It does not count Android callback deliveries or measure battery
+discharge.
+[Android accessibility event sources](https://developer.android.com/reference/android/view/accessibility/AccessibilityRecord#getSource())
+
+Use the two commands below for the fixture in the test APK. Wait for
+Gboard and the floating microphone before starting the updates. Take the
+first process sample before starting the updates and the second when the
+editor logs `idle_external_updates=120 keyboard=true` under `SeliaSpeakQA`.
+
+```powershell
+adb -s DEVICE shell am start -n com.majkeylab.seliaspeak.test/cz.localvoice.app.ExternalEditorActivity -f 0x10008000 --ez idle_text_benchmark true --ez idle_text_keyboard true
+adb -s DEVICE shell am start -n com.majkeylab.seliaspeak.test/cz.localvoice.app.ExternalEditorActivity -f 0x20000000 --ez run_idle_text_keyboard true
+```
+
 ### Speech onset CPU and allocations
 
 The language prefix now carries frame energy and position across microphone
