@@ -8,8 +8,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.text.InputType
@@ -1133,6 +1136,7 @@ class FloatingDictationPowerInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val auditArguments = InstrumentationRegistry.getArguments()
+        val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
@@ -1141,6 +1145,10 @@ class FloatingDictationPowerInstrumentedTest {
         require(!replayRoutingAudio || continuousBilingual || routed && (shortMixedBatch || finalRouteChange || reverseRouteChange ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
+        if (routedSoak) {
+            require(routed && !replayRoutingAudio && config.routes.keys == setOf("cs", "en") &&
+                config.routes.values.toSet().size == 2 && !config.semanticEnabled)
+        }
         val contextualFixture = configure != null && !routed && maxFieldLength == null && !continuousBilingual
         if (!routed && maxFieldLength == null) {
             val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
@@ -1196,6 +1204,16 @@ class FloatingDictationPowerInstrumentedTest {
         val shortBatchRoute = auditArguments.getString("shortBatchRoute") == "true"
         val batchRouteOnly = shortBatchRoute || cancelPreparedBatch || auditArguments.getString("batchRoutePreparation") == "true"
         val routedMismatches = mutableListOf<String>()
+        val power = if (routedSoak) context.getSystemService(PowerManager::class.java) else null
+        var soakIndex = 0
+        suspend fun recordSoak(english: suspend () -> Unit, czech: suspend () -> Unit) {
+            repeat(10) {
+                soakIndex++
+                english()
+                soakIndex++
+                czech()
+            }
+        }
         val czechReference = "kácení bylo naplánováno na úterý ale tomu zabránilo mimořádné rozhodnutí soudu"
         val handoffEnglishOpening = " after early nightfall "
         val checkHandoffEnglish = finalRouteChange && config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID
@@ -1290,7 +1308,9 @@ class FloatingDictationPowerInstrumentedTest {
             // Observe matching editor text again while the service still exposes Stop.
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = if (previewAfterStop || delayFinalWrite || batchRouteOnly ||
-                    routed && language == "en" && !previewExpected) ::restored else hasPreview)
+                    routed && language == "en" && !previewExpected && !routedSoak) ::restored else hasPreview)
+            val previewObserved = routedSoak && automation.windows.focusedTestEditor(context.packageName)
+                ?.let { matches(insertedWords(it)) } == true
             val previewHasEnglishOpening = if (finalRouteChange) {
                 val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                 val opening = hasHandoffEnglishOpening(insertedWords(editor))
@@ -1441,6 +1461,10 @@ class FloatingDictationPowerInstrumentedTest {
                 } else {
                     Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language stop_to_commit_ms=$commitMs")
                 }
+                if (routedSoak) {
+                    Log.i("SeliaSpeakQA", "routed_soak index=$soakIndex language=$language " +
+                        "preview_before_stop=$previewObserved stop_to_commit_ms=$commitMs matched=$validFinal")
+                }
                 if (recoverRaw && cleanup && validFinal) {
                     val raw = automation.awaitControl(rawLabel, editorMatches = { matchesFinal(insertedWords(it)) })
                     if (moveCaretAfterCleanup) {
@@ -1496,6 +1520,12 @@ class FloatingDictationPowerInstrumentedTest {
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
+            if (routedSoak) {
+                val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null
+                Log.i("SeliaSpeakQA", "routed_soak index=$soakIndex undo_restored=true " +
+                    "ready_pss_kib=${Debug.getPss()} thermal=${thermal ?: "unsupported"}")
+                check(thermal == null || thermal < PowerManager.THERMAL_STATUS_SEVERE) { "Severe thermal status" }
+            }
             if (finalRouteChange) Log.i("SeliaSpeakQA", "routed_overlay stage=handoff_undo original_text_and_caret=true")
             check(!checkHandoffEnglish || previewHasEnglishOpening) {
                 "The live preview did not preserve the English opening"
@@ -1884,86 +1914,89 @@ class FloatingDictationPowerInstrumentedTest {
                     auditRoutedCzechEnding(context, 1, reference, auditReplayModel()) { recordHandoff(it) }
                 } else recordHandoff()
             } else {
-                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-                val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
-                    // The isolated Czech overlay control uses 10 dB of gain.
-                    val gain = 10f.pow(10f / 20f)
-                    for (index in indices) this[index] *= gain
-                }
-                val englishMatches: (String) -> Boolean = { " country can do for you " in it }
-                val englishFinal: (String) -> Boolean = { englishMatches(it) && " do for your country " in it }
-                val czechAnchors = listOf(" kácení ", " naplánováno ", " úterý ", " rozhodnutí ")
-                val czechMatches: (String) -> Boolean = { words -> czechAnchors.count { it in words } >= 2 }
-                if (routed) {
-                    val enReference = LOOPBACK_ENGLISH_REFERENCE
-                    val routedEnglishFinal: (String) -> Boolean = { it.trim() == enReference }
-                    suspend fun recordEnglish() {
-                        val model = checkNotNull(ModelCatalog.byId(config.routes["en"]))
-                        record("en", english, stopLabel, englishMatches, routedEnglishFinal,
-                            previewExpected = model.directLivePreview,
-                            routedReference = enReference,
-                            routingLogAfterEnd = "final model=${model.id} language=en")
+                suspend fun recordStandardCases() {
+                    val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                    val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+                        // The isolated Czech overlay control uses 10 dB of gain.
+                        val gain = 10f.pow(10f / 20f)
+                        for (index in indices) this[index] *= gain
                     }
-                    if (auditArguments.getString("routedOrukeetCleanup") == "true") {
-                        recordRoutedCleanup(czech, czechMatches)
-                        return
-                    }
-                    if ("cs" in config.routes) {
-                        val expectOrukeetPreview = auditArguments.getString("routedOrukeetPreview") == "true"
-                        val longCzech = auditArguments.getString("routedLongCzech") == "true"
-                        val czechPlayback = if (auditArguments.getString("routedCzechTrimLead") == "true") {
-                            val start = SpeechGate().speechRange(czech, AudioCapture.SAMPLE_RATE).routingStart
-                            czech.copyOfRange(start, czech.size)
-                        } else czech
-                        if (!expectOrukeetPreview) {
-                            recordEnglish()
+                    val englishMatches: (String) -> Boolean = { " country can do for you " in it }
+                    val englishFinal: (String) -> Boolean = { englishMatches(it) && " do for your country " in it }
+                    val czechAnchors = listOf(" kácení ", " naplánováno ", " úterý ", " rozhodnutí ")
+                    val czechMatches: (String) -> Boolean = { words -> czechAnchors.count { it in words } >= 2 }
+                    if (routed) {
+                        val enReference = LOOPBACK_ENGLISH_REFERENCE
+                        val routedEnglishFinal: (String) -> Boolean = { it.trim() == enReference }
+                        suspend fun recordEnglish() {
+                            val model = checkNotNull(ModelCatalog.byId(config.routes["en"]))
+                            record("en", english, stopLabel, englishMatches, routedEnglishFinal,
+                                previewExpected = model.directLivePreview && !routedSoak,
+                                routedReference = enReference,
+                                routingLogAfterEnd = "final model=${model.id} language=en")
                         }
-                        if (expectOrukeetPreview) {
-                            check(config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID)
-                            if (!longCzech) {
-                                record("cs_preview_cancel", czechPlayback, cancelLabel, czechMatches)
-                                Log.i("SeliaSpeakQA", "routed_overlay stage=czech_preview_cancel original_text_and_caret=true")
-                            }
+                        if (auditArguments.getString("routedOrukeetCleanup") == "true") {
+                            recordRoutedCleanup(czech, czechMatches)
+                            return
                         }
-                        suspend fun recordCzech(observe: ((String) -> Unit)? = null) {
-                            val playback = if (longCzech) {
-                                czechPlayback + FloatArray(AudioCapture.SAMPLE_RATE) + czechPlayback
-                            } else czechPlayback
-                            val reference = if (longCzech) "$czechReference $czechReference" else czechReference
-                            val maximumEdits = if (longCzech) 4 else 2
-                            val matchesPreview: (String) -> Boolean = if (longCzech) {
-                                { words -> words.split(" kácení ").size >= 3 }
-                            } else czechMatches
-                            record(if (longCzech) "cs_long" else "cs", playback, stopLabel, matchesPreview,
-                                { " kácení " in it && " soudu " in it && wordEdits(reference, it.trim()) <= maximumEdits },
-                                previewExpected = expectOrukeetPreview,
-                                routingLogAfterEnd = "final model=${config.routes.getValue("cs")} language=cs",
-                                routedReference = reference, onCommittedWords = observe)
-                        }
-                        if (auditEnding) {
-                            val replayModel = auditReplayModel()
-                            repeat(3) { index ->
-                                auditRoutedCzechEnding(context, index + 1, czechReference, replayModel) { observe ->
-                                    recordCzech(observe)
+                        if ("cs" in config.routes) {
+                            val expectOrukeetPreview = auditArguments.getString("routedOrukeetPreview") == "true"
+                            val longCzech = auditArguments.getString("routedLongCzech") == "true"
+                            val czechPlayback = if (auditArguments.getString("routedCzechTrimLead") == "true") {
+                                val start = SpeechGate().speechRange(czech, AudioCapture.SAMPLE_RATE).routingStart
+                                czech.copyOfRange(start, czech.size)
+                            } else czech
+                            if (!expectOrukeetPreview && !routedSoak) recordEnglish()
+                            if (expectOrukeetPreview) {
+                                check(config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID)
+                                if (!longCzech) {
+                                    record("cs_preview_cancel", czechPlayback, cancelLabel, czechMatches)
+                                    Log.i("SeliaSpeakQA", "routed_overlay stage=czech_preview_cancel original_text_and_caret=true")
                                 }
                             }
-                        } else recordCzech()
-                    } else if (config.routingAutomaticFallback) {
-                        record("cs", czech, stopLabel, { wordEdits(czechReference, it.trim()) <= 2 },
-                            previewExpected = false, routedReference = czechReference)
+                            suspend fun recordCzech(observe: ((String) -> Unit)? = null) {
+                                val playback = if (longCzech) {
+                                    czechPlayback + FloatArray(AudioCapture.SAMPLE_RATE) + czechPlayback
+                                } else czechPlayback
+                                val reference = if (longCzech) "$czechReference $czechReference" else czechReference
+                                val maximumEdits = if (longCzech) 4 else 2
+                                val matchesPreview: (String) -> Boolean = if (longCzech) {
+                                    { words -> words.split(" kácení ").size >= 3 }
+                                } else czechMatches
+                                record(if (longCzech) "cs_long" else "cs", playback, stopLabel, matchesPreview,
+                                    { " kácení " in it && " soudu " in it && wordEdits(reference, it.trim()) <= maximumEdits },
+                                    previewExpected = expectOrukeetPreview,
+                                    routingLogAfterEnd = "final model=${config.routes.getValue("cs")} language=cs",
+                                    routedReference = reference, onCommittedWords = observe)
+                            }
+                            if (routedSoak) {
+                                recordSoak(::recordEnglish) { recordCzech() }
+                            } else if (auditEnding) {
+                                val replayModel = auditReplayModel()
+                                repeat(3) { index ->
+                                    auditRoutedCzechEnding(context, index + 1, czechReference, replayModel) { observe ->
+                                        recordCzech(observe)
+                                    }
+                                }
+                            } else recordCzech()
+                        } else if (config.routingAutomaticFallback) {
+                            record("cs", czech, stopLabel, { wordEdits(czechReference, it.trim()) <= 2 },
+                                previewExpected = false, routedReference = czechReference)
+                        } else {
+                            checkUnmatchedCzechRoute(czech)
+                        }
+                        if (!routedSoak) recordEnglish()
                     } else {
-                        checkUnmatchedCzechRoute(czech)
+                        record("en", english, stopLabel, englishMatches, englishFinal)
+                        record("cs", czech, cancelLabel, czechMatches)
+                        record("en_cs", english + FloatArray(AudioCapture.SAMPLE_RATE * 3 / 2) + czech, stopLabel,
+                            matches = { englishMatches(it) && czechMatches(it) },
+                            matchesFinal = { englishFinal(it) && czechMatches(it) })
                     }
-                    recordEnglish()
-                } else {
-                    record("en", english, stopLabel, englishMatches, englishFinal)
-                    record("cs", czech, cancelLabel, czechMatches)
-                    record("en_cs", english + FloatArray(AudioCapture.SAMPLE_RATE * 3 / 2) + czech, stopLabel,
-                        matches = { englishMatches(it) && czechMatches(it) },
-                        matchesFinal = { englishFinal(it) && czechMatches(it) })
+                    check(SpeakSettings.load(context) == config) { "Dictation settings changed during the test" }
+                    check(routedMismatches.isEmpty()) { "Routed transcript accuracy checks failed for $routedMismatches" }
                 }
-                check(SpeakSettings.load(context) == config) { "Dictation settings changed during the test" }
-                check(routedMismatches.isEmpty()) { "Routed transcript accuracy checks failed for $routedMismatches" }
+                recordStandardCases()
             }
         } finally {
             try {

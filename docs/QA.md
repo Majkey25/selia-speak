@@ -3634,6 +3634,55 @@ adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationRetryRe
 Add `-e lidHoldout true -e lidSlovakControls true` for the held-out corpus
 or set `webDictationLanguage` to `en` for the English editor replay.
 
+#### Twenty dictations with alternating languages
+
+Run the routed overlay test with 10 English and Czech pairs in succession.
+It uses the same native editor, keyboard, service and app process for the
+whole run. VoxLingua routes English to Zipformer and Czech to Orukeet with
+text cleanup off. The phone's speaker plays the pinned `parakeet-en.wav`
+and `parakeet-cs.wav` recordings and the real microphone records them.
+The test taps Stop as soon as the device finishes playing each recording.
+It checks for a recognizable preview just before Stop, checks the final
+model, text and caret, then verifies that Undo restores the field before
+the next recording. An absent preview is recorded as a timing outcome.
+
+On the Huawei YAL-L21 with no default network and USB connected, all 20
+dictations inserted text using the configured model and language. Undo
+restored the text and caret on all 20. The app process stayed the same
+through the 208.5-second run. The test reported a failure because Czech
+attempts 4, 8, 10, 14 and 16 changed the last word. Each of those attempts
+had one or two word edits. The other five passed the Czech transcript
+check. English matched all 17 normalized words on each attempt.
+
+| Route | Recognizable text before Stop | Stop to insertion, median / longest | First five / last five median |
+| --- | ---: | ---: | ---: |
+| English, Zipformer | 0/10 | 1.621 / 1.907 s | 1.607 / 1.634 s (+1.7%) |
+| Czech, Orukeet | 7/10 | 1.801 / 2.823 s | 1.959 / 1.760 s (−10.2%) |
+
+The preview check used the expected fragments and caret immediately before
+Stop. The Czech opening language check needed the six-second retry three
+times. The final model was correct in each of those cases. Ready-state
+process PSS ranged from 108 to 966 MiB across both routes. Android
+reported thermal status 0 at all 20 samples. Both properties were sampled
+after Undo. Battery discharge, peak memory and continuous thermal behavior
+remain open.
+[Android thermal status](https://developer.android.com/reference/android/os/PowerManager#getCurrentThermalStatus())
+
+The app and test APK SHA-256 values were respectively
+`961cb8dcd11918480c4a8adc2d4b947de6edf3b8dea5ffa0306b35ebbf399ea6` and
+`02cf34412b29e1f2d4635d8e32a4fba680d910d6fc2047d7dc21fbd2ce921dba`.
+
+Stage both pinned WAVs and install VoxLingua, Zipformer, Orukeet and
+Moonshine Tiny. Moonshine Tiny is the direct model in the test settings.
+Accept the accessibility disclosure and grant microphone permission. Use
+the same setup as the routed overlay test. The test restores the previous
+dictation settings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlaySoak true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_soak '
+```
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
