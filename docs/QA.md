@@ -6393,6 +6393,58 @@ sentence and show a decoder-dependent difference on identical input.
 The earlier Parakeet editor run still provides an example of an
 incorrect ending with that model.
 
+#### Search and recorded tail on the same microphone captures
+
+This opt-in test takes one microphone recording per input through the
+Huawei's built-in speaker. It compares Orukeet greedy search with a
+two-path beam. Each uses the production transcript pipeline twice: once
+with the speech gate's bounds and once keeping up to 500 ms more of the
+recorded tail. The start of the input stays fixed. Tail changes can
+affect both pause splitting and omission recovery. The logs report word
+edits, exact matches on the last normalized word, and decode wall and
+process CPU times. They contain no audio or transcript text.
+
+Use the pinned 24-case FLEURS manifest and WAVs from the [model
+measurements](#comparable-czech-and-english-model-measurements). The manifest SHA-256 is
+`8aa48e7c884c7c95da94d43c054b0e462a621498c3a4837fdf745157ea8dcca2`.
+Also stage `files/parakeet-cs.wav` and `files/parakeet-en.wav`. The test
+alternates 12 Czech and 12 English cases, all male voices, with four
+separate control recordings. It limits playback gain to 10 dB and peak
+amplitude to 0.75. Playback appends 500 ms of silence, and the mic remains
+active for another 600 ms. Both the first and last Czech controls must
+pass the speech gate or quiet recovery. A rejected corpus capture counts as word
+deletions for all four variants and has no decode timing.
+
+The Huawei YAL-L21 ran on USB with no active default network. All 28
+captures were eligible, one after quiet recovery. The quiet capture had
+no additional samples available. The other 27 had the full extra 500 ms.
+The table excludes the four controls. Decode times are sums across the
+24 cases and exclude capture, model verification and startup.
+
+| Decoder and endpoint | Czech edits / last word correct | English edits / last word correct | Decode wall / process CPU |
+| --- | ---: | ---: | ---: |
+| Greedy, speech gate | 102/190, 7/12 | 46/260, 7/12 | 25.17 / 52.53 s |
+| Greedy, extended tail | 108/190, 6/12 | 47/260, 7/12 | 27.02 / 56.27 s |
+| Two-path beam, speech gate | 100/190, 6/12 | 47/260, 7/12 | 27.19 / 58.35 s |
+| Two-path beam, extended tail | 105/190, 6/12 | 44/260, 7/12 | 29.45 / 62.96 s |
+
+Each alternative lost one Czech ending that the greedy control got
+right and recovered zero missed endings. Each mode made two word edits
+across the four controls. The repeated Czech control had zero edits at
+the start and one each in the middle and at the end. Its last word was
+wrong only at the end. Orukeet keeps its current search and endpoint
+settings. This run measures speaker-to-microphone input on one phone.
+It supplies no evidence about live contextual editing or battery discharge.
+
+The debug APK SHA-256 was
+`90f19beda68809cdfdfd20044f10e6890289424f04b3f20fc9dbf7ad2f14bd94`.
+JUnit completed in 506.384 s and the original APKs and settings were restored.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetAcousticSearch true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesOrukeetSearchAndTailOnIdenticalMicrophoneCaptures' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakAsrBench:I '*:S' | Select-String '^orukeet_acoustic_search'
+```
+
 #### Dictation into Chromium WebView fields
 
 Huawei YAL-L21, Android 10, and Android System WebView 157.0.8103.50.

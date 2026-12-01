@@ -60,6 +60,7 @@ class LocalRecognizer internal constructor(
     val spec: ModelSpec,
     private val language: String?,
     transducerThreads: Int,
+    orukeetBeamSearch: Boolean = false,
 ) : AutoCloseable {
     // Orukeet's two-thread decode cuts latency on Huawei with a smaller CPU cost than four.
     constructor(context: Context, spec: ModelSpec, language: String?) : this(
@@ -84,6 +85,7 @@ class LocalRecognizer internal constructor(
             "Selected model does not support this language mode"
         }
         require(language == null || spec.manualLanguage) { "This model does not accept a manual language hint" }
+        require(!orukeetBeamSearch || spec.id == ModelCatalog.ORUKEET_MODEL_ID)
         try {
             RecognitionSlot.acquire()
             slotHeld = true
@@ -126,6 +128,8 @@ class LocalRecognizer internal constructor(
                             ),
                             tokens = path("tokens.txt"), modelType = "nemo_transducer", numThreads = transducerThreads,
                         ),
+                        decodingMethod = if (orukeetBeamSearch) "modified_beam_search" else "greedy_search",
+                        maxActivePaths = if (orukeetBeamSearch) 2 else 4,
                     ),
                 )
                 ModelFamily.MOONSHINE -> offline = OfflineRecognizer(

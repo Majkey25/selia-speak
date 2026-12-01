@@ -335,6 +335,82 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesOrukeetSearchAndTailOnIdenticalMicrophoneCaptures() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetAcousticSearch") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, "asr-benchmark")
+        val manifestHash = sha256(File(directory, "cases.tsv"))
+        assertEquals("Pinned Czech and English benchmark",
+            "8aa48e7c884c7c95da94d43c054b0e462a621498c3a4837fdf745157ea8dcca2", manifestHash)
+        val corpus = loadCases(directory, mapOf("cs" to 12, "en" to 12))
+        val czech = BenchmarkCase("cs", "control-cs", CZECH_REFERENCE.normalizedWords(),
+            pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256))
+        val english = BenchmarkCase("en", "control-en",
+            "ask not what your country can do for you ask what you can do for your country".normalizedWords(),
+            pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256))
+        val alternating = corpus.take(12).zip(corpus.drop(12)).flatMap { (cs, en) -> listOf(cs, en) }
+        val cases = listOf(czech.copy(name = "control-cs-start")) + alternating.take(12) +
+            listOf(czech.copy(name = "control-cs-middle"), english) + alternating.drop(12) +
+            czech.copy(name = "control-cs-end")
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val playbackGainLimit = 10f.pow(10f / 20f)
+        Log.i(TAG, "orukeet_acoustic_search_start manifest=$manifestHash captures=${cases.size}")
+        val captures = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            cases.map { case ->
+                val peak = case.samples.maxOf(::abs)
+                check(peak > 0f)
+                val gain = minOf(playbackGainLimit, 0.75f / peak)
+                val pcm = recordPublicFixture(context, FloatArray(case.samples.size) { case.samples[it] * gain }, quietHoldMs = 600)
+                val ordinary = gate.findSpeechRange(pcm, rate)
+                val bounds = ordinary ?: recoverQuietSpeech(context, pcm)
+                val admission = if (ordinary != null) "ordinary" else if (bounds != null) "quiet" else "rejected"
+                Log.i(TAG, "orukeet_acoustic_search_capture fixture=${case.name} language=${case.language} gate=$admission")
+                bounds?.let { CapturedSpeech(pcm, it) }
+            }
+        }
+        assertTrue("Czech controls at the start and end must both contain detectable speech",
+            captures.first() != null && captures.last() != null)
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val repository = ModelRepository(context)
+        val threads = minOf(2, Runtime.getRuntime().availableProcessors())
+        checkNotNull(repository.acquireVerified(model)).use {
+            for ((block, indices) in cases.indices.chunked(cases.size / 2).withIndex()) {
+                val modes = if (block == 0) listOf(false, true) else listOf(true, false)
+                for (beam in modes) {
+                    LocalRecognizer(context, model, null, threads, orukeetBeamSearch = beam).use { recognizer ->
+                        for (index in indices) {
+                            val case = cases[index]
+                            val capture = captures[index]
+                            val span = capture?.bounds?.audio
+                            val extra = if (span == null) 0 else minOf(rate / 2, capture.samples.lastIndex - span.last)
+                            val ends = if (index / 2 % 2 == 0) listOf(false, true) else listOf(true, false)
+                            for (keepTail in ends) {
+                                var elapsed = 0.0
+                                var cpu = 0L
+                                val words = if (capture == null || span == null) emptyList() else {
+                                    val decodeSpan = if (keepTail) span.first..span.last + extra else span
+                                    val startCpu = Process.getElapsedCpuTime()
+                                    val start = SystemClock.elapsedRealtimeNanos()
+                                    val result = recognizer.transcribe(capture.samples, splitOrukeetAtPauses = true, span = decodeSpan)
+                                    elapsed = (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000.0
+                                    cpu = Process.getElapsedCpuTime() - startCpu
+                                    result.text.normalizedWords()
+                                }
+                                Log.i(TAG, "orukeet_acoustic_search fixture=${case.name} language=${case.language} beam=$beam " +
+                                    "keep_tail=$keepTail available_tail_samples=$extra ref_words=${case.reference.size} " +
+                                    "edits=${align(case.reference, words).total} ending=${words.lastOrNull() == case.reference.last()} " +
+                                    "decode_ms=${format(elapsed)} cpu_ms=$cpu")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesOrukeetOnsetOnPinnedCases() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetOnsetSweep") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
