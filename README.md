@@ -135,7 +135,9 @@ Accessibility identifies the active field and inserts requested text. Fields
 reported as passwords, numeric or phone inputs are blocked. Compose editors that
 omit their input type are supported only as editable text controls with a text
 replacement action. Their numeric intent cannot be inferred reliably; password
-flags still block access. Interim updates replace only this
+flags still block access. Chromium web editors that omit their input type show
+the transcript with a **Copy** button after Stop. This preserves existing text
+and formatting. Interim updates in supported fields replace only this
 dictation's span. Field, cursor, and application changes block further updates.
 Cancel and Undo restore text only while the field still matches.
 When cleanup changes the insertion and the original transcript fits the field,

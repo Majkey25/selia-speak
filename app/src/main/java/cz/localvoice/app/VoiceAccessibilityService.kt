@@ -18,6 +18,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.text.InputType
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
@@ -311,7 +312,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         val original = FieldSnapshot.from(facts)
-        val livePreviewRequested = config.livePreview && original.selectedText.isEmpty()
+        val livePreviewRequested = config.livePreview && !facts.copyOnly && original.selectedText.isEmpty()
         val previewNeeded = livePreviewRequested &&
             (if (config.routingEnabled) config.hasLivePreviewRoute(repository::isInstalled) else selected.streaming)
         val directOrukeet = !config.routingEnabled && selected.id == ModelCatalog.ORUKEET_MODEL_ID
@@ -460,7 +461,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 rawText = transcript
                 val language = result.language ?: recognition.choice.language.orEmpty()
                 if (running.config.semanticEnabled && running.keepOriginal?.isCompleted != true &&
-                    running.config.livePreview && running.draft.original.selectedText.isEmpty()) {
+                    running.config.livePreview && !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
                     val preview = running.cleanup.previewText(transcript, language)
                     if (preview.isNotBlank()) running.fieldWork.withLock { applyDraft(running, preview) }
                     coroutineContext.ensureActive()
@@ -475,7 +476,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     setState(State.READY)
                 } else {
                     restoreSessionDraft(running)
-                    if (session === running) offerCopy(finalText)
+                    if (session === running && finalText.isNotBlank()) offerCopy(finalText)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -677,6 +678,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun requestWrite(write: PendingFieldWrite, node: AccessibilityNodeInfo, current: FieldFacts): Boolean {
+        if (current.copyOnly) return false
         if (current.text != write.destination.facts.text) return node.writeText(write.destination.facts.text)
         if (FieldTargetPolicy.isFresh(write.destination, current)) return true
         write.selectionRequested = true
@@ -1295,6 +1297,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             className = className?.toString(),
             supportsSetText = actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT },
             node = this,
+            // Chromium can expose contenteditable and textarea with identical untyped node metadata.
+            // Replacing a contenteditable value can delete formatting even when the action succeeds.
+            copyOnly = inputType == InputType.TYPE_NULL && extras.containsKey("AccessibilityNodeInfo.chromeRole"),
         )
         return metadata.takeIf { FieldTargetPolicy.isSupported(it, excluded) }
     }

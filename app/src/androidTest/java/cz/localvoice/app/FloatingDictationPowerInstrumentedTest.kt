@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
 import android.widget.EditText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,6 +44,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -53,6 +56,171 @@ private const val LOOPBACK_ENGLISH_REFERENCE =
 @RunWith(AndroidJUnit4::class)
 class FloatingDictationPowerInstrumentedTest {
     private enum class RawWriteFailure { REJECTED, DELAYED }
+
+    @Test
+    fun routesDictationIntoALocalWebEditor() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("webDictation") == "true")
+        val language = args.getString("webDictationLanguage", "en")
+        require(language == "en" || language == "cs")
+        val kind = args.getString("webDictationEditor", "input")
+        val editorHtml = when (kind) {
+            "input" -> "<input id='editor' type='text' value='Before After'>"
+            "textarea" -> "<textarea id='editor'>Before After</textarea>"
+            "rich" -> "<div id='editor' contenteditable='true'><b>Before </b><i>After</i></div>"
+            "textbox" -> "<div id='editor' contenteditable='true' role='textbox'><b>Before </b><i>After</i></div>"
+            else -> error("Unknown WebView editor")
+        }
+        val rich = kind == "rich" || kind == "textbox"
+        val copyOnly = kind != "input"
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val englishModel = "zipformer-en-streaming"
+        val czech = language == "cs"
+        val model = if (czech) ModelCatalog.ORUKEET_MODEL_ID else englishModel
+        val stopLabel = context.getString(R.string.dictation_finish)
+        val ready = context.getString(R.string.dictation_start)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val fixture = pinnedFixture(context, "parakeet-$language.wav", if (czech) PARAKEET_CZECH_SHA256 else PARAKEET_ENGLISH_SHA256)
+        val playback = if (czech) FloatArray(fixture.size) { (fixture[it] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f) } else fixture
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                enabled = true, livePreview = true, activeModelId = englishModel, language = null, semanticEnabled = false,
+                routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+                routes = mapOf("en" to englishModel, "cs" to ModelCatalog.ORUKEET_MODEL_ID),
+                routingAutomaticFallback = false, routingFallbackOnLanguageChange = false,
+            ))
+            stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var web: WebView
+                scenario.onActivity { activity ->
+                    activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    web = WebView(activity).apply {
+                        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                        settings.javaScriptEnabled = true // The synthetic page exposes its exact selection and formatting to the test.
+                        settings.blockNetworkLoads = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                    }
+                    activity.setContentView(web)
+                    web.loadDataWithBaseURL(null, """
+                        <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+                        <style>body { padding-top:72px } #editor,input { display:block; box-sizing:border-box; width:100%; min-height:54px;
+                            margin-bottom:12px; border:1px solid; font:20px sans-serif; }</style>
+                        $editorHtml<input id="secret" type="password" value="synthetic" autocomplete="off">
+                    """.trimIndent(), "text/html", "UTF-8", null)
+                }
+                suspend fun js(script: String): String = withTimeout(5_000) {
+                    val reply = CompletableDeferred<String>()
+                    scenario.onActivity { web.evaluateJavascript(script, reply::complete) }
+                    reply.await()
+                }
+                suspend fun focus(id: String) {
+                    val rectangle = withTimeout(10_000) {
+                        var result: String
+                        do {
+                            result = js("document.getElementById('$id')?.getBoundingClientRect().toJSON() ?? null")
+                            if (result == "null") delay(100)
+                        } while (result == "null")
+                        JSONObject(result)
+                    }
+                    val viewport = js("window.innerWidth").toFloat()
+                    var x = 0f
+                    var y = 0f
+                    scenario.onActivity {
+                        val origin = IntArray(2).also(web::getLocationOnScreen)
+                        val scale = web.width / viewport
+                        x = origin[0] + (rectangle.getDouble("left") + rectangle.getDouble("width") / 2).toFloat() * scale
+                        y = origin[1] + (rectangle.getDouble("top") + rectangle.getDouble("height") / 2).toFloat() * scale
+                    }
+                    automation.tapAt(x, y)
+                }
+                Log.i("SeliaSpeakQA", "web_dictation stage=waiting_for_service")
+                withTimeout(120_000) { ServiceConnection.connected.first { it } }
+                focus("editor")
+                val selectionScript = if (rich) """
+                    (() => { const r = document.createRange(); r.setStart(document.getElementById('editor').querySelector('b').firstChild, 7);
+                    r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); })()
+                """.trimIndent() else "document.getElementById('editor').setSelectionRange(7, 7)"
+                js(selectionScript)
+                val originalMarkup = js("document.getElementById('editor').innerHTML")
+                fun restored(node: AccessibilityNodeInfo) = node.text?.toString() == "Before After" &&
+                    node.textSelectionStart == 7 && node.textSelectionEnd == 7
+                val valueProperty = if (rich) "innerText" else "value"
+                val originalValue = js("document.getElementById('editor').$valueProperty")
+                val button = automation.awaitControl(ready, editorId = null, editorMatches = ::restored)
+                val started = SystemClock.elapsedRealtime()
+                val logSince = System.currentTimeMillis()
+                automation.tap(button)
+                automation.awaitControl(stopLabel, editorId = null)
+                withTimeout(playback.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { playPublicFixture(playback) }
+                fun inserted(node: AccessibilityNodeInfo): String {
+                    val text = node.text?.toString().orEmpty()
+                    val caret = node.textSelectionEnd
+                    if (caret !in 8..text.length || node.textSelectionStart != caret ||
+                        !text.startsWith("Before ") || text.substring(caret) != " After") return ""
+                    return text.substring(7, caret).wordsOnly()
+                }
+                val stop = automation.awaitControl(stopLabel, editorId = null, editorMatches = {
+                    if (copyOnly) restored(it) else inserted(it).isNotBlank()
+                })
+                val previewMs = if (copyOnly) null else SystemClock.elapsedRealtime() - started
+                val stopped = SystemClock.elapsedRealtime()
+                automation.tap(stop)
+                val (words, resultAt) = if (copyOnly) {
+                    val dialog = automation.awaitCopyDialog(context.getString(R.string.copy_result_title), 30_000)
+                    val shown = SystemClock.elapsedRealtime()
+                    val message = dialog.findAccessibilityNodeInfosByViewId("android:id/message").single().text.toString()
+                    val cancel = context.getString(android.R.string.cancel)
+                    automation.tap(dialog.findAccessibilityNodeInfosByText(cancel).first { it.text?.toString() == cancel })
+                    withTimeout(5_000) {
+                        var focused = false
+                        while (!focused) {
+                            scenario.onActivity { focused = web.hasWindowFocus() }
+                            if (!focused) delay(50)
+                        }
+                    }
+                    message.substringAfter("\n\n", "").wordsOnly() to shown
+                } else {
+                    val undoButton = automation.awaitControl(undo, editorId = null, editorMatches = { inserted(it).isNotBlank() })
+                    val shown = SystemClock.elapsedRealtime()
+                    val result = inserted(checkNotNull(automation.windows.focusedTestEditor(context.packageName, null)))
+                    automation.tap(undoButton)
+                    automation.awaitControl(ready, without = undo, editorId = null, editorMatches = ::restored)
+                    result to shown
+                }
+                automation.awaitRoutingLog(logSince, "final model=$model language=$language")
+                val reference = if (czech) CZECH_REFERENCE.wordsOnly() else LOOPBACK_ENGLISH_REFERENCE
+                val edits = wordEdits(reference, words)
+                check(js("document.getElementById('editor').$valueProperty") == originalValue) { "The original web text changed" }
+                check(js("document.getElementById('editor').innerHTML") == originalMarkup) { "Dictation discarded editor formatting" }
+                focus("secret")
+                automation.awaitHiddenControl(context.packageName, editorIsPassword = true, editorId = null)
+                Log.i("SeliaSpeakQA", "web_dictation language=$language editor=$kind edits=$edits preview_ms=$previewMs " +
+                    "stop_ms=${resultAt - stopped} copy_only=$copyOnly preserved=true password_blocked=true")
+                check(edits <= if (czech) 2 else 1) { "Unexpected word edit count: $edits" }
+            }
+        } finally {
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (prefs.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
+                }
+            }
+        }
+    }
+
     @Test
     fun pausedDictationUnsubscribesFromTextAndResumingRestoresTheMicrophone() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
@@ -1866,6 +2034,7 @@ class FloatingDictationPowerInstrumentedTest {
         timeoutMs: Long = 30_000,
         without: String? = null,
         editorOwner: String = InstrumentationRegistry.getInstrumentation().targetContext.packageName,
+        editorId: String? = "android:id/custom",
         editorMatches: (AccessibilityNodeInfo) -> Boolean = { true },
     ): AccessibilityNodeInfo {
         val owner = InstrumentationRegistry.getInstrumentation().targetContext.packageName
@@ -1875,7 +2044,7 @@ class FloatingDictationPowerInstrumentedTest {
                 val available = windows
                 val keyboard = available.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
                     !Rect().also(it::getBoundsInScreen).isEmpty }
-                val editor = available.focusedTestEditor(editorOwner)
+                val editor = available.focusedTestEditor(editorOwner, editorId)
                 node = if (keyboard && editor != null && editorMatches(editor)) {
                     val controls = available.asSequence()
                         .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
@@ -1910,14 +2079,14 @@ class FloatingDictationPowerInstrumentedTest {
         awaitControl(startLabel, editorMatches = { !it.isPassword && it.text?.toString() == "Editor restored" })
     }
 
-    private suspend fun UiAutomation.awaitHiddenControl(owner: String, editorIsPassword: Boolean) {
+    private suspend fun UiAutomation.awaitHiddenControl(owner: String, editorIsPassword: Boolean, editorId: String? = "android:id/custom") {
         var observed = "unavailable"
         checkNotNull(withTimeoutOrNull(10_000) {
             while (true) {
                 val available = windows
                 val keyboard = available.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
                     !Rect().also(it::getBoundsInScreen).isEmpty }
-                val editor = available.focusedTestEditor(owner)
+                val editor = available.focusedTestEditor(owner, editorId)
                 val controlVisible = available.any { window ->
                     window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
                         window.root?.let { it.packageName?.toString() == owner && it.isVisibleToUser } == true
@@ -1929,10 +2098,10 @@ class FloatingDictationPowerInstrumentedTest {
         }) { "The overlay did not become hidden. Last state: $observed" }
     }
 
-    private fun List<AccessibilityWindowInfo>.focusedTestEditor(owner: String): AccessibilityNodeInfo? =
+    private fun List<AccessibilityWindowInfo>.focusedTestEditor(owner: String, editorId: String? = "android:id/custom"): AccessibilityNodeInfo? =
         asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .mapNotNull { it.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
-            .firstOrNull { it.packageName?.toString() == owner && it.viewIdResourceName == "android:id/custom" &&
+            .firstOrNull { it.packageName?.toString() == owner && (editorId == null || it.viewIdResourceName == editorId) &&
                 it.isVisibleToUser && it.isFocused && it.isEditable }
 
     private fun AccessibilityNodeInfo.click() {
@@ -1942,10 +2111,13 @@ class FloatingDictationPowerInstrumentedTest {
     private fun UiAutomation.tap(node: AccessibilityNodeInfo) {
         val bounds = Rect().also(node::getBoundsInScreen)
         check(!bounds.isEmpty) { "The floating control had no touch area" }
+        tapAt(bounds.exactCenterX(), bounds.exactCenterY())
+    }
+
+    private fun UiAutomation.tapAt(x: Float, y: Float) {
         val downTime = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,
-                bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
             try {
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
                 check(injectInputEvent(event, true)) { "Android rejected the floating control tap" }

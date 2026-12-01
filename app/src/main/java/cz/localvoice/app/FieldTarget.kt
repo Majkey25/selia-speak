@@ -22,6 +22,7 @@ data class FieldFacts(
     val className: String? = null,
     val supportsSetText: Boolean = false,
     val node: AccessibilityNodeInfo? = null,
+    val copyOnly: Boolean = false,
 )
 
 data class FieldSnapshot(

@@ -6216,6 +6216,60 @@ sentence and show a decoder-dependent difference on identical input.
 The earlier Parakeet editor run still provides an example of an
 incorrect ending with that model.
 
+#### Dictation into Chromium WebView fields
+
+Huawei YAL-L21, Android 10, and Android System WebView 157.0.8103.50.
+The test opens the real keyboard in a local WebView, taps the floating
+microphone, and plays pinned public speech through the built-in speaker
+at media volume 10 of 15. The device is on USB with no active default
+network. VoxLingua routes Czech to Orukeet and English to Zipformer.
+Contextual cleanup is off for these editor compatibility checks.
+
+On the previous build a plain `textarea` received dictation at its caret.
+A separate probe applied Android's `ACTION_SET_TEXT` to formatted
+`contenteditable` examples with and without `role="textbox"`. Both
+actions succeeded and stripped the original bold and italic markup.
+The `textarea` and the formatted `textbox` exposed the same input type
+(`TYPE_NULL`), Android class (`android.widget.EditText`), and Chromium
+role (`textField`). Chromium's editable-element replacement uses
+`setInnerText`. Its Android accessibility bridge exposes the Chrome role
+in the node extras. [Editable replacement](https://chromium.googlesource.com/chromium/src/+/fc9c86fd36d491f7019819aa66e2afaa41f6a720/third_party/blink/renderer/modules/accessibility/ax_node_object.cc#2914) · [Android bridge](https://chromium.googlesource.com/chromium/src/+/d514cf2f545b94f6d1f46fab1b957b9b66582429/content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java#1913)
+
+For eligible Chromium fields without an input type, Selia Speak shows
+the transcript after Stop with an explicit Copy action. Typed text inputs
+still receive direct writes. The test dismisses the Copy dialog without
+changing the clipboard and checks the original field value and markup.
+
+| Editor and spoken language | Result | Word edits | Stop to result |
+| --- | --- | ---: | ---: |
+| Typed input, English | Live text, final insertion and Undo | 0/17 | 0.676 s |
+| Typed input, Czech | Live text, final insertion and Undo | 0/11 | 1.792 s |
+| `textarea`, English | Complete Copy result, original value preserved | 0/17 | 2.864 s |
+| Formatted editor, English | Complete Copy result, original markup preserved | 0/17 | 2.848 s |
+| Formatted `textbox`, English | Complete Copy result, original markup preserved | 0/17 | 2.896 s |
+
+Both typed runs verified surrounding text and the caret after Undo. The
+test observed live text 6.322 s (English) and 11.730 s (Czech) after Start,
+when it checked the field after playback. These are upper bounds for the
+first preview. Each passing run verified that the microphone disappeared
+in a password field. The debug app APK SHA-256 was
+`752f0cc568b2675c57514f74c40f3ab18f3921224b510e586db4bd3acaf8d48b`.
+These are single public utterances repeated through the phone speaker.
+Another English attempt timed out before confirming live insertion.
+
+Install the debug app and test APKs, accept the accessibility disclosure,
+grant microphone permission, and stage the pinned `files/parakeet-cs.wav`
+and `files/parakeet-en.wav`. Install VoxLingua, Zipformer English and
+Orukeet. Use an audible media volume. If the service is disabled, enable
+it on the test device after `stage=waiting_for_service`.
+Set `webDictationLanguage` to `en` or `cs` and `webDictationEditor` to
+`input`, `textarea`, `rich`, or `textbox`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationLanguage en -e webDictationEditor input -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesDictationIntoALocalWebEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I SeliaSpeakRouting:D '*:S' | Select-String 'web_dictation|final model='
+```
+
 #### External speaker path calibration
 
 The Huawei was on USB with no active network and its media stream at zero.
