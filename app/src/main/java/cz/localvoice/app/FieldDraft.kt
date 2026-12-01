@@ -2,6 +2,11 @@ package cz.localvoice.app
 
 import android.text.InputType
 
+internal sealed interface OriginalTranscriptRecovery {
+    data class Reinsert(val result: TextEditResult) : OriginalTranscriptRecovery
+    data class Copy(val transcript: String) : OriginalTranscriptRecovery
+}
+
 /** Owns only the text inserted by the current dictation. */
 class FieldDraft(val original: FieldSnapshot) {
     var expected: FieldSnapshot = original
@@ -38,6 +43,17 @@ class FieldDraft(val original: FieldSnapshot) {
         !previewExceedsLengthLimit(text, editorLimit) -> text
         fallback != null && !previewExceedsLengthLimit(fallback, editorLimit) -> fallback
         else -> null
+    }
+
+    internal fun originalRecovery(
+        transcript: String, inserted: TextEditResult, editorLimit: Int,
+    ): OriginalTranscriptRecovery? {
+        if (transcript.isBlank()) return null
+        val original = replacement(transcript, expected.facts, final = true)
+        if (original == inserted) return null
+        return if (original != null && (editorLimit < 0 || original.text.length <= editorLimit)) {
+            OriginalTranscriptRecovery.Reinsert(original)
+        } else OriginalTranscriptRecovery.Copy(transcript)
     }
 
     private fun needsPrefixSpace(text: String): Boolean {

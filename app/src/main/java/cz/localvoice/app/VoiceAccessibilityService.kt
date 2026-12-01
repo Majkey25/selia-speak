@@ -248,8 +248,6 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         rawParams = WindowManager.LayoutParams().apply { copyFrom(undoParams) }
         rawBubble = BubbleView(this).apply {
-            show(R.drawable.ic_document, Color.rgb(17, 17, 17), R.string.use_raw_transcript)
-            tooltipText = contentDescription
             elevation = dp(8).toFloat()
             setOnClickListener {
                 if (state == State.PROCESSING) {
@@ -764,8 +762,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, AckTimeout.DICTATION)
         if (status != DraftWrite.APPLIED) return status
         draft.acknowledge(result)
-        val raw = rawTranscript?.let { draft.replacement(it, draft.expected.facts, final = true) }
-            ?.takeIf { it != result && (node.maxTextLength < 0 || it.text.length <= node.maxTextLength) }
+        val raw = rawTranscript?.let { draft.originalRecovery(it, result, node.maxTextLength) }
         undo = UndoSnapshot(after = draft.expected, before = draft.original, raw = raw)
         return DraftWrite.APPLIED
     }
@@ -1627,7 +1624,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun restoreLastEdit(useRaw: Boolean) {
         val saved = undo ?: return hideUndo(clearSnapshot = true)
         val raw = if (useRaw) saved.raw ?: return else null
-        val node = focusedEditable()
+        val node = focusedEditable()?.takeIf { it.refresh() }
         val excluded = excludedPackages()
         val current = node?.toFacts(excluded)
         if (current == null || !FieldTargetPolicy.isFresh(saved.after, current)) {
@@ -1636,9 +1633,19 @@ class VoiceAccessibilityService : AccessibilityService() {
             hideCancel()
             return resetTargetState()
         }
+        val replacement = when (raw) {
+            is OriginalTranscriptRecovery.Copy -> {
+                copy(raw.transcript)
+                undo = saved.copy(raw = null)
+                hideRawBubble()
+                return
+            }
+            is OriginalTranscriptRecovery.Reinsert -> raw.result
+            null -> null
+        }
         val before = saved.before.facts
-        val write = PendingFieldWrite(FieldDraft(saved.after), raw?.text ?: before.text,
-            raw?.cursor ?: before.selectionStart, raw?.cursor ?: before.selectionEnd)
+        val write = PendingFieldWrite(FieldDraft(saved.after), replacement?.text ?: before.text,
+            replacement?.cursor ?: before.selectionStart, replacement?.cursor ?: before.selectionEnd)
         hideUndo(clearSnapshot = true)
         rollbackJob = scope.launch {
             if (!node.refresh()) return@launch
@@ -1968,6 +1975,13 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun showRawBubble() {
         if (rawAttached || !overlayAttached || !::rawBubble.isInitialized) return
+        val copiesOriginal = state == State.READY && undo?.raw is OriginalTranscriptRecovery.Copy
+        rawBubble.show(
+            if (copiesOriginal) R.drawable.ic_copy else R.drawable.ic_document,
+            Color.rgb(17, 17, 17),
+            if (copiesOriginal) R.string.copy_original_transcript else R.string.use_raw_transcript,
+        )
+        rawBubble.tooltipText = rawBubble.contentDescription
         positionRawBubble()
         try {
             windowManager.addView(rawBubble, rawParams)
@@ -2230,7 +2244,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private enum class PreviewInput { OPEN, STOPPED, OVERFLOW }
 
-    private data class UndoSnapshot(val after: FieldSnapshot, val before: FieldSnapshot, val raw: TextEditResult?)
+    private data class UndoSnapshot(val after: FieldSnapshot, val before: FieldSnapshot, val raw: OriginalTranscriptRecovery?)
 
     private class DictationSession(
         val config: SpeakConfig,

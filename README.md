@@ -159,10 +159,11 @@ text and the app cannot insert it, choose **Copy edited** or **Copy original**.
 Interim updates in supported fields replace only this dictation's span.
 Field, cursor, and application changes block further updates.
 Cancel and Undo restore text only while the field still matches.
-When formatting or cleanup changes the insertion and the original transcript fits the field,
-**Use original transcript** appears beside **Undo** for eight seconds. It
-restores the recognized wording in the same unchanged field. **Undo** can
-still restore the field as it was before dictation.
+When formatting or cleanup changes the insertion, the original is available
+beside **Undo** for eight seconds. **Use original transcript** restores
+the recognized wording if it fits the same unchanged field. Otherwise,
+**Copy original** copies the recognized speech and leaves the field intact.
+**Undo** can still restore the field as it was before dictation.
 Copy requires an explicit action and shares text with the system clipboard.
 
 [Privacy, terms, and deletion](https://majkey25.github.io/selia-speak/).

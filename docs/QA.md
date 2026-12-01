@@ -6384,6 +6384,29 @@ disclosure, and Huawei service setup as the preceding test.
 adb -s DEVICE shell am instrument -w -e rawRecoveryOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#restoresOriginalTranscriptAfterCleanupAndKeepsUndo' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Copying the original after a length-limited insertion
+
+A Huawei test replays the pinned English fixture into the capture path
+with Orukeet and Qwen3 1.7B. A native editor limits text to 40 characters.
+The three-word cleanup result fits between the existing prefix and suffix.
+The unedited recognition does not fit. Preview 42 inserted the edited
+result but failed the check for **Copy original**.
+
+The fixed build copied the recognized speech without the surrounding field
+text, marked it sensitive, and left both the edited field and caret intact.
+Undo restored `Before selected After` with the original selection at
+`7..15`. An earlier diagnostic read `wr` for the first spoken word
+`write`. The test accepts either first word with the same complete ending.
+It checks the physical clipboard only when initially empty and clears its
+own identified fixture clip. The device was offline and USB-powered.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e rawRecoveryOversize true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#offersOriginalCopyWhenOnlyTheCleanedTextFits' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Stage `files/raw-english-restart.wav` as in the preceding check. On Huawei,
+enable the accessibility service after the test starts.
+
 #### Showing the transcript while cleanup runs after Stop
 
 On Huawei YAL-L21 with no default network, the normal floating microphone used

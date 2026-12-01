@@ -218,7 +218,12 @@ transcript using the normal target checks.
 If an accepted write times out after Stop,
 the service checks briefly for it in the same field and rolls back a matching
 late write before offering Copy. A provisional write that times out offers the
-recognized transcript. A rejected final write offers the finished text.
+recognized transcript. A rejected final write offers the finished text and,
+when cleanup changed it, the original transcript.
+After a successful insertion, the original remains available until Undo
+expires or the field changes. If reinsertion exceeds the editor or app length
+limit, **Copy original** writes only the recognized speech to the clipboard.
+Copying leaves the field and the Undo deadline intact.
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
 Unseen older content cannot be rewritten. A failed final cleanup leaves

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.ActivityManager
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1356,6 +1357,119 @@ class FloatingDictationPowerInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("Raw transcript recovery through the overlay is opt-in", arguments.getString("rawRecoveryOverlay") == "true")
         checkConfiguredOverlay(recoverRaw = true)
+    }
+
+    @Test
+    fun offersOriginalCopyWhenOnlyTheCleanedTextFits() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("rawRecoveryOversize") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val fixture = pinnedFixture(context, "raw-english-restart.wav",
+            "c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab")
+        val pcm = publicFixturePcm16(fixture + FloatArray(AudioCapture.SAMPLE_RATE))
+        val complete = CompletableDeferred<Unit>()
+        var offset = 0
+        val replay: (ShortArray) -> Unit = { chunk ->
+            val count = minOf(chunk.size, pcm.size - offset)
+            pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+            chunk.fill(0, fromIndex = count)
+            offset += count
+            if (offset == pcm.size) complete.complete(Unit)
+        }
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val (originalConfig, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                activeModelId = ModelCatalog.ORUKEET_MODEL_ID, language = null, enabled = true, livePreview = true,
+                routingEnabled = false, semanticEnabled = true, semanticModelId = ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID,
+            ))
+            stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val copyOriginal = context.getString(R.string.copy_original_transcript)
+        val original = "Before selected After"
+        val editorLimit = 40
+        val intent = Intent(context, OverlayPowerEditorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(OverlayPowerEditorActivity.MAX_TEXT_LENGTH, editorLimit)
+        fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
+            field.textSelectionStart == 7 && field.textSelectionEnd == 15
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(intent)
+            try {
+                Log.i("SeliaSpeakQA", "oversize_original stage=waiting_for_service")
+                automation.awaitControl(start, 120_000L)
+                val field = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                check(field.maxTextLength == editorLimit)
+                check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, original)
+                }))
+                automation.awaitControl(start, editorMatches = { it.text.toString() == original })
+                check(checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                    .performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 7)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 15)
+                    }))
+                val ready = automation.awaitControl(start, editorMatches = ::restored)
+                check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+                automation.tap(ready)
+                automation.awaitControl(stop)
+                withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { complete.await() }
+                automation.tap(automation.awaitControl(stop))
+                val expected = "before cancel the appointment after"
+                val undoAction = automation.awaitControl(undo, 60_000L, editorMatches = { it.text.toString().wordsOnly() == expected })
+                Log.i("SeliaSpeakQA", "oversize_original stage=cleaned_committed editor_limit=$editorLimit")
+                val offer = automation.awaitControl(copyOriginal, 5_000L, editorMatches = { it.text.toString().wordsOnly() == expected })
+                val cleaned = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                val cleanedText = cleaned.text.toString()
+                val caret = cleaned.textSelectionEnd
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                // Check the physical clipboard only if it is empty. Preserve any pre-existing clip.
+                val checkClipboard = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !clipboard.hasPrimaryClip()
+                val remainingUndo = if (checkClipboard) {
+                    automation.tap(offer)
+                    try {
+                        automation.awaitControl(undo, without = copyOriginal, editorMatches = {
+                            it.text.toString() == cleanedText && it.textSelectionStart == caret && it.textSelectionEnd == caret
+                        })
+                    } finally {
+                        val clip = checkNotNull(clipboard.primaryClip) { "The original transcript was not copied" }
+                        val description = clip.description
+                        check(description.label.toString() == context.getString(R.string.app_name) &&
+                            description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+                        val words = clip.getItemAt(0).text.toString().wordsOnly()
+                        // The Huawei Orukeet replay can recognize "write" as "wr".
+                        check(words in setOf("write exactly the words cancel the appointment",
+                            "wr exactly the words cancel the appointment")) { "Expected the original speech only" }
+                        val current = clipboard.primaryClipDescription
+                        if (current?.timestamp == description.timestamp && current.label == description.label) {
+                            clipboard.clearPrimaryClip()
+                        }
+                    }
+                } else undoAction
+                automation.tap(remainingUndo)
+                automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                Log.i("SeliaSpeakQA", "oversize_original stage=undo_restored clipboard_checked=$checkClipboard")
+            } finally {
+                context.startActivity(Intent(intent).putExtra(OverlayPowerEditorActivity.CLOSE, true))
+            }
+        } finally {
+            VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (prefs.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, originalConfig).commit())
+                }
+            }
+        }
     }
 
     @Test

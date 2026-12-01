@@ -33,6 +33,21 @@ class FieldDraftTest {
         assertTrue(draft.canRestore(draft.expected.facts))
     }
 
+    @Test fun originalRecoveryRespectsTheCompleteFieldLengthAndCopiesOnlyDictation() {
+        val current = field.copy(text = "Before selected After", selectionStart = 7, selectionEnd = 15)
+        val draft = FieldDraft(FieldSnapshot.from(current))
+        val original = "Write exactly the words cancel the appointment."
+        val edited = "cancel the appointment"
+        val inserted = assertNotNull(draft.replacement(edited, current, final = true))
+        draft.acknowledge(inserted)
+        val full = assertNotNull(draft.replacement(original, draft.expected.facts, final = true))
+
+        assertEquals(OriginalTranscriptRecovery.Reinsert(full), draft.originalRecovery(original, inserted, full.text.length))
+        assertEquals(OriginalTranscriptRecovery.Copy(original), draft.originalRecovery(original, inserted, full.text.length - 1))
+        assertNull(draft.originalRecovery(edited, inserted, full.text.length))
+        assertNull(draft.originalRecovery(" ", inserted, full.text.length))
+    }
+
     @Test fun dictationAtAWordBoundaryKeepsTheExistingSuffixSeparateAcrossRevisions() {
         val prefix = "Draft prefix. "
         val current = field.copy(text = prefix + "Draft suffix.", selectionStart = prefix.length, selectionEnd = prefix.length)
