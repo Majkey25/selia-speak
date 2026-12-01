@@ -1495,8 +1495,6 @@ class FloatingDictationPowerInstrumentedTest {
                 var keptSpokenError = false
                 var correctCzechWeekday = false
                 if (routedReference != null) {
-                    // Capture the route before a long cleanup can push it out of logcat.
-                    if (cleanup && routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
                     automation.awaitControl(startLabel, if (cleanup) 90_000 else 30_000)
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor)
@@ -1595,9 +1593,7 @@ class FloatingDictationPowerInstrumentedTest {
                 } else undo.click()
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-            if (routingLogAfterEnd != null && (!cleanup || routedReference == null)) {
-                automation.awaitRoutingLog(logStart, routingLogAfterEnd)
-            }
+            if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
             if (routedSoak) {
                 val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null
                 Log.i("SeliaSpeakQA", "routed_soak index=$soakIndex undo_restored=true " +
@@ -1664,24 +1660,35 @@ class FloatingDictationPowerInstrumentedTest {
             val openingReference = List(3) { enReference }.joinToString(" ")
             val englishPreview: (String) -> Boolean = { " country can do for you " in it }
             val changeReference = "$openingReference $czechReference"
+            val auditCleanup = auditArguments.getString("lateLanguageCleanup") == "true"
+            check(!auditCleanup || replayRoutingAudio) { "Replay identical samples for both cleanup settings" }
             val changedSince = System.currentTimeMillis()
             record("late_language_change", opening + czech, stopLabel, englishPreview,
                 matchesFinal = { words ->
-                    words.trim().startsWith(enReference) && " kácení bylo " in words &&
+                    if (auditCleanup) words.trim() == changeReference
+                    else words.trim().startsWith(enReference) && " kácení bylo " in words &&
                         handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
                 }, routedReference = changeReference,
                 routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
                 routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
             automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
-            if (auditArguments.getString("lateLanguageCleanup") == "true") {
-                check(replayRoutingAudio) { "Replay identical samples for both cleanup settings" }
+            if (auditCleanup) {
                 val cleanupConfig = checkNotNull(configure)(true)
                 check(ModelRepository(context).isInstalled(SpeakSettings.semanticModel(cleanupConfig)))
-                record("late_language_cleanup", opening + czech, stopLabel, englishPreview,
-                    matchesFinal = { it.trim() == changeReference }, cleanup = true,
-                    routedReference = changeReference,
-                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                    routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                val finalRoute = CompletableDeferred<RecognitionChoice>()
+                check(DictationRecognition.observeBatchAudioForTest == null)
+                DictationRecognition.observeBatchAudioForTest = { choice, _ -> finalRoute.complete(choice) }
+                try {
+                    record("late_language_cleanup", opening + czech, stopLabel, englishPreview,
+                        matchesFinal = { it.trim() == changeReference }, cleanup = true,
+                        routedReference = changeReference,
+                        routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en")
+                    val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+                    check(finalRoute.isCompleted && finalRoute.await() == RecognitionChoice(orukeet, null))
+                    check(SpeakSettings.load(context) == cleanupConfig)
+                } finally {
+                    DictationRecognition.observeBatchAudioForTest = null
+                }
                 configure(false)
             }
             val controlSince = System.currentTimeMillis()
