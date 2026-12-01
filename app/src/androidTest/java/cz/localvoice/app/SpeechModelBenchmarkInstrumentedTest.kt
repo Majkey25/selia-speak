@@ -398,10 +398,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetAcousticSearch") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.filesDir, "asr-benchmark")
-        val manifestHash = sha256(File(directory, "cases.tsv"))
-        assertEquals("Pinned Czech and English benchmark",
-            "8aa48e7c884c7c95da94d43c054b0e462a621498c3a4837fdf745157ea8dcca2", manifestHash)
-        val corpus = loadCases(directory, mapOf("cs" to 12, "en" to 12))
+        val corpus = loadPinnedBilingualCases(directory)
         val czech = BenchmarkCase("cs", "control-cs", CZECH_REFERENCE.normalizedWords(),
             pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256))
         val english = BenchmarkCase("en", "control-en",
@@ -414,7 +411,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         val rate = AudioCapture.SAMPLE_RATE
         val gate = SpeechGate()
         val playbackGainLimit = 10f.pow(10f / 20f)
-        Log.i(TAG, "orukeet_acoustic_search_start manifest=$manifestHash captures=${cases.size}")
+        Log.i(TAG, "orukeet_acoustic_search_start manifest=$PINNED_BILINGUAL_CASES_SHA256 captures=${cases.size}")
         val captures = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             cases.map { case ->
@@ -698,29 +695,6 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
     }
 
-    private fun loadCases(directory: File, expected: Map<String, Int>): List<BenchmarkCase> {
-        val manifest = File(directory, "cases.tsv")
-        assertTrue("Copy the prepared fixture set to files/${directory.name} first", manifest.isFile)
-        val cases = manifest.readLines().filter(String::isNotEmpty).map { line ->
-            val fields = line.split('\t')
-            require(fields.size == 5) { "cases.tsv rows need language, file, SHA-256, word count and reference" }
-            val (language, name, hash, count, reference) = fields
-            require(language in expected) { "Unexpected benchmark language in cases.tsv" }
-            require(name.matches(Regex("$language-[0-9]+\\.wav")) && hash.matches(Regex("[0-9a-f]{64}")))
-            val file = File(directory, name)
-            assertEquals("Fixture integrity: $name", hash, sha256(file))
-            val words = reference.normalizedWords()
-            assertEquals("Normalized reference words: $name", count.toInt(), words.size)
-            val wave = WaveReader.readWave(file.path)
-            assertEquals(AudioCapture.SAMPLE_RATE, wave.sampleRate)
-            BenchmarkCase(language, name, words, wave.samples)
-        }
-        assertEquals("Duplicate fixture", cases.size, cases.map(BenchmarkCase::name).distinct().size)
-        assertEquals("Fixture counts must match benchmarkCases exactly", expected,
-            cases.groupingBy(BenchmarkCase::language).eachCount())
-        return cases
-    }
-
     private fun parseCounts(value: String): Map<String, Int> {
         val entries = value.split(',').map { entry ->
             val parts = entry.split(':')
@@ -763,17 +737,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         return WordEdits(substitutions, deletions, insertions).also { check(it.total == cost[reference.size][hypothesis.size]) }
     }
 
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.forEachBlock { bytes, count -> digest.update(bytes, 0, count) }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     private fun format(value: Double): String = String.format(Locale.ROOT, "%.4f", value)
-
-    private data class BenchmarkCase(val language: String, val name: String, val reference: List<String>, val samples: FloatArray) {
-        val audioMs: Long get() = samples.size * 1_000L / AudioCapture.SAMPLE_RATE
-    }
 
     private data class WordEdits(val substitutions: Int, val deletions: Int, val insertions: Int) {
         val total: Int get() = substitutions + deletions + insertions
@@ -782,6 +746,46 @@ class SpeechModelBenchmarkInstrumentedTest {
     private data class CaseResult(val case: BenchmarkCase, val run: Int, val decodeNanos: Long, val cpuMs: Long, val edits: WordEdits) {
         val rtf: Double get() = decodeNanos / 1_000_000.0 / case.audioMs
     }
+}
+
+private const val PINNED_BILINGUAL_CASES_SHA256 = "8aa48e7c884c7c95da94d43c054b0e462a621498c3a4837fdf745157ea8dcca2"
+
+internal data class BenchmarkCase(val language: String, val name: String, val reference: List<String>, val samples: FloatArray) {
+    val audioMs: Long get() = samples.size * 1_000L / AudioCapture.SAMPLE_RATE
+}
+
+internal fun loadPinnedBilingualCases(directory: File): List<BenchmarkCase> {
+    assertEquals("Pinned Czech and English benchmark", PINNED_BILINGUAL_CASES_SHA256, sha256(File(directory, "cases.tsv")))
+    return loadCases(directory, mapOf("cs" to 12, "en" to 12))
+}
+
+private fun loadCases(directory: File, expected: Map<String, Int>): List<BenchmarkCase> {
+    val manifest = File(directory, "cases.tsv")
+    assertTrue("Copy the prepared fixture set to files/${directory.name} first", manifest.isFile)
+    val cases = manifest.readLines().filter(String::isNotEmpty).map { line ->
+        val fields = line.split('\t')
+        require(fields.size == 5) { "cases.tsv rows need language, file, SHA-256, word count and reference" }
+        val (language, name, hash, count, reference) = fields
+        require(language in expected) { "Unexpected benchmark language in cases.tsv" }
+        require(name.matches(Regex("$language-[0-9]+\\.wav")) && hash.matches(Regex("[0-9a-f]{64}")))
+        val file = File(directory, name)
+        assertEquals("Fixture integrity: $name", hash, sha256(file))
+        val words = reference.normalizedWords()
+        assertEquals("Normalized reference words: $name", count.toInt(), words.size)
+        val wave = WaveReader.readWave(file.path)
+        assertEquals(AudioCapture.SAMPLE_RATE, wave.sampleRate)
+        BenchmarkCase(language, name, words, wave.samples)
+    }
+    assertEquals("Duplicate fixture", cases.size, cases.map(BenchmarkCase::name).distinct().size)
+    assertEquals("Fixture counts must match benchmarkCases exactly", expected,
+        cases.groupingBy(BenchmarkCase::language).eachCount())
+    return cases
+}
+
+private fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.forEachBlock { bytes, count -> digest.update(bytes, 0, count) }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
 // The same normalization is applied to references and transcripts: NFC, lowercase, letters, marks and digits.

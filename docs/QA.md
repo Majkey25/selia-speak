@@ -4825,6 +4825,73 @@ The debug APK SHA-256 was
 The tests used the unmodified microphone data and cover repeated playback
 on one phone. Live human dictation and battery discharge remain unmeasured.
 
+#### Routed editor coverage across 24 different recordings
+
+The Preview 33 source build routed the pinned 24-case FLEURS benchmark
+through the floating microphone on Huawei YAL-L21. It alternated English
+and Czech recordings with live preview on, English assigned to Zipformer,
+Czech assigned to Orukeet, and VoxLingua selecting routes. Both automatic
+fallback options and text cleanup were off.
+
+The phone played each clip through its speaker at media volume 10 of 15.
+The test capped playback gain at 10 dB and peak amplitude at 0.75. Android
+audio policy showed an active `VOICE_RECOGNITION` input on the built-in
+microphone during the test. The phone was on USB and had no active default
+network. The host retained complete case records for 14 clips before its
+first test session was interrupted. A fresh process covered the remaining
+10 and passed its assignment, insertion and Undo assertions.
+
+| Reference language | Assigned final route | Inserted | Text visible at Stop | Word edits on inserts | Median Stop to insert |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| English | 11/12 | 12/12 | 10/12 | 115/260 | 1.009 s |
+| Czech | 9/12 | 9/12 | 7/12 | 56/138 | 2.113 s |
+
+Undo restored the exact editor text and caret after all 21 insertions.
+VoxLingua classified one English recording as Czech and the Czech route
+inserted a result with 20 edits in 20 reference words. Three Czech
+recordings ended with unassigned Slovenian, Slovak and Polish labels.
+Those cases restored the original editor without insertion. Two had
+provisional text before Stop. Counting the 52 missing reference words
+as deletions gives 223 edits over all 450 reference words.
+
+Five selected clips also ran as paced PCM on the same phone and through
+the same editor and settings. Undo passed after every digital insertion.
+The test reported one failed assignment after checking all five.
+
+| Fixture | Acoustic final label and edits | Digital final label and edits |
+| --- | --- | --- |
+| `en-2074231104398719826.wav` | `en`, 11/18 | `en`, 5/18 |
+| `en-13070914954918539330.wav` | `cs`, 20/20 | `en`, 6/20 |
+| `cs-4844243567685415206.wav` | `sl`, no insertion | `sl`, no insertion |
+| `cs-10536307417697686214.wav` | `sk`, no insertion | `cs`, 11/21 |
+| `cs-8367686648003318435.wav` | `pl`, no insertion | `cs`, 7/15 |
+
+Three acoustic routing failures disappeared with direct PCM. The Czech
+clip labeled Slovenian reproduced the refusal on both paths. These
+five comparisons were selected from the acoustic observations.
+
+The debug APK SHA-256 was
+`42da23985f252a71999be3eeb6ca8f6c597583776b17561cb4d30bd2f79e4a69`.
+The shared test APK for the remaining ten cases and the digital control
+was `e1a1f1c0d8cacfb7f138ece1f2957af1c813f809b391314f7a4859f80aed2b4b`.
+These controlled male read-speech recordings cover one acoustic setup,
+one editor and one phone. They do not measure spontaneous dictation,
+cleanup, other editors or unplugged battery use.
+
+Stage `files/asr-benchmark` using the pinned [model measurement
+fixtures](#comparable-czech-and-english-model-measurements).
+The TSV reference column uses the original transcript from column three
+of each FLEURS row. Write UTF-8 with LF and a final newline to reproduce
+the pinned manifest. The test checks the manifest and each WAV hash.
+Use `routedCorpusFixtures` with comma-separated WAV basenames to replay
+specific cases. `routedPcmReplay true` feeds the same scaled WAV samples
+through the live stream without speaker playback.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpus true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_corpus '
+```
+
 #### Short English opening with Zipformer
 
 On the Huawei, the pinned 57-clip detector probe labeled 18/24 English

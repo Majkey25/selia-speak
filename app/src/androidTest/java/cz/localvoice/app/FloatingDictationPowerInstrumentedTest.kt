@@ -1474,6 +1474,7 @@ class FloatingDictationPowerInstrumentedTest {
         val rejectStopPreview = previewAfterStop && auditArguments.getString("rejectStopPreviewOverlay") == "true"
         require(!rejectStopPreview || !delayPreviewWrite)
         val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
+        val routedCorpus = auditArguments.getString("routedOverlayCorpus") == "true"
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
@@ -1492,9 +1493,13 @@ class FloatingDictationPowerInstrumentedTest {
         val contextualReplay = contextualFixture && auditArguments.getString("contextualOverlay") == "true"
         require(!replayRoutingAudio || contextualReplay || continuousBilingual || routed &&
             (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
-            shortMixedBatch || finalRouteChange || reverseRouteChange ||
+            shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
+        if (routedCorpus) {
+            require(routed && !routedSoak && !finalRouteChange && !reverseRouteChange &&
+                config.routes.keys == setOf("cs", "en") && !config.semanticEnabled)
+        }
         if (routedSoak) {
             require(routed && !replayRoutingAudio && config.routes.keys == setOf("cs", "en") &&
                 config.routes.values.toSet().size == 2 && !config.semanticEnabled)
@@ -1719,7 +1724,7 @@ class FloatingDictationPowerInstrumentedTest {
                     acousticRoute?.cancel()
                 }
             }
-            val provisionalWords = if (routedSoak) {
+            val provisionalWords = if (routedSoak || routedCorpus) {
                 automation.windows.focusedTestEditor(context.packageName)?.let(::insertedWords)
             } else null
             val previewHasEnglishOpening = if (finalRouteChange) {
@@ -1861,8 +1866,13 @@ class FloatingDictationPowerInstrumentedTest {
                     automation.awaitControl(startLabel, if (cleanup) 90_000 else 30_000)
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor)
-                    if (diagnoseAcousticPreview && restored(editor)) {
+                    if ((diagnoseAcousticPreview || routedCorpus) && restored(editor)) {
                         automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
+                        if (routedCorpus) {
+                            Log.i("SeliaSpeakQA", "routed_corpus fixture=$language committed=false " +
+                                "any_preview=${!provisionalWords.isNullOrBlank()} editor_preserved=true " +
+                                "ref_words=${routedReference.split(' ').size} stop_ms=${SystemClock.elapsedRealtime() - ending}")
+                        }
                         Log.i("SeliaSpeakQA", "routed_overlay stage=no_handoff_commit fixture=$language " +
                             "editor_unchanged=true stop_to_ready_ms=${SystemClock.elapsedRealtime() - ending}")
                         routedMismatches += language
@@ -1887,6 +1897,14 @@ class FloatingDictationPowerInstrumentedTest {
                         } else matchesFinal(words)
                     })
                 val commitMs = SystemClock.elapsedRealtime() - ending
+                if (routedCorpus) {
+                    val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                    val words = insertedWords(editor).trim()
+                    val expected = checkNotNull(routedReference)
+                    Log.i("SeliaSpeakQA", "routed_corpus fixture=$language committed=true " +
+                        "any_preview=${!provisionalWords.isNullOrBlank()} stop_ms=$commitMs " +
+                        "ref_words=${expected.split(' ').size} edits=${wordEdits(expected, words)}")
+                }
                 if (finalRouteChange) {
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor)
@@ -1963,7 +1981,14 @@ class FloatingDictationPowerInstrumentedTest {
                 } else undo.click()
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-            if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
+            if (routingLogAfterEnd != null) {
+                val matched = automation.awaitRoutingLog(logStart, routingLogAfterEnd,
+                    timeoutMs = if (routedCorpus) 800 else 5_000, required = !routedCorpus)
+                if (routedCorpus) {
+                    Log.i("SeliaSpeakQA", "routed_corpus fixture=$language route_matched=$matched undo_restored=true")
+                    if (!matched) routedMismatches += "${language}_route"
+                }
+            }
             if (language == "cs_short_fallback" && expectEarlyFallbackOpen) {
                 automation.awaitRoutingLog(logStart, "final VoxLingua with Orukeet open language=cs")
             }
@@ -1990,6 +2015,28 @@ class FloatingDictationPowerInstrumentedTest {
             if (fallbackPreviewProbe != null) {
                 Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language total_cpu_ms=${Process.getElapsedCpuTime() - initialCpu}")
             }
+        }
+
+        suspend fun recordCorpus() {
+            val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark"))
+            val alternating = cases.filter { it.language == "en" }.zip(cases.filter { it.language == "cs" })
+            val ordered = alternating.flatMap { (english, czech) -> listOf(english, czech) }
+            val requested = auditArguments.getString("routedCorpusFixtures")?.split(',')
+            val fixtures = if (requested == null) ordered else ordered.filter { it.name in requested }
+            require(fixtures.isNotEmpty() && (requested == null || fixtures.size == requested.size)) {
+                "routedCorpusFixtures must list distinct filenames from the pinned manifest"
+            }
+            for (case in fixtures) {
+                val peak = case.samples.maxOf { kotlin.math.abs(it) }
+                require(peak > 0f)
+                val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
+                val audio = FloatArray(case.samples.size) { case.samples[it] * gain }
+                val model = config.routes.getValue(case.language)
+                record(case.name, audio, stopLabel, matches = String::isNotBlank, previewExpected = false,
+                    routedReference = case.reference.joinToString(" "),
+                    routingLogAfterEnd = "final model=$model language=${case.language}")
+            }
+            check(routedMismatches.isEmpty()) { "Routed corpus missed assignments or insertions: $routedMismatches" }
         }
 
         suspend fun recordBatchRoute() {
@@ -2576,6 +2623,8 @@ class FloatingDictationPowerInstrumentedTest {
                     val reference = "after early nightfall the yellow lamp $czechReference"
                     auditRoutedCzechEnding(context, 1, reference, auditReplayModel()) { recordHandoff(it) }
                 } else recordHandoff()
+            } else if (routedCorpus) {
+                recordCorpus()
             } else {
                 suspend fun recordStandardCases() {
                     val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
