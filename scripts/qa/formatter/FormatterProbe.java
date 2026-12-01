@@ -196,7 +196,10 @@ public final class FormatterProbe {
                 }
                 text.append(word);
                 char mark = label.charAt(0);
-                if (mark != '0' && (done || WORDS.matcher(input.substring(position)).find())) {
+                Matcher next = WORDS.matcher(input).region(position, input.length());
+                boolean hasNext = next.find();
+                boolean marked = hasNext && ".,?!;:—–-…".indexOf(input.charAt(next.start())) >= 0;
+                if (mark != '0' && !marked && (done || hasNext)) {
                     if (mark == '-') text.append(' ');
                     text.append(mark);
                 }
@@ -208,6 +211,35 @@ public final class FormatterProbe {
     private static native long open(String model, int threads);
     private static native int[] classify(long session, int[] tokens);
     private static native void close(long session);
+
+    public static final class EditorFormatter implements AutoCloseable {
+        private final FormatterProbe tokenizer;
+        private long session;
+
+        public EditorFormatter(Path directory) throws IOException {
+            System.loadLibrary("selia_vox_lid");
+            try (DataInputStream table = new DataInputStream(new BufferedInputStream(
+                    Files.newInputStream(directory.resolve("tokenizer.pack"))))) {
+                tokenizer = new FormatterProbe(table);
+            }
+            session = open(directory.resolve("model_quantized.onnx").toString(), 2);
+            require(session != 0, "Could not open formatter");
+        }
+
+        public synchronized String apply(String input, boolean finished) {
+            if (session == 0 || input.length() > 200) return input;
+            List<Token> tokens = tokenizer.tokens(input.toLowerCase(Locale.ROOT));
+            if (tokens.size() > 64) return input;
+            int[] ids = tokens.stream().mapToInt(x -> x.id).toArray();
+            return tokenizer.format(input, finished, tokens, classify(session, ids));
+        }
+
+        @Override public synchronized void close() {
+            if (session == 0) return;
+            FormatterProbe.close(session);
+            session = 0;
+        }
+    }
 
     private static String decode(String encoded) {
         return new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);

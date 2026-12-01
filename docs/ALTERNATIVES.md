@@ -156,6 +156,60 @@ New-Item -ItemType Directory -Force .reference/tmp/formatter-proof
 pwsh -NoProfile -File scripts/qa/formatter/run.ps1 -Serial DEVICE -Directory .reference/tmp/formatter-proof -Python PATH_TO_PYTHON
 ```
 
+#### Live formatting in a separate Android editor
+
+The opt-in debug test runs the formatter and Orukeet inside the Selia Speak
+process. It drives the floating microphone in a focused native text field
+belonging to the separate instrumentation package. Both arms lowercase the
+first recognized letter and remove a trailing period at the test boundary.
+The control writes that hypothesis directly. The candidate runs the local
+formatter before writing, and checks the expected casing during recording
+and the final period after Stop. Recognized words must survive in both arms.
+Each arm verifies Stop and Undo, then starts another take and verifies Cancel.
+The caret and neighboring field are checked after each take.
+
+The Huawei YAL-L21 ran with no default network on USB power. On paced replay
+of the same PCM, two control pairs and one formatter pair completed.
+
+| Observation | Control, four takes | Formatter, two takes |
+| --- | ---: | ---: |
+| Tap to observed live insertion | 4.602 to 6.052 s | 4.718 and 5.698 s |
+| Formatting call | Under 1 ms | 29 and 33 ms |
+| Process PSS while listening with text in the editor | 824,860 to 850,249 KiB | 1,103,394 and 1,108,894 KiB |
+
+The live hypothesis kept the recognized words, including `napalované`.
+The elapsed preview includes recognizing the audio and observing the editor.
+The PSS values are individual samples of the complete app process. The
+formatter was loaded before recording. Two earlier replay attempts stopped
+before recording with the accessibility service still binding. In a separate
+candidate invocation after reinstalling the debug APK, it bound and both
+takes completed. The speaker-to-microphone invocation reached the external
+editor but timed out before recording while the service was binding.
+
+The tested debug APK hash was
+`2ef6c846e5045ad68d2b9f88f0c012da10a5cc724e80d203f812c2488fdbba35`.
+The instrumentation APK hash was
+`cb860165aeb0b6b117be8ee35272623767a622bf6983ffb8eb75ad382d426df2`.
+APK inspection found one copy of ONNX Runtime per ABI. Formatter JNI exports
+were present in the debug APK on both ABIs and absent from the release APK.
+
+Stage the pinned `cs-weekday.wav` from
+[the Czech acoustic test](QA.md#contextual-cleanup-through-the-floating-microphone)
+at `files/context-cleanup/cs-weekday.wav` inside the debug app. For the
+candidate, stage `model_quantized.onnx` and `tokenizer.pack`, prepared by the
+standalone probe above, at `files/formatting-probe/`. Install both debug
+APKs and Orukeet, then enable the service when the editor opens. On Huawei,
+the instrumented run starts with the service disabled. Keep a file snapshot
+of the debug app's preferences if interrupting an instrumented run, since
+the test restores the temporary settings when it returns.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e liveFormatterOverlay candidate -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#formatsLiveCzechInAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Set `liveFormatterOverlay` to `baseline` for the normalized control. Omit
+`routedPcmReplay` for the built-in speaker and microphone path.
+
 <details>
 <summary>Exact text cases</summary>
 

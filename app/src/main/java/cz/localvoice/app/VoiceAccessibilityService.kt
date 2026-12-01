@@ -334,6 +334,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             config, FieldDraft(original), DictationModelFiles(repository::acquireVerified),
             batchAudio, orukeetPreview,
         )
+        if (BuildConfig.DEBUG && livePreviewRequested && !config.semanticEnabled) {
+            running.formatterForTest = nextPreviewFormatterForTest.getAndSet(null)
+        }
         session = running
         hideUndo(clearSnapshot = true)
         try {
@@ -492,7 +495,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                 }
                 val finalText = if (running.config.semanticEnabled) finishCleanup(running, transcript, language, measure)
-                else transcript
+                else if (BuildConfig.DEBUG) running.formatterForTest?.let {
+                    withContext(Dispatchers.Default) { it(transcript, true) }
+                } ?: transcript else transcript
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
                 val raw = transcript.takeUnless { it == finalText }
@@ -637,11 +642,15 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun applyPreview(running: DictationSession, transcript: String? = null, cleanupLanguage: String? = null) {
+        val formatted = if (!BuildConfig.DEBUG || transcript == null) null else running.formatterForTest?.let {
+            if (session !== running || state != State.LISTENING || running.previewWritesBlocked) return
+            withContext(Dispatchers.Default) { it(transcript, false) }
+        }
         running.fieldWork.withLock {
             if (session !== running || state != State.LISTENING || running.previewWritesBlocked) return
             // A cleanup result can wait behind a raw write, which may have changed the hypothesis.
             val preview = if (transcript == null) running.cleanup.currentPreview() ?: return
-            else cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: transcript
+            else cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: formatted ?: transcript
             val applied = applyDraft(running, preview)
             if (session !== running || state != State.LISTENING) return
             if (applied == DraftWrite.REFUSED) {
@@ -2142,6 +2151,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val fieldWork = Mutex()
         var pendingWrite: PendingFieldWrite? = null
         var previewWritesBlocked = false
+        var formatterForTest: ((String, Boolean) -> String)? = null
         fun accepts(facts: FieldFacts): Boolean = pendingWrite?.accepts(facts) ?: draft.canRestore(facts)
         val input = Channel<ShortArray>(64)
         private val previewInput = AtomicReference(PreviewInput.OPEN)
@@ -2172,6 +2182,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     companion object {
         internal val nextReplayPcm16ForTest = AtomicReference<((ShortArray) -> Unit)?>(null)
+        internal val nextPreviewFormatterForTest = AtomicReference<((String, Boolean) -> String)?>(null)
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)

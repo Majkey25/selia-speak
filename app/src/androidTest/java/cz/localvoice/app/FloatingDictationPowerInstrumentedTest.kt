@@ -31,6 +31,7 @@ import android.widget.EditText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import cz.localvoice.formatqa.FormatterProbe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -50,6 +51,8 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.pow
 
 private const val LOOPBACK_ENGLISH_REFERENCE =
@@ -603,6 +606,167 @@ class FloatingDictationPowerInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("Orukeet overlay preview is opt-in", arguments.getString("orukeetOverlayPreview") == "true")
         checkDictationOverlay()
+    }
+
+    @Test
+    fun formatsLiveCzechInAnExternalEditor() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        val mode = args.getString("liveFormatterOverlay")
+        assumeTrue(mode != null)
+        require(mode in setOf("baseline", "candidate"))
+        val candidate = mode == "candidate"
+        val replay = args.getString("routedPcmReplay") == "true"
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val owner = instrumentation.context.packageName
+        check(owner != context.packageName)
+        check(UserSettings.accessibilityDisclosureAccepted(context))
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val fixture = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+            "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
+        val audio = FloatArray(AudioCapture.SAMPLE_RATE / 2) + fixture + FloatArray(AudioCapture.SAMPLE_RATE)
+        val settings = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val cancel = context.getString(R.string.cancel_recording)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val pssBefore = Debug.getPss()
+        fun restored(field: AccessibilityNodeInfo) = field.text.toString() == "Before After" &&
+            field.textSelectionStart == 7 && field.textSelectionEnd == 7
+        fun containsAtCaret(field: AccessibilityNodeInfo, text: String) =
+            field.text.toString() == "Before $text After" &&
+                field.textSelectionStart == 7 + text.length && field.textSelectionEnd == 7 + text.length
+        val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = settings.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                activeModelId = ModelCatalog.ORUKEET_MODEL_ID, language = null, enabled = true,
+                livePreview = true, routingEnabled = false, semanticEnabled = false,
+            ))
+            stored to checkNotNull(settings.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        var formatter: FormatterProbe.EditorFormatter? = null
+        try {
+            if (candidate) {
+                val directory = context.filesDir.resolve("formatting-probe")
+                val pinnedFiles = mapOf(
+                    "model_quantized.onnx" to "a732af171c17413f709d2a37550353cb92d0f07412fc5b7ed0cf7e34efa1ec57",
+                    "tokenizer.pack" to "c6239906a6dd3da379c0326f84085f7c80a33ca5c161ab5f0149933fd7d8d20a",
+                )
+                for ((name, hash) in pinnedFiles) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    directory.resolve(name).inputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                        }
+                    }
+                    check(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Unexpected $name" }
+                }
+                formatter = FormatterProbe.EditorFormatter(directory.toPath())
+                check(formatter.apply("přijdeš dnes večer ?", true) == "Přijdeš dnes večer ?")
+            }
+            val pssReady = Debug.getPss()
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(editor)
+            Log.i("SeliaSpeakQA", "live_formatter stage=waiting_for_service mode=$mode")
+            for (cancelTake in listOf(false, true)) {
+                val preview = AtomicReference<String?>(null)
+                val final = AtomicReference<String?>(null)
+                val formatMs = AtomicLong()
+                val transform: (String, Boolean) -> String = { transcript, finished ->
+                    // Lowercase the first letter to model a raw hypothesis before capitalization.
+                    val source = transcript.replaceFirstChar { it.lowercaseChar() }.trimEnd('.')
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val formatted = formatter?.apply(source, finished) ?: source
+                    val words = source.wordsOnly()
+                    check(formatted.wordsOnly() == words)
+                    if (words.startsWith("kácení ") && "napalovan" in words && "úter" in words) {
+                        if (candidate) {
+                            val capitalized = source.replaceFirstChar { it.uppercaseChar() }
+                            check(formatted == if (finished) "$capitalized." else capitalized) {
+                                "The formatter did not apply the expected Czech casing and sentence boundary"
+                            }
+                        }
+                        if (finished) final.set(formatted) else {
+                            formatMs.set((SystemClock.elapsedRealtimeNanos() - started) / 1_000_000L)
+                            preview.set(formatted)
+                        }
+                    }
+                    formatted
+                }
+                val complete = CompletableDeferred<Unit>()
+                val samples = if (replay) publicFixturePcm16(audio) else null
+                var offset = 0
+                val deliver: (ShortArray) -> Unit = { chunk ->
+                    val pcm = checkNotNull(samples)
+                    val count = minOf(chunk.size, pcm.size - offset)
+                    pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+                    chunk.fill(0, fromIndex = count)
+                    offset += count
+                    if (offset == pcm.size) complete.complete(Unit)
+                }
+                try {
+                    val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorMatches = ::restored)
+                    check(VoiceAccessibilityService.nextPreviewFormatterForTest.compareAndSet(null, transform))
+                    if (replay) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, deliver))
+                    val started = SystemClock.elapsedRealtime()
+                    automation.tap(ready)
+                    automation.awaitControl(stop, editorOwner = owner)
+                    val (listening, previewLatency) = coroutineScope {
+                        val observation = async {
+                            val control = automation.awaitControl(stop, 12_000L, editorOwner = owner, editorMatches = { field ->
+                                preview.get()?.let { containsAtCaret(field, it) } == true
+                            })
+                            control to (SystemClock.elapsedRealtime() - started)
+                        }
+                        withTimeout(audio.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) {
+                            if (replay) complete.await() else playPublicFixture(audio)
+                        }
+                        observation.await()
+                    }
+                    Log.i("SeliaSpeakQA", "live_formatter stage=preview mode=$mode cancel=$cancelTake " +
+                        "preview_ms=$previewLatency format_ms=${formatMs.get()} " +
+                        "before_pss=$pssBefore ready_pss=$pssReady preview_pss=${Debug.getPss()}")
+                    if (cancelTake) {
+                        automation.tap(automation.awaitControl(cancel, editorOwner = owner))
+                    } else {
+                        automation.tap(listening)
+                        val revert = automation.awaitControl(undo, 15_000L, editorOwner = owner, editorMatches = { field ->
+                            final.get()?.let { containsAtCaret(field, it) } == true
+                        })
+                        automation.tap(revert)
+                    }
+                    automation.awaitControl(start, editorOwner = owner, editorMatches = ::restored)
+                    val other = automation.windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                        .mapNotNull { it.root }.filter { it.packageName?.toString() == owner }
+                        .flatMap { it.findAccessibilityNodeInfosByViewId("android:id/input").asSequence() }.firstOrNull()
+                    check(other?.text?.toString() == "Unrelated field")
+                    Log.i("SeliaSpeakQA", "live_formatter stage=restored mode=$mode cancel=$cancelTake")
+                } finally {
+                    VoiceAccessibilityService.nextPreviewFormatterForTest.compareAndSet(transform, null)
+                    if (replay) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(deliver, null)
+                }
+            }
+        } finally {
+            context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
+            formatter?.close()
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (settings.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(settings.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
+                }
+            }
+        }
     }
 
     @Test
