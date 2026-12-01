@@ -1456,10 +1456,42 @@ Omit `routedPcmReplay` to play the same fixtures through the phone speaker.
 
 Add `-e lateLanguageCleanup true` to the paced replay to compare the same
 fixture with Qwen3 1.7B enabled. The check requires the entire bilingual
-text to reach the editor. In a Huawei run, cleanup retained the Czech
-ending with zero word edits but the committed text had 28 of 62 words,
-with 34 deletions. It took 49.933 s after Stop. The optional check remains
-open while cleanup can discard repeated dictated passages.
+text to reach the editor. Preview 13 took 49.933 s after Stop and committed
+28 of 62 words. The Czech ending matched. Two full English copies were absent.
+
+#### Keeping repeated sentences during cleanup
+
+On the Huawei YAL-L21, the direct native check decoded the same pinned
+English and Czech audio with Orukeet. Both runs started with the same 62 words.
+Qwen3 1.7B returned the same `append` edit with 28 words on both builds.
+Preview 13 applied that edit. The updated build compared whole sentences
+and retained all 62 words because dropping identical consecutive copies
+was the edit's only change. There was no second model call in that case.
+The two edit observations on the already initialized model were 21.682 s
+and 21.795 s. Both runs passed a whole-draft reset with prior text, a Czech
+correction to the draft tail, and a literal `/stop` that kept the previous draft.
+
+The check uses exact sentence text after trimming whitespace. It covers
+identical adjacent sentences in shortened ordinary append edits. It can miss
+repetitions with different punctuation or wording, or edits that also
+change other words. Both runs used USB power and no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e repeatedBilingualCleanup true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#preservesRepeatedPhrasesDuringBilingualCleanup' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The paced floating-microphone replay also passed with cleanup enabled.
+Zipformer showed English text after 6.016 s. At Stop, VoxLingua detected
+Czech in the ending and the app switched to automatic Orukeet. All 62 words
+reached the editor with zero word edits after 49.186 s. The same fixture with
+cleanup off committed all 62 words after 7.718 s. The English-only control
+stayed on Zipformer and matched all 68 words. Undo restored the text and
+caret in all three editor runs. The tests restored the prior APKs and settings.
+
+Updated debug app SHA-256
+`9605ac94483b4273ca786c4b7f89ed628e1938c82e28b09376fb12134a291e6a`.
+Debug test APK SHA-256
+`9a30de51c7817dba88cd4ff391eda79fba7dd532a6f091d4ed34bab23e3f89da`.
 
 #### Selecting one model for Czech and English
 

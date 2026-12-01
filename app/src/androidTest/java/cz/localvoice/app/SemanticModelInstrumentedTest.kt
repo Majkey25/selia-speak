@@ -49,6 +49,64 @@ import java.util.concurrent.atomic.AtomicLong
 @RunWith(AndroidJUnit4::class)
 class SemanticModelInstrumentedTest {
     @Test
+    fun preservesRepeatedPhrasesDuringBilingualCleanup() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("repeatedBilingualCleanup") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+            for (index in indices) this[index] *= CZECH_LOOPBACK_GAIN
+        }
+        val gap = FloatArray(AudioCapture.SAMPLE_RATE * 13 / 10)
+        val pcm = publicFixturePcm16(english + gap + english + gap + english + gap + czech)
+        val audio = FloatArray(pcm.size) { pcm[it] / 32_768f }
+        val bounds = checkNotNull(SpeechGate().findSpeechRange(audio, AudioCapture.SAMPLE_RATE))
+        val speech = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val raw = DictationModelFiles(repository::acquireVerified).use { files ->
+            checkNotNull(DictationRecognition(context).recognizeBatch(RecognitionChoice(speech, null), files::verify) {
+                CapturedSpeech(audio, bounds)
+            }.result).text
+        }
+        val expected = "${("$ENGLISH_REFERENCE ").repeat(3)}$CZECH_REFERENCE".wordsOnly()
+        assertEquals(expected, raw.wordsOnly())
+        Log.i("SeliaSpeakQA", "cleanup_repeat public_asr=$raw")
+        data class Trial(val name: String, val previous: String, val input: String, val language: String, val expected: String)
+        val trials = listOf(
+            Trial("bilingual", "", raw, "", expected),
+            Trial("reset", "The invoice is already paid.", "Discard all of that and just write OK.", "en", "ok"),
+            Trial("tail", "Schůzka je v pět.", "Vlastně v šest.", "cs", "schůzka je v šest"),
+            Trial("literal", "Please keep the current draft.", "Write exactly \"/stop\".", "en", "Please keep the current draft. /stop"),
+        )
+        val model = ModelCatalog.semanticModels.single { it.id == "qwen3-17b-editing" }
+        val config = SemanticEngine.draftConversationConfigFor(model)
+        val failures = mutableListOf<String>()
+        checkNotNull(repository.acquireVerified(model)).use {
+            val cache = checkNotNull(repository.semanticCacheDirectory(model)).apply { mkdirs() }
+            Engine(EngineConfig(
+                modelPath = repository.file(model, "model.litertlm").path,
+                backend = Backend.GPU(), maxNumTokens = 4_096, cacheDir = cache.path,
+            )).use { engine ->
+                engine.initialize()
+                for (trial in trials) {
+                    val start = SystemClock.elapsedRealtime()
+                    val output = SemanticDraft.edit(trial.previous, trial.input, trial.language) { json ->
+                        engine.createConversation(config).use { it.generateText(json) }.also { rawResponse ->
+                            Log.i("SeliaSpeakQA", "cleanup_repeat case=${trial.name} response=$rawResponse")
+                        }
+                    }
+                    val actual = if (trial.name == "literal") output else output.wordsOnly()
+                    val matches = actual == trial.expected
+                    if (!matches) failures += trial.name
+                    Log.i("SeliaSpeakQA", "cleanup_repeat case=${trial.name} matched=$matches " +
+                        "wall_ms=${SystemClock.elapsedRealtime() - start} words=${output.wordsOnly().split(' ').size}")
+                }
+            }
+        }
+        assertTrue("Cleanup changed the expected text in $failures", failures.isEmpty())
+    }
+
+    @Test
     fun comparesCleanupEngineReuseAcrossDictations() = runBlocking<Unit>(Dispatchers.Default) {
         val mode = InstrumentationRegistry.getArguments().getString("cleanupReuseProbe")
         assumeTrue(mode == "reopen" || mode == "retain")

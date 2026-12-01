@@ -407,8 +407,14 @@ object SemanticDraft {
     ): String {
         val editRequest = request(previousDraft, spokenInput, language)
         val first = parseResponse(generate(editRequest.json))
+        fun applyEdit(fields: Map<String, String>): String {
+            if (fields.getValue("op") == "append" && dropsOnlyRepeatedSentences(spokenInput, fields.getValue("text"))) {
+                return apply(editRequest, fields + ("text" to spokenInput.trim()))
+            }
+            return apply(editRequest, fields)
+        }
         if (previousDraft.isEmpty() || first.getValue("op") != "replace_draft") {
-            return apply(editRequest, first)
+            return applyEdit(first)
         }
 
         // A whole-draft reset must be recognizable from the spoken instruction alone.
@@ -419,7 +425,7 @@ object SemanticDraft {
         fun echoesInput(text: String) = text.trim().removeSuffix(".") == spoken
         val echoedInput = echoesInput(proposedText)
         if (confirmed.getValue("op") == "append" && !echoedInput && confirmedText.isNotBlank() && confirmedText == proposedText) {
-            return apply(editRequest, confirmed)
+            return applyEdit(confirmed)
         }
         val sameReplacement = (confirmedText.isEmpty() && proposedText.isEmpty()) ||
             (confirmedText.isNotBlank() && proposedText.isNotBlank() &&
@@ -429,6 +435,31 @@ object SemanticDraft {
             "Local editing could not confirm the draft replacement"
         }
         return apply(editRequest, if (echoedInput) confirmed else first)
+    }
+
+    // An ordinary append must keep repeated sentences unless the edit changes other dictated text.
+    private fun dropsOnlyRepeatedSentences(spoken: String, edited: String): Boolean {
+        if (edited.isBlank() || spoken.length <= edited.length) return false
+        val sentences = BreakIterator.getSentenceInstance(Locale.ROOT)
+        fun split(text: String): List<String> = buildList {
+            sentences.setText(text)
+            var start = sentences.first()
+            var end = sentences.next()
+            while (end != BreakIterator.DONE) {
+                add(text.substring(start, end).trim())
+                start = end
+                end = sentences.next()
+            }
+        }
+        val original = split(spoken)
+        val proposal = split(edited)
+        if (original.size <= proposal.size) return false
+        var index = 0
+        for (sentence in original) {
+            if (sentence == proposal.getOrNull(index)) index++
+            else if (index == 0 || sentence != proposal[index - 1]) return false
+        }
+        return index == proposal.size
     }
 
     fun apply(request: SemanticDraftRequest, response: String): String = apply(request, parseResponse(response))

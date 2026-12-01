@@ -76,6 +76,43 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun appendPreservesWholeRepeatedSentencesWhenNothingElseChanged() = runBlocking<Unit> {
+        val english = "Close the door, please."
+        val czech = "Klíče zůstanou v kuchyni."
+        val spoken = "$english $english $english $czech $czech"
+        val previous = "Připomínka:"
+        val edited = "$english $czech"
+
+        val result = SemanticDraft.edit(previous, spoken, "") {
+            JSONObject().put("op", "append").put("text", edited).toString()
+        }
+
+        assertEquals("$previous $spoken", result)
+    }
+
+    @Test
+    fun repeatedSentenceCheckLeavesOtherEditsAlone() = runBlocking<Unit> {
+        val repeated = "Close the door. Close the door."
+        for ((input, edited) in listOf(
+            "I, I think we should leave." to "I think we should leave.",
+            "$repeated Keep that sentence only once." to "Close the door.",
+            "Close the door. Leave the keys. Close the door." to "Close the door. Leave the keys.",
+            "$repeated Leave the keys." to "Close the door. Leave the keys!",
+        )) {
+            val result = SemanticDraft.edit("", input, "en") {
+                JSONObject().put("op", "append").put("text", edited).toString()
+            }
+            assertEquals(edited, result)
+        }
+        assertEquals("OK", SemanticDraft.edit("", "$repeated Discard that and write OK.", "en") {
+            """{"op":"replace_draft","text":"OK"}"""
+        })
+        assertEquals("Close the door.", SemanticDraft.edit("Leave the door open.", repeated, "en") {
+            """{"op":"replace_tail","text":"Close the door."}"""
+        })
+    }
+
+    @Test
     fun wholeDraftReplacementUsesAnIndependentCheckWithoutSendingTheDraft() = runBlocking<Unit> {
         val previous = "Please keep the current draft."
         data class Case(
