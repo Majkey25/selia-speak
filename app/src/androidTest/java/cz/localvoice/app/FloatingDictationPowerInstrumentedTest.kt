@@ -615,10 +615,21 @@ class FloatingDictationPowerInstrumentedTest {
         val candidate = mode == "candidate"
         val replay = args.getString("routedPcmReplay") == "true"
         val longReplay = args.getString("longFormatterOverlay") == "true"
+        val cleanupHandoff = args.getString("formatterCleanupHandoff") == "true"
         require(!longReplay || candidate && replay)
+        require(!cleanupHandoff || candidate && replay && !longReplay)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val repository = ModelRepository(context)
+        if (cleanupHandoff) {
+            val cleanup = requireNotNull(ModelCatalog.byId(ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID))
+            val speech = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+            val memory = ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+            check(repository.isInstalled(cleanup) && !ModelCatalog.allowsLiveCleanup(speech, cleanup, memory.totalMem)) {
+                "This check needs Orukeet to defer the installed cleanup model until Stop."
+            }
+        }
         if (candidate && args.getString("installFormatterFixture") == "true") {
             check(ModelCatalog.formatter.files.all { repository.file(ModelCatalog.formatter, it.name).length() == it.size }) {
                 "Stage the pinned formatter files before local fixture installation."
@@ -645,6 +656,7 @@ class FloatingDictationPowerInstrumentedTest {
         val stop = context.getString(R.string.dictation_finish)
         val cancel = context.getString(R.string.cancel_recording)
         val undo = context.getString(R.string.undo_last_insertion)
+        val originalAction = context.getString(R.string.use_raw_transcript)
         val pssBefore = Debug.getPss()
         fun restored(field: AccessibilityNodeInfo) = field.text.toString() == "Before After" &&
             field.textSelectionStart == 7 && field.textSelectionEnd == 7
@@ -653,9 +665,11 @@ class FloatingDictationPowerInstrumentedTest {
                 field.textSelectionStart == 7 + text.length && field.textSelectionEnd == 7 + text.length
         val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
             val stored = settings.getString(SpeakSettings.CONFIGURATION_KEY, null)
-            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+            val config = SpeakSettings.load(context)
+            SpeakSettings.save(context, config.copy(
                 activeModelId = ModelCatalog.ORUKEET_MODEL_ID, language = null, enabled = true,
-                livePreview = true, routingEnabled = false, semanticEnabled = false,
+                livePreview = true, routingEnabled = false, semanticEnabled = cleanupHandoff,
+                semanticModelId = if (cleanupHandoff) ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID else config.semanticModelId,
             ))
             stored to checkNotNull(settings.getString(SpeakSettings.CONFIGURATION_KEY, null))
         }
@@ -666,13 +680,14 @@ class FloatingDictationPowerInstrumentedTest {
             automation.serviceInfo = info
             context.startActivity(editor)
             Log.i("SeliaSpeakQA", "live_formatter stage=waiting_for_service mode=$mode")
-            for (cancelTake in listOf(false, true)) {
+            for (cancelTake in if (cleanupHandoff) listOf(false) else listOf(false, true)) {
                 val longTake = longReplay && !cancelTake
                 val audio = if (longTake) FloatArray(8 * phraseAudio.size) { phraseAudio[it % phraseAudio.size] }
                     else phraseAudio
                 val audioMs = audio.size * 1_000L / AudioCapture.SAMPLE_RATE
                 val preview = AtomicReference<String?>(null)
                 val final = AtomicReference<String?>(null)
+                val finalOriginal = AtomicReference<String?>(null)
                 fun matchesFormat(field: AccessibilityNodeInfo, expected: String?, finished: Boolean): Boolean {
                     if (expected == null) return false
                     if (!longTake) return containsAtCaret(field, expected)
@@ -689,7 +704,10 @@ class FloatingDictationPowerInstrumentedTest {
                         val expected = if (candidate) source.replaceFirstChar { it.uppercaseChar() }.let {
                             if (finished) "$it." else it
                         } else source
-                        if (finished) final.set(expected) else preview.set(expected)
+                        if (finished) {
+                            finalOriginal.set(transcript)
+                            final.set(expected)
+                        } else preview.set(expected)
                     }
                     source
                 }
@@ -730,9 +748,18 @@ class FloatingDictationPowerInstrumentedTest {
                     if (cancelTake) {
                         automation.tap(automation.awaitControl(cancel, editorOwner = owner))
                     } else {
+                        val stoppedAt = SystemClock.elapsedRealtime()
                         automation.tap(listening)
+                        if (cleanupHandoff) {
+                            val useOriginal = automation.awaitControl(originalAction, 12_000L, editorOwner = owner,
+                                editorMatches = { field -> matchesFormat(field, final.get(), finished = true) })
+                            Log.i("SeliaSpeakQA", "live_formatter stage=formatted_while_cleanup_pending " +
+                                "stop_to_formatted_ms=${SystemClock.elapsedRealtime() - stoppedAt}")
+                            automation.tap(useOriginal)
+                        }
                         val revert = automation.awaitControl(undo, 15_000L, editorOwner = owner, editorMatches = { field ->
-                            matchesFormat(field, final.get(), finished = true)
+                            if (cleanupHandoff) finalOriginal.get()?.let { containsAtCaret(field, it) } == true
+                            else matchesFormat(field, final.get(), finished = true)
                         })
                         automation.tap(revert)
                     }

@@ -20,12 +20,12 @@ internal class SessionTextFormatting(private val context: Context, private val r
 
     suspend fun prepare() = withContext(Dispatchers.Default) { work.withLock { prepareLocked() } }
 
-    suspend fun format(text: String, finished: Boolean): String {
+    suspend fun format(text: String, finished: Boolean, prepareIfNeeded: Boolean = true): String {
         if (text.isBlank()) return text
         return withContext(Dispatchers.Default) {
             val caller = currentCoroutineContext()
             work.withLock {
-                prepareLocked()
+                if (prepareIfNeeded) prepareLocked()
                 try {
                     model?.apply(text, finished) { caller.ensureActive() } ?: text
                 } catch (error: CancellationException) {

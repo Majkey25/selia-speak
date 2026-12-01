@@ -204,8 +204,11 @@ the pending insertion. Reopening the keyboard can show Undo for the remainder
 of its original eight-second window.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
-the visible draft while cleanup runs. The recording preview and this draft
-both use the same target checks. If the editor refuses a live write and a
+the visible draft while cleanup runs. If a matching contextual edit is
+unavailable, the formatter already used during recording can update the draft
+with final punctuation before it closes. **Use original transcript** inserts
+the unchanged recognition result. Both previews use the same target checks.
+If the editor refuses a live write and a
 fresh read confirms the same field, text and selection, capture continues
 without further preview writes. Stop still processes and inserts the final
 transcript using the normal target checks.

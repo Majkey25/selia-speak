@@ -337,7 +337,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 SessionTextFormatting(this, repository)
             } else null,
         )
-        if (BuildConfig.DEBUG && livePreviewRequested && !config.semanticEnabled) {
+        if (BuildConfig.DEBUG && livePreviewRequested) {
             running.formatterInputForTest = nextFormatterInputForTest.getAndSet(null)
         }
         session = running
@@ -485,10 +485,29 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val language = result.language ?: recognition.choice.language.orEmpty()
                 if (running.config.semanticEnabled && running.config.livePreview && !running.previewWritesBlocked &&
                     !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
+                    // Finish the preview with the loaded formatter before starting final cleanup.
+                    val keepOriginal = checkNotNull(running.keepOriginal)
+                    val formatted = if (!keepOriginal.isCompleted && running.formatting != null &&
+                        running.cleanup.previewText(transcript, language) == null) {
+                        coroutineScope {
+                            val formatting = async {
+                                formatTranscript(running, transcript, language, finished = true, prepareIfNeeded = false)
+                            }
+                            select {
+                                keepOriginal.onAwait {
+                                    formatting.cancel()
+                                    transcript
+                                }
+                                formatting.onAwait { it }
+                            }
+                        }
+                    } else transcript
                     val previewWrite = running.fieldWork.withLock {
                         if (session !== running || running.keepOriginal?.isCompleted == true) return@withLock null
-                        val preview = running.cleanup.previewText(transcript, language)
-                        if (preview.isBlank()) null else applyDraft(running, preview)
+                        val edited = running.cleanup.previewText(transcript, language)
+                        val preview = edited ?: formatted
+                        if (preview.isBlank()) null else applyDraft(running, preview,
+                            formattingFallback = transcript.takeIf { edited == null && formatted != transcript })
                     }
                     coroutineContext.ensureActive()
                     if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=post_stop_write result=$previewWrite")
@@ -659,10 +678,12 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private suspend fun formatTranscript(
         running: DictationSession, transcript: String, language: String?, finished: Boolean,
+        prepareIfNeeded: Boolean = true,
     ): String {
         val input = if (BuildConfig.DEBUG) running.formatterInputForTest?.invoke(transcript, finished) ?: transcript
         else transcript
-        return if (supportsFormatting(language)) running.formatting?.format(input, finished) ?: input else input
+        return if (supportsFormatting(language)) running.formatting?.format(input, finished, prepareIfNeeded) ?: input
+        else input
     }
 
     private suspend fun applyPreview(

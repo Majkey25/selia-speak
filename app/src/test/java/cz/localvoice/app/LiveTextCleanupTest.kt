@@ -152,8 +152,8 @@ class LiveTextCleanupTest {
 
         assertEquals(listOf("Meet Jana tomorrow"), published)
         assertEquals("Meet Jana tomorrow morning", cleanup.previewText("meet jana tomorrow morning", "en"))
-        assertEquals("meet janacek tomorrow", cleanup.previewText("meet janacek tomorrow", "en"))
-        assertEquals("meet jana tomorrow", cleanup.previewText("meet jana tomorrow", "cs"))
+        assertNull(cleanup.previewText("meet janacek tomorrow", "en"))
+        assertNull(cleanup.previewText("meet jana tomorrow", "cs"))
 
         cleanup.stopPreviews()
         cleanup.finish("meet jana tomorrow never mind just write okay", "en")

@@ -52,8 +52,8 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
         return active
     }
 
-    fun previewText(transcript: String, language: String): String =
-        completed?.preview(Request(transcript, language)) ?: transcript
+    fun previewText(transcript: String, language: String): String? =
+        completed?.preview(Request(transcript, language))
 
     fun currentPreview(): String? {
         if (previewsStopped || closed) return null

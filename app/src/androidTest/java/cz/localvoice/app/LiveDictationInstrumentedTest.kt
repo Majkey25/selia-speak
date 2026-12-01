@@ -129,7 +129,7 @@ class LiveDictationInstrumentedTest {
                                             if (partial.isNotBlank() && partial != previous) {
                                                 withContext(Dispatchers.Main.immediate) {
                                                     if (offered == 0) firstPreviewMs = SystemClock.elapsedRealtime() - replayStart
-                                                    write(updates.previewText(partial, "en"))
+                                                    write(updates.previewText(partial, "en") ?: partial)
                                                     rawWrites++
                                                     if (worker != null && !finalOnly) updates.offer(partial, "en")
                                                     offered++

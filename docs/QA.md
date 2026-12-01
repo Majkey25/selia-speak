@@ -7937,6 +7937,29 @@ and Orukeet, grant microphone access, and set audible media volume.
 adb -s DEVICE shell am instrument -w -e microphoneCaptureRates true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesMicrophoneCaptureRates' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Formatting during the wait for contextual cleanup
+
+On the offline Huawei YAL-L21, the floating microphone used direct Orukeet
+with the Horizon formatter and Qwen3 1.7B enabled. Qwen's live edits are
+deferred on this device. The test replays the pinned Czech PCM at the
+capture boundary and lowercases the recognition hypothesis and removes its
+final period to isolate formatting.
+
+The external editor showed the capitalized preview while listening. It
+held the capitalized text with the final period 629 ms after Stop while
+**Use original transcript** was available. Choosing it inserted the exact
+recognition result. Undo restored the previous text and caret, and the
+second field stayed unchanged. This check covers the editor handoff and
+original transcript. The test used USB power and bypassed the microphone.
+It did not wait for a contextual correction.
+
+Stage the pinned `context-cleanup/cs-weekday.wav` and install the models
+above. Enable the microphone permission and accessibility service.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e liveFormatterOverlay candidate -e formatterCleanupHandoff true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#formatsLiveCzechInAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing
