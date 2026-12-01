@@ -1892,9 +1892,35 @@ in both cases. In the paired debug runs, Stop to insertion went from 1.01 to
 5.97 seconds for the mixed recording and from 0.90 to 1.03 seconds for the
 control.
 
+Two debug timing runs on the same offline Huawei measured 6.042 to 6.196 s
+from Stop to insertion for the mixed PCM replay. Language routing took 626
+to 645 ms, verifying the Orukeet files took 729 to 780 ms, opening the
+recognizer took 2,845 to 2,867 ms, and decoding 12.620 s of audio took 1,272
+to 1,277 ms. The English control reused its Zipformer transcript and inserted
+after 1.017 to 1.097 s. Routing took 637 to 719 ms on that path. These are
+wall times. The phase logs start after the native-work lock and end before
+recognizer close and editor insertion. In the repeat with both counters, the
+mixed and English tails passed 34,880 and 45,760 samples to VoxLingua,
+respectively, matching their gated routing spans.
+
+At media volume 10 of 15, one microphone capture gave `km` on both preview
+checks and failed to show the expected preview. A separate capture checked the
+editor through Stop. Android audio policy reported an active 16 kHz
+`VOICE_RECOGNITION` client on the built-in microphone. The mixed stimulus
+reported `su`, `fo`, then `no` on the first, retry, and final opening checks.
+The English control reported `ar` on all three. No configured route matched.
+Both recordings left the original editor text and caret intact, with no
+insertion or Undo. The test failed the preview, final insertion, and
+short-tail assertions.
+The same-device speaker loopback remains unverified for this handoff. These
+results leave the source of the inconsistent microphone signal open.
+
 Stage `parakeet-en.wav` in `files` and `cs-weekday.wav` in
 `files/context-cleanup`, using the pinned hashes in the test. This test uses
-device inference and editor actions with injected PCM.
+device inference and editor actions with injected PCM. Omit `routedPcmReplay`
+for the speaker-to-microphone run. The debug test reports both the gated
+routing length and the samples passed to VoxLingua. Both must be at least two
+and less than three seconds for this fixture.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e shortLateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner

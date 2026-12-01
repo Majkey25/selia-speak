@@ -2,6 +2,7 @@ package cz.localvoice.app
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +130,7 @@ internal class DictationRecognition(
         verifyModel: suspend (ModelSpec) -> Unit,
         awaitAudio: suspend (LocalRecognizer) -> CapturedSpeech?,
     ): SessionRecognition = nativeWork.withLock {
-        transcribe(choice, verifyModel, awaitAudio)
+        transcribe(choice, verifyModel, awaitAudio = awaitAudio)
     }
 
     // The preview worker holds nativeWork for this stream.
@@ -254,6 +255,8 @@ internal class DictationRecognition(
 
         return withContext(Dispatchers.Default) {
             nativeWork.withLock {
+                val measure = BuildConfig.DEBUG && observeFinalTailForTest != null
+                val routingStarted = if (measure) SystemClock.elapsedRealtime() else 0L
                 val choice = if (routingRange != null) {
                     suspend fun resolve(detect: suspend (FloatArray) -> String?): RecognitionChoice {
                         val opening = chooseRoute(config, samples, routingRange, previewLanguage, detect)
@@ -277,6 +280,8 @@ internal class DictationRecognition(
                         }
                     }
                 } else preview?.choice ?: selectModel(config, null)
+                if (measure) Log.d("SeliaSpeakRouting", "final routing timing model=${choice.model.id} " +
+                    "route_ms=${SystemClock.elapsedRealtime() - routingStarted} reused=${reusable?.choice == choice}")
                 if (reusable != null && reusable.choice == choice) return@withLock reusable
                 if (config.semanticEnabled && !allowsLiveCleanup(config, choice.model)) retireLiveCleanup()
                 val quiet = if (quietWindow != null && quietWindow.first < bounds.audio.first) {
@@ -306,7 +311,7 @@ internal class DictationRecognition(
                     val start = (bounds.audio.first - ORUKEET_HANDOFF_LEAD_SAMPLES).coerceAtLeast(0)
                     bounds.copy(audio = start..bounds.audio.last)
                 } else bounds
-                transcribe(choice, verifyModel) { CapturedSpeech(samples, decodeBounds) }
+                transcribe(choice, verifyModel, measure = measure) { CapturedSpeech(samples, decodeBounds) }
             }
         }
     }
@@ -364,7 +369,9 @@ internal class DictationRecognition(
             startInclusive = start, checkpoint = { caller.ensureActive() }) ?: return opening
         if (tail.routingSamples < minimumTailSamples) return opening
         val detected = try {
-            detectLanguage(tail.trim(samples))
+            val audio = tail.trim(samples)
+            if (BuildConfig.DEBUG) observeFinalTailForTest?.invoke(tail.routingSamples, audio.size)
+            detectLanguage(audio)
         } catch (_: LanguageDetectorException) {
             return opening
         } catch (_: ModelIntegrityException) {
@@ -384,13 +391,23 @@ internal class DictationRecognition(
     private suspend fun transcribe(
         choice: RecognitionChoice,
         verifyModel: suspend (ModelSpec) -> Unit,
+        measure: Boolean = false,
         awaitAudio: suspend (LocalRecognizer) -> CapturedSpeech?,
     ): SessionRecognition {
+        val started = if (measure) SystemClock.elapsedRealtime() else 0L
         verifyModel(choice.model)
         coroutineContext.ensureActive()
+        val verified = if (measure) SystemClock.elapsedRealtime() else 0L
         return openSpeechModel(choice).use {
+            val opened = if (measure) SystemClock.elapsedRealtime() else 0L
             val speech = awaitAudio(it) ?: return SessionRecognition(choice, null)
-            transcribe(choice, it, speech)
+            val decoding = if (measure) SystemClock.elapsedRealtime() else 0L
+            transcribe(choice, it, speech).also {
+                if (measure) Log.d("SeliaSpeakRouting", "final batch timing model=${choice.model.id} " +
+                    "verify_ms=${verified - started} open_ms=${opened - verified} " +
+                    "decode_ms=${SystemClock.elapsedRealtime() - decoding} " +
+                    "samples=${speech.bounds.audio.last - speech.bounds.audio.first + 1}")
+            }
         }
     }
 
@@ -415,5 +432,6 @@ internal class DictationRecognition(
     companion object {
         private val recognitionWork = Mutex()
         @Volatile internal var observeBatchAudioForTest: ((RecognitionChoice, CapturedSpeech) -> Unit)? = null
+        @Volatile internal var observeFinalTailForTest: ((Int, Int) -> Unit)? = null
     }
 }

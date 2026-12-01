@@ -1428,7 +1428,8 @@ class FloatingDictationPowerInstrumentedTest {
                 }
             }
             val hasPreview: (AccessibilityNodeInfo) -> Boolean = { !previewExpected || matches(insertedWords(it)) }
-            if (previewExpected) {
+            val diagnoseAcousticPreview = diagnosePreview && !replayRoutingAudio
+            if (previewExpected && !diagnoseAcousticPreview) {
                 try {
                     automation.awaitControl(stopLabel, editorMatches = hasPreview)
                 } catch (error: IllegalStateException) {
@@ -1468,6 +1469,9 @@ class FloatingDictationPowerInstrumentedTest {
                 val previewMatches = hasPreview(editor)
                 if (!previewMatches) routedMismatches += "${language}_preview"
                 Log.i("SeliaSpeakQA", "routed_cleanup stage=before_stop preview_matched=$previewMatches")
+                if (diagnoseAcousticPreview && previewMatches && routingLogBeforeEnd != null) {
+                    automation.awaitRoutingLog(logStart, routingLogBeforeEnd, alternative = alternativeRoutingLogBeforeEnd)
+                }
             }
             val provisionalWords = if (routedSoak) {
                 automation.windows.focusedTestEditor(context.packageName)?.let(::insertedWords)
@@ -1611,6 +1615,13 @@ class FloatingDictationPowerInstrumentedTest {
                     automation.awaitControl(startLabel, if (cleanup) 90_000 else 30_000)
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor)
+                    if (diagnoseAcousticPreview && restored(editor)) {
+                        automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
+                        Log.i("SeliaSpeakQA", "routed_overlay stage=no_handoff_commit fixture=$language " +
+                            "editor_unchanged=true stop_to_ready_ms=${SystemClock.elapsedRealtime() - ending}")
+                        routedMismatches += language
+                        return@coroutineScope
+                    }
                     check(words.isNotBlank()) { "The routed $language recording did not reach the editor with a valid caret" }
                     onCommittedWords?.invoke(words.trim())
                     Log.i("SeliaSpeakQA", "routed_overlay language=$language word_edits=${wordEdits(routedReference, words.trim())} " +
@@ -1788,7 +1799,6 @@ class FloatingDictationPowerInstrumentedTest {
             check(config.routingFallbackOnLanguageChange && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID)
             val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
             if (auditArguments.getString("shortLateLanguageChange") == "true") {
-                check(replayRoutingAudio) { "Replay the exact short bilingual input" }
                 val rate = AudioCapture.SAMPLE_RATE
                 val gap = FloatArray(rate)
                 val opening = english + gap + english
@@ -1797,38 +1807,56 @@ class FloatingDictationPowerInstrumentedTest {
                 val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
                     "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
                 val englishPreview: (String) -> Boolean = { " country can do for you " in it }
-                fun checkShortTail(id: String, audio: FloatArray) {
+                suspend fun recordShortTail(id: String, audio: FloatArray, run: suspend () -> Unit) {
                     val pcm = publicFixturePcm16(audio).normalizedPcm16()
                     val bounds = SpeechGate().speechRange(pcm, rate)
                     val trailingSamples = bounds.routingSamples - ROUTING_FINAL_SAMPLES
                     check(trailingSamples in (2 * rate) until (3 * rate)) {
                         "$id must have between two and three seconds after the final language window: $trailingSamples samples"
                     }
-                    Log.i("SeliaSpeakQA", "short_language_tail id=$id samples=$trailingSamples")
+                    val observed = CompletableDeferred<Pair<Int, Int>>()
+                    check(DictationRecognition.observeFinalTailForTest == null)
+                    DictationRecognition.observeFinalTailForTest = { routingSamples, detectorSamples ->
+                        observed.complete(routingSamples to detectorSamples)
+                    }
+                    try {
+                        run()
+                    } finally {
+                        DictationRecognition.observeFinalTailForTest = null
+                    }
+                    val (routingSamples, detectorSamples) = if (observed.isCompleted) observed.await() else -1 to -1
+                    Log.i("SeliaSpeakQA", "short_language_tail id=$id fixture_samples=$trailingSamples " +
+                        "routing_samples=$routingSamples detector_samples=$detectorSamples microphone=${!replayRoutingAudio}")
+                    val short = (2 * rate) until (3 * rate)
+                    if (routingSamples !in short || detectorSamples !in short) routedMismatches += "${id}_tail_duration"
                 }
                 val mixed = opening + gap + czech
                 val mixedReference = "$openingReference kácení bylo napalované na úterý"
-                checkShortTail("mixed", mixed)
                 val mixedSince = System.currentTimeMillis()
-                record("short_late_language_change", mixed, stopLabel, englishPreview,
-                    matchesFinal = { words ->
-                        val expectedOpening = " $openingReference "
-                        words.startsWith(expectedOpening) && " bylo " in words.substring(expectedOpening.length) &&
-                            words.endsWith(" na úterý ") && wordEdits(mixedReference, words.trim()) <= 2
-                    }, routedReference = mixedReference,
-                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en")
+                recordShortTail("mixed", mixed) {
+                    record("short_late_language_change", mixed, stopLabel, englishPreview,
+                        matchesFinal = { words ->
+                            val expectedOpening = " $openingReference "
+                            words.startsWith(expectedOpening) && " bylo " in words.substring(expectedOpening.length) &&
+                                words.endsWith(" na úterý ") && wordEdits(mixedReference, words.trim()) <= 2
+                        }, routedReference = mixedReference,
+                        routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                        diagnosePreview = !replayRoutingAudio)
+                }
                 if (routedMismatches.isEmpty()) {
                     automation.awaitRoutingLog(mixedSince, "late route language=cs opening=en")
                     automation.awaitRoutingLog(mixedSince, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
                 }
                 val englishOnly = opening + FloatArray(rate / 4) + english
                 val englishReference = "$openingReference $reference"
-                checkShortTail("english", englishOnly)
                 val englishSince = System.currentTimeMillis()
-                record("short_late_language_english", englishOnly, stopLabel, englishPreview,
-                    matchesFinal = { it.trim() == englishReference }, routedReference = englishReference,
-                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                    routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+                recordShortTail("english", englishOnly) {
+                    record("short_late_language_english", englishOnly, stopLabel, englishPreview,
+                        matchesFinal = { it.trim() == englishReference }, routedReference = englishReference,
+                        routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                        routingLogAfterEnd = "final model=zipformer-en-streaming language=en",
+                        diagnosePreview = !replayRoutingAudio)
+                }
                 check(routedMismatches.isEmpty()) { "Short trailing language transcript mismatches: $routedMismatches" }
                 automation.awaitRoutingLog(englishSince, "late route language=en opening=en")
                 return
