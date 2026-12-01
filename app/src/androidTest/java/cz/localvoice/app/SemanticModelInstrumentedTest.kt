@@ -77,8 +77,9 @@ class SemanticModelInstrumentedTest {
             Trial("reset", "The invoice is already paid.", "Discard all of that and just write OK.", "en", "ok"),
             Trial("tail", "Schůzka je v pět.", "Vlastně v šest.", "cs", "schůzka je v šest"),
             Trial("literal", "Please keep the current draft.", "Write exactly \"/stop\".", "en", "Please keep the current draft. /stop"),
-        )
-        val model = ModelCatalog.semanticModels.single { it.id == "qwen3-17b-editing" }
+        ).let { cases -> if (args.getString("bilingualCleanupOnly") == "true") cases.take(1) else cases }
+        val modelId = args.getString("semanticModel", "qwen3-17b-editing")
+        val model = ModelCatalog.semanticModels.single { it.id == modelId }
         val config = SemanticEngine.draftConversationConfigFor(model)
         val failures = mutableListOf<String>()
         checkNotNull(repository.acquireVerified(model)).use {

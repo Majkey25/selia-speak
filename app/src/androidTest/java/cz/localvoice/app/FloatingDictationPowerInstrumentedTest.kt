@@ -574,9 +574,11 @@ class FloatingDictationPowerInstrumentedTest {
         }
     }
 
-    private suspend fun UiAutomation.awaitRoutingLog(since: Long, message: String, timeoutMs: Long = 5_000) {
+    private suspend fun UiAutomation.awaitRoutingLog(
+        since: Long, message: String, timeoutMs: Long = 5_000, tag: String = "SeliaSpeakRouting",
+    ) {
         val millis = (since % 1_000).toString().padStart(3, '0')
-        val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s SeliaSpeakRouting:D"
+        val command = "logcat -b main -t ${since / 1_000}.$millis --pid=${Process.myPid()} -v raw -s $tag:D"
         val observed = withContext(Dispatchers.IO) {
             withTimeoutOrNull(timeoutMs) {
                 while (true) {
@@ -1345,6 +1347,7 @@ class FloatingDictationPowerInstrumentedTest {
             rawWriteFailure: RawWriteFailure? = null,
             cancelDuringCleanup: Boolean = false,
             keepOriginalDuringCleanup: Boolean = false,
+            keepOriginalAfterCleanupFailure: Boolean = false,
             onCommittedWords: ((String) -> Unit)? = null,
             routingLogBeforeEnd: String? = null,
             routingLogAfterEnd: String? = null,
@@ -1353,7 +1356,7 @@ class FloatingDictationPowerInstrumentedTest {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
-                routed && keepOriginalDuringCleanup) System.currentTimeMillis() else 0
+                routed && keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) System.currentTimeMillis() else 0
             val replayFinished = CompletableDeferred<Unit>()
             val replayChunk = if (replayRoutingAudio) {
                 val fixture = publicFixturePcm16(samples)
@@ -1463,12 +1466,19 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.executeAndWaitForEvent({ end.click() },
                     { announcement(OverlayPowerEditorActivity.WRITE_REJECTED, it) }, 30_000).recycle()
             } else end.click()
-            if (keepOriginalDuringCleanup) {
-                if (routed && !earlyOriginal) {
+            if (keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) {
+                if (keepOriginalAfterCleanupFailure) {
+                    automation.awaitRoutingLog(logStart,
+                        "routed_cleanup stage=edit_failed error=IllegalStateException can_insert_original=true",
+                        timeoutMs = 45_000, tag = "SeliaSpeakQA")
+                } else if (routed && !earlyOriginal) {
                     automation.awaitRoutingLog(logStart, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs")
                 }
                 val originalAction = automation.awaitControl(rawLabel, without = undoLabel,
-                    editorMatches = { earlyOriginal || matches(insertedWords(it)) })
+                    editorMatches = {
+                        if (keepOriginalAfterCleanupFailure) matchesFinal(insertedWords(it))
+                        else earlyOriginal || matches(insertedWords(it))
+                    })
                 val preview = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                 val expectedText = preview.text.toString()
                 val expectedCaret = preview.textSelectionEnd
@@ -1691,6 +1701,8 @@ class FloatingDictationPowerInstrumentedTest {
                 check(ModelRepository(context).isInstalled(SpeakSettings.semanticModel(cleanupConfig)))
                 val finalRoute = CompletableDeferred<RecognitionChoice>()
                 val measureCleanup = auditArguments.getString("lateLanguageCleanupPhases") == "true"
+                val recoverOriginal = auditArguments.getString("lateLanguageCleanupRecoverOriginal") == "true"
+                check(!recoverOriginal || measureCleanup) { "Enable lateLanguageCleanupPhases to observe the edit failure" }
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, _ ->
                     if (measureCleanup) Log.i("SeliaSpeakQA", "routed_cleanup stage=recognizer_open")
@@ -1704,6 +1716,7 @@ class FloatingDictationPowerInstrumentedTest {
                     record("late_language_cleanup", opening + czech, stopLabel, englishPreview,
                         matchesFinal = { it.trim() == changeReference }, cleanup = true,
                         routedReference = changeReference,
+                        keepOriginalAfterCleanupFailure = recoverOriginal,
                         routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
                         diagnosePreview = measureCleanup)
                     val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))

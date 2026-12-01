@@ -419,7 +419,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (state != State.LISTENING) return
         val running = session ?: return
         val cancelledPreview = running.cleanup.stopPreviews()
-        if (BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()) {
+        val measure = BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()
+        if (measure) {
             Log.i("SeliaSpeakQA", "routed_cleanup stage=stop stale_preview_cancelled=$cancelledPreview")
         }
         setState(State.PROCESSING)
@@ -472,6 +473,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         if (preview.isBlank()) null else applyDraft(running, preview)
                     }
                     coroutineContext.ensureActive()
+                    if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=post_stop_write result=$previewWrite")
                     if (previewWrite == DraftWrite.TIMED_OUT) {
                         restoreSessionDraft(running)
                         if (session === running) {
@@ -481,12 +483,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                         return@launch
                     }
                 }
-                val finalText = if (running.config.semanticEnabled) finishCleanup(running, transcript, language)
+                val finalText = if (running.config.semanticEnabled) finishCleanup(running, transcript, language, measure)
                 else transcript
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
                 val raw = transcript.takeUnless { it == finalText }
                 val applied = running.fieldWork.withLock { applyDraft(running, finalText, final = true, rawTranscript = raw) }
+                if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=final_write result=$applied empty=${finalText.isBlank()}")
                 if (applied == DraftWrite.APPLIED) {
                     setState(State.READY)
                 } else {
@@ -497,6 +500,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 throw error
             } catch (error: Exception) {
                 if (session !== running) return@launch
+                if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=dictation_failed error=${error.javaClass.simpleName} " +
+                    "original_available=${rawText != null}")
                 restoreSessionDraft(running)
                 reportDictationFailure(error, rawText != null && running.config.semanticEnabled)
                 rawText?.let(::offerCopy)
@@ -525,7 +530,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun finishCleanup(running: DictationSession, transcript: String, language: String): String {
+    private suspend fun finishCleanup(running: DictationSession, transcript: String, language: String, measure: Boolean): String {
         val keepOriginal = checkNotNull(running.keepOriginal)
         suspend fun originalTranscript(): String {
             cancelCleanupForOriginal(running)
@@ -579,6 +584,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 node.maxTextLength < 0 || replacement.text.length <= node.maxTextLength
             }
             if (!keepOriginal.isCompleted) {
+                if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=edit_failed error=${error.javaClass.simpleName} " +
+                    "can_insert_original=$canOffer")
                 if (!canOffer) throw error
                 toast(getString(R.string.dictation_cleanup_original_offer))
                 if (withTimeoutOrNull(UNDO_TIMEOUT_MS) { keepOriginal.await() } == null) throw error

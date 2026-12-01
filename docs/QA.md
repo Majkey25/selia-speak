@@ -1532,6 +1532,34 @@ committed result with the required editor text and caret. Neither run
 establishes a faster successful end-to-end cleanup with this model.
 The probe restored the original APKs and settings after each run.
 
+#### Recovering the original after a bilingual cleanup failure
+
+On the offline, USB-powered Huawei YAL-L21, Orukeet decoded the pinned
+bilingual fixture to all 62 reference words. With an empty draft and an
+automatic language hint, the native Qwen3 0.6B conversation returned
+`{"op":"unsupported","text":""}` even though no earlier text was hidden.
+Clarifying the missing-context rule still returned `unsupported`. Removing
+that rule from the prompt returned an append containing only the 11 Czech
+words. Neither candidate preserved the whole recording, so both prompt
+changes were reverted.
+
+The paced floating-microphone replay showed the complete recognized text
+in the editor after Stop. Final cleanup then failed with an
+`IllegalStateException`. The test waited for that failure, tapped **Use
+original transcript**, and verified all 62 normalized words, the surrounding
+text and the caret. Commit took 364 ms after the tap and 16.568 s after Stop.
+Undo restored the original editor text and caret. The failure handler
+calls the existing Copy flow if the user lets the choice time out.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e repeatedBilingualCleanup true -e bilingualCleanupOnly true -e semanticModel qwen3-06b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#preservesRepeatedPhrasesDuringBilingualCleanup' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e lateLanguageCleanup true -e lateLanguageCleanupPhases true -e lateLanguageCleanupRecoverOriginal true -e semanticModel qwen3-06b-editing -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The native check is expected to fail until the smaller model preserves the
+complete bilingual text. The overlay probe uses the same pinned audio and
+the production editor path with paced PCM supplied to the recorder callback.
+
 #### Selecting one model for Czech and English
 
 The dashboard test starts with separate Czech and English routes. It cancels
