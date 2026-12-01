@@ -3,9 +3,11 @@ package cz.localvoice.app
 import android.app.Activity
 import android.os.Bundle
 import android.text.InputType
+import android.util.Log
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 
@@ -34,14 +36,35 @@ class ExternalEditorActivity : Activity() {
             id = android.R.id.input
             setText("Unrelated field")
         }
+        val idleBenchmark = intent.getBooleanExtra("idle_text_benchmark", false)
+        if (idleBenchmark) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(first)
             addView(second)
+            if (idleBenchmark) addView(Button(context).apply {
+                text = "Run fixture updates"
+                setOnClickListener {
+                    isEnabled = false
+                    repeat(40) { index ->
+                        first.postDelayed({
+                            if (first.isAttachedToWindow) {
+                                first.setText("Fixture update $index")
+                                if (index == 39) Log.i("SeliaSpeakQA", "idle_external_updates=40")
+                            }
+                        }, index * 150L)
+                    }
+                }
+            })
         })
         first.requestFocus()
-        first.post {
-            getSystemService(InputMethodManager::class.java).showSoftInput(first, InputMethodManager.SHOW_IMPLICIT)
+        if (!idleBenchmark) {
+            first.post {
+                getSystemService(InputMethodManager::class.java).showSoftInput(first, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
     }
 

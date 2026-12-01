@@ -666,6 +666,45 @@ editor. Both isolated tests passed on the final build.
 adb -s DEVICE shell am instrument -w -e idleTextRefreshCheck true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#pausedDictationUnsubscribesFromTextAndResumingRestoresTheMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Closing and reopening the keyboard
+
+The service drops both editor event bits when the keyboard closes and
+there is no active dictation or original transcript offer. Window and focus
+events remain subscribed. Reopening the keyboard restores the microphone and
+the text-change bit. The updated Huawei regression also exercises pause,
+resume, caret-change cancellation during recording, and password fields.
+The same test failed the closed-keyboard event mask on the baseline and
+passed all assertions on the updated APK.
+Start with the service off and enable it when the instrumented editor reports
+`idle_text_ready`. [Android runtime event subscriptions](https://developer.android.com/reference/android/accessibilityservice/AccessibilityServiceInfo#eventTypes)
+
+The Huawei YAL-L21 ran a separate editor process on USB power and no default
+network. The editor applied 40 synthetic text updates at 150 ms intervals
+while the keyboard stayed closed. Each run checked the event mask reported by
+Android, the editor's last value, and Selia's `/proc/PID/stat` CPU delta.
+The order was baseline, candidate, candidate, baseline. Thermal status was
+0 before all four runs.
+
+| Closed keyboard and no dictation | Text-change subscription | Selia process CPU in each run | Elapsed per run |
+| --- | --- | ---: | ---: |
+| Baseline | On | 3 ticks (30 ms) | 6.512–6.522 s |
+| Updated | Off | 3 ticks (30 ms) | 6.380–6.496 s |
+
+The current app requests fewer events while the keyboard is closed. This
+workload showed no measurable process CPU difference. The test did not count
+delivered callbacks or measure battery discharge. The baseline and candidate
+debug APK SHA-256 values were
+`358098e14e658034c4a8b7d9cf4bee1d0e24dc6fcca14baab752405a80a031ab` and
+`02a431ce6cb237493a63aa83f6e60602a2fea50017cefa50e349957d24ac356b`.
+
+For the independent editor, install the instrumentation APK, enable the Selia
+service and start the following fixture. Tap **Run fixture updates** once the
+keyboard is closed. The final field value is `Fixture update 39`.
+
+```powershell
+adb -s DEVICE shell am start -n com.majkeylab.seliaspeak.test/cz.localvoice.app.ExternalEditorActivity -f 0x10008000 --ez idle_text_benchmark true
+```
+
 ### Speech onset CPU and allocations
 
 The language prefix now carries frame energy and position across microphone

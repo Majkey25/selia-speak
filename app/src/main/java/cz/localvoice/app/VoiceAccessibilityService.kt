@@ -95,6 +95,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private var cleanupDrain: Job? = null
     private var placementObserver: Job? = null
     private var subscribedEditorEvents: Int? = null
+    private var editorKeyboardVisible = false
     private val dictationRecognition = DictationRecognition(this)
     private val semanticWork = Mutex()
     private var state = State.HIDDEN
@@ -1404,13 +1405,15 @@ class VoiceAccessibilityService : AccessibilityService() {
         val config = configuration
         val placementOpen = ServiceConnection.placementOpen.value
         if (!UserSettings.accessibilityDisclosureAccepted(this) || config?.enabled != true && !placementOpen) {
+            editorKeyboardVisible = false
             deactivateTarget()
             subscribeToEditorEvents(false)
             return
         }
-        subscribeToEditorEvents(config?.enabled == true)
         val activeWindows = windows
         val hasKeyboard = keyboardVisible(activeWindows)
+        editorKeyboardVisible = hasKeyboard
+        subscribeToEditorEvents(config?.enabled == true)
         if (placementOpen) {
             val placementFieldFocused = hasKeyboard && isMicrophonePlacementField(focusedEditable(activeWindows))
             if (!placementFieldFocused) {
@@ -1474,7 +1477,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         val requested = when {
             !enabled -> 0
             session != null || rawAttached -> textChanged or selectionChanged
-            else -> textChanged
+            editorKeyboardVisible -> textChanged
+            else -> 0
         }
         if (subscribedEditorEvents == requested) return
         val info = serviceInfo ?: return

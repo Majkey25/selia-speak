@@ -249,7 +249,6 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue(arguments.getString("idleTextRefreshCheck") == "true")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        Log.i("SeliaSpeakQA", "idle_text_ready run=${arguments.getString("idleTextRunId", "manual")}")
         val automation = checkNotNull(instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES))
         val serviceInfo = automation.serviceInfo
         val previousFlags = serviceInfo.flags
@@ -292,7 +291,17 @@ class FloatingDictationPowerInstrumentedTest {
                     editor.requestFocus()
                     editor.post { activity.getSystemService(InputMethodManager::class.java).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) }
                 }
+                Log.i("SeliaSpeakQA", "idle_text_ready run=${arguments.getString("idleTextRunId", "manual")}")
                 automation.awaitControl(startLabel, 60_000)
+                awaitSubscription(textChanged)
+                scenario.onActivity { activity ->
+                    val editor = activity.findViewById<EditText>(android.R.id.custom)
+                    activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(editor.windowToken, 0)
+                }
+                automation.awaitHiddenControl(context.packageName, editorIsPassword = false, keyboardVisible = false)
+                awaitSubscription(0)
+                automation.tap(checkNotNull(automation.windows.focusedTestEditor(context.packageName)))
+                automation.awaitControl(startLabel)
                 awaitSubscription(textChanged)
                 SpeakSettings.save(context, config.copy(enabled = false))
                 awaitSubscription(0)
@@ -323,7 +332,8 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.awaitControl(stopLabel)
                 automation.verifyPasswordTransition(scenario, context.packageName, startLabel)
                 awaitSubscription(textChanged)
-                Log.i("SeliaSpeakQA", "idle_text_selection ready=$textChanged recording=$textEvents paused=0 caret_change_cancelled=true")
+                Log.i("SeliaSpeakQA", "idle_text_selection keyboard_closed=0 ready=$textChanged recording=$textEvents " +
+                    "paused=0 keyboard_reopened=true caret_change_cancelled=true")
             }
         } finally {
             try {
@@ -2164,7 +2174,9 @@ class FloatingDictationPowerInstrumentedTest {
         awaitControl(startLabel, editorMatches = { !it.isPassword && it.text?.toString() == "Editor restored" })
     }
 
-    private suspend fun UiAutomation.awaitHiddenControl(owner: String, editorIsPassword: Boolean, editorId: String? = "android:id/custom") {
+    private suspend fun UiAutomation.awaitHiddenControl(
+        owner: String, editorIsPassword: Boolean, editorId: String? = "android:id/custom", keyboardVisible: Boolean = true,
+    ) {
         val overlayOwner = InstrumentationRegistry.getInstrumentation().targetContext.packageName
         var observed = "unavailable"
         checkNotNull(withTimeoutOrNull(10_000) {
@@ -2178,7 +2190,7 @@ class FloatingDictationPowerInstrumentedTest {
                         window.root?.let { it.packageName?.toString() == overlayOwner && it.isVisibleToUser } == true
                 }
                 observed = "keyboard=$keyboard editorPassword=${editor?.isPassword} overlay=$controlVisible"
-                if (keyboard && editor?.isPassword == editorIsPassword && !controlVisible) break
+                if (keyboard == keyboardVisible && editor?.isPassword == editorIsPassword && !controlVisible) break
                 delay(100)
             }
         }) { "The overlay did not become hidden. Last state: $observed" }
