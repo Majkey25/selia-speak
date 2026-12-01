@@ -6821,6 +6821,41 @@ word edits in 5.51 s, 2.43 s, and 4.69 s after entry into final recognition.
 The phone had no default network and used its speaker at volume 10 of 15.
 The two settings files matched their pre-test hashes after the replay.
 
+#### Routing with an unavailable default model
+
+On the offline Huawei, the test temporarily hid only the Moonshine default
+model's readiness marker after saving the Czech and English routes. VoxLingua,
+Zipformer and Parakeet TDT v3 were installed. Neither automatic fallback option
+used the default. The Preview 45 build opened the dashboard on the first Start
+tap and did not begin recording. The focused JVM case also failed when enabling
+routing with the default files unavailable.
+
+The fix checks the default files when dictation runs directly or an enabled
+fallback uses that model. A default selected explicitly by name as the fallback
+has the same installation requirement. Re-enabling direct dictation with its
+default missing still fails. Switching back to direct mode in that situation
+pauses dictation. The JVM test covers both fallback settings, choosing a
+separate fallback, and leaving routing enabled when that separate model is
+removed from the settings.
+
+On the final debug APK, the dashboard test resumed the paused routed mode
+with the marker hidden. It showed **Ready to dictate** and kept **Change
+default speech model** available. The final debug APK SHA-256 was
+`aad92ca0dc9da573e97becde8797a1a744fda186cf016df4ef342a79f8e079e0`.
+
+The floating microphone run on that build selected Zipformer, Parakeet TDT v3
+and Zipformer for three speaker-to-microphone recordings in English, Czech
+and English. All three reached the editor and passed Undo. Both English
+transcripts matched all 17 normalized words. The Czech transcript changed the
+last word and failed the strict accuracy assertion with one edit in 11 words.
+With `-e routedPcmReplay true`, the same build ran both tests in one invocation
+and passed. All 45 normalized words matched through the recorder callback.
+The model marker and both settings files matched their starting hashes.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e unavailableRoutedDefault true -e routedCzechModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.DashboardInstrumentedTest#resumesRoutingWithTheUnusedDefaultUnavailable,cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Timing shown for language routes
 
 On Huawei YAL-L21 without a default network, the dashboard test confirmed

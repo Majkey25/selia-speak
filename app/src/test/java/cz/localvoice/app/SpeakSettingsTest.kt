@@ -556,6 +556,52 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun missingUnusedDefaultAllowsRoutedDictationToResume() {
+        val default = "whisper-tiny-int8"
+        val english = "zipformer-en-streaming"
+        val czech = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val fallback = "parakeet-tdt-v3-int8"
+        val defaultMarker = markModelInstalled(default)
+        listOf(english, czech, detector, fallback).forEach(::markModelInstalled)
+        val direct = SpeakConfig(activeModelId = default, enabled = true,
+            detectorModelId = detector, routes = mapOf("en" to english, "cs" to czech))
+        SpeakSettings.save(context, direct)
+        assertTrue(defaultMarker.delete())
+
+        val routed = direct.copy(routingEnabled = true)
+        assertEquals(routed, SpeakSettings.setRoutingEnabled(context, true))
+        assertEquals(routed.copy(enabled = false), SpeakSettings.setDictationEnabled(context, false))
+        assertEquals(routed, SpeakSettings.setDictationEnabled(context, true))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackEnabled(context, true) }
+        val separateFallback = SpeakSettings.setRoutingFallbackModel(context, fallback)
+        assertEquals(separateFallback.copy(routingAutomaticFallback = true),
+            SpeakSettings.setRoutingFallbackEnabled(context, true))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackModel(context, null) }
+        SpeakSettings.setRoutingFallbackEnabled(context, false)
+        assertEquals(separateFallback.copy(routingFallbackOnLanguageChange = true),
+            SpeakSettings.setRoutingFallbackOnLanguageChange(context, true))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setRoutingFallbackModel(context, null) }
+        assertEquals(routed, SpeakSettings.stopUsingModel(context, fallback))
+
+        val pausedDirect = routed.copy(routingEnabled = false, enabled = false)
+        assertEquals(pausedDirect, SpeakSettings.setRoutingEnabled(context, false))
+        assertFailsWith<IllegalStateException> { SpeakSettings.setDictationEnabled(context, true) }
+        assertEquals(pausedDirect, SpeakSettings.load(context))
+
+        for (fallbackId in listOf(null, default)) {
+            val restoredMarker = markModelInstalled(default)
+            val pausedFallback = routed.copy(enabled = false, routingAutomaticFallback = true, routingFallbackModelId = fallbackId)
+            SpeakSettings.save(context, pausedFallback)
+            assertTrue(restoredMarker.delete())
+            assertFailsWith<IllegalStateException> { SpeakSettings.setDictationEnabled(context, true) }
+            assertEquals(pausedFallback, SpeakSettings.load(context))
+            assertEquals(pausedFallback.copy(routingAutomaticFallback = false),
+                SpeakSettings.setRoutingFallbackEnabled(context, false))
+        }
+    }
+
+    @Test
     fun missingSavedActiveModelAndDetectorDoNotPreventPausingAndClearing() {
         val activeMarker = markModelInstalled("whisper-tiny-int8")
         val detectorMarker = markModelInstalled("whisper-tiny-lid")

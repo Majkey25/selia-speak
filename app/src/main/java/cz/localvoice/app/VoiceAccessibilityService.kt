@@ -307,7 +307,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         val selected = ModelCatalog.byId(config.activeModelId)
         val repository = ModelRepository(this)
-        if (selected == null || !repository.isInstalled(selected)) {
+        if (selected == null || config.requiresDefaultModelFiles && !repository.isInstalled(selected)) {
             toast(getString(R.string.dictation_model_required))
             startActivity(
                 Intent(this, MainActivity::class.java)

@@ -32,6 +32,11 @@ data class SpeakConfig(
         usesRoutingFallback && routingFallbackModelId == modelId
 
     internal val usesRoutingFallback: Boolean get() = routingAutomaticFallback || routingFallbackOnLanguageChange
+
+    internal val usesDefaultRoutingFallback: Boolean
+        get() = usesRoutingFallback && (routingFallbackModelId == null || routingFallbackModelId == activeModelId)
+
+    internal val requiresDefaultModelFiles: Boolean get() = !routingEnabled || usesDefaultRoutingFallback
 }
 
 internal class MissingLanguageRouteException(
@@ -216,8 +221,10 @@ object SpeakSettings {
     internal fun setRoutingEnabled(context: Context, enabled: Boolean): SpeakConfig =
         editStoredConfig(context) { saved ->
             val active = ModelCatalog.byId(saved.activeModelId)
-            val dictationEnabled = saved.enabled && active != null && ModelRepository(context).isInstalled(active)
-            saved.copy(routingEnabled = enabled, enabled = dictationEnabled)
+            val updated = saved.copy(routingEnabled = enabled)
+            val dictationEnabled = saved.enabled && active != null &&
+                (!updated.requiresDefaultModelFiles || ModelRepository(context).isInstalled(active))
+            updated.copy(enabled = dictationEnabled)
         }
 
     internal fun setRoutingFallbackEnabled(context: Context, enabled: Boolean): SpeakConfig =
@@ -232,13 +239,13 @@ object SpeakSettings {
     internal fun stopUsingModel(context: Context, modelId: String): SpeakConfig = editStoredConfig(context) { saved ->
         val active = saved.activeModelId == modelId
         val fallback = saved.routingFallbackModelId == modelId
+        val routing = saved.routingEnabled && !active && saved.detectorModelId != modelId && modelId !in saved.routes.values
         saved.copy(
             activeModelId = saved.activeModelId.takeUnless { active },
             language = saved.language.takeUnless { active },
-            enabled = saved.enabled && !active &&
-                ModelCatalog.byId(saved.activeModelId)?.let { ModelRepository(context).isInstalled(it) } == true,
-            routingEnabled = saved.routingEnabled && !active && saved.detectorModelId != modelId &&
-                modelId !in saved.routes.values,
+            enabled = saved.enabled && !active && (routing && !saved.usesDefaultRoutingFallback ||
+                ModelCatalog.byId(saved.activeModelId)?.let { ModelRepository(context).isInstalled(it) } == true),
+            routingEnabled = routing,
             detectorModelId = saved.detectorModelId.takeUnless { it == modelId },
             routes = saved.routes.filterValues { it != modelId },
             semanticEnabled = saved.semanticEnabled && saved.semanticModelId != modelId,
@@ -295,7 +302,8 @@ object SpeakSettings {
         val repository = ModelRepository(context)
         val checkRoutingAvailability = config.routingEnabled && (config.enabled || !saved.routingEnabled)
         val active = ModelCatalog.byId(config.activeModelId)
-        if (active != null && (config.enabled || checkRoutingAvailability || active.id != saved.activeModelId)) {
+        val checkDefaultAvailability = config.requiresDefaultModelFiles && (config.enabled || checkRoutingAvailability)
+        if (active != null && (checkDefaultAvailability || active.id != saved.activeModelId)) {
             check(repository.isInstalled(active)) { "Install the selected model first" }
         }
         if (config.routingEnabled) {
@@ -313,13 +321,16 @@ object SpeakSettings {
                 check(repository.isInstalled(requireNotNull(ModelCatalog.byId(id)))) { "Install every configured language model first" }
             }
         val fallbackId = config.routingFallbackModelId
-        if (fallbackId != null && (fallbackId != saved.routingFallbackModelId ||
-                config.routingAutomaticFallback && !saved.routingAutomaticFallback)) {
-            check(repository.isInstalled(requireNotNull(automaticFallbackModel(config)))) {
+        val fallbackChanged = (fallbackId ?: config.activeModelId) != (saved.routingFallbackModelId ?: saved.activeModelId)
+        if (fallbackId != null && fallbackId != saved.routingFallbackModelId ||
+            (config.routingEnabled || fallbackId != null) && config.routingAutomaticFallback &&
+            (fallbackChanged || !saved.routingAutomaticFallback)) {
+            check(automaticFallbackModel(config)?.let(repository::isInstalled) == true) {
                 "Install the selected fallback model first"
             }
         }
-        if (config.routingFallbackOnLanguageChange && !saved.routingFallbackOnLanguageChange) {
+        if (config.routingFallbackOnLanguageChange &&
+            (!saved.routingFallbackOnLanguageChange || config.routingEnabled && fallbackChanged)) {
             val fallback = automaticFallbackModel(config)
             check(config.routingEnabled && fallback != null && repository.isInstalled(fallback) &&
                 supportsLanguageChangeFallback(config, fallback, repository::isInstalled)) {

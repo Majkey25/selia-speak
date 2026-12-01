@@ -1066,8 +1066,12 @@ class FloatingDictationPowerInstrumentedTest {
         }
         val corpusFallback = arguments.getString("routedCorpusFallback") == "true"
         require(!corpusFallback || arguments.getString("routedOverlayCorpus") == "true")
+        val unavailableDefault = arguments.getString("unavailableRoutedDefault") == "true"
+        val defaultModelId = "moonshine-tiny-en-quantized"
+        require(!unavailableDefault || defaultModelId !in setOf(czechId, englishId))
         checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId),
-            fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback })
+            fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback },
+            unavailableModelId = defaultModelId.takeIf { unavailableDefault })
     }
 
     @Test
@@ -1098,7 +1102,7 @@ class FloatingDictationPowerInstrumentedTest {
         val unavailable = arguments.getString("unavailableStreamingRoute") == "true"
         val batchRoutes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID)
         checkConfiguredOverlay(routes = if (unavailable) batchRoutes + ("en" to "zipformer-en-streaming") else batchRoutes,
-            hideStreamingReadiness = unavailable, livePreview = false)
+            unavailableModelId = "zipformer-en-streaming".takeIf { unavailable }, livePreview = false)
     }
 
     @Test
@@ -1519,7 +1523,7 @@ class FloatingDictationPowerInstrumentedTest {
         maxFieldLength: Int? = null,
         delayLiveWrite: Boolean = false,
         busyPreviewDetector: Boolean = false,
-        hideStreamingReadiness: Boolean = false,
+        unavailableModelId: String? = null,
         livePreview: Boolean = true,
     ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -1573,8 +1577,8 @@ class FloatingDictationPowerInstrumentedTest {
                     )
                     SpeakSettings.save(context, config)
                     applied = checkNotNull(preferences.getString(SpeakSettings.CONFIGURATION_KEY, null))
-                    if (hideStreamingReadiness && readiness == null) {
-                        val model = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+                    if (unavailableModelId != null && readiness == null) {
+                        val model = requireNotNull(ModelCatalog.byId(unavailableModelId))
                         readiness = temporarilyHideModelReadiness(context, model)
                     }
                     config
@@ -1633,7 +1637,8 @@ class FloatingDictationPowerInstrumentedTest {
         val contextualReplay = contextualFixture && auditArguments.getString("contextualOverlay") == "true"
         require(!replayRoutingAudio || contextualReplay || continuousBilingual || routed &&
             (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
-            shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus ||
+                shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus ||
+                auditArguments.getString("unavailableRoutedDefault") == "true" ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
         if (routedCorpus) {

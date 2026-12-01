@@ -557,7 +557,8 @@ class MainActivity : ComponentActivity() {
             else null
         val permissions: () -> Unit = { screen = Screen.PERMISSIONS }
         return when {
-            config.activeModelId !in installedIds -> NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
+            config.activeModelId == null || config.requiresDefaultModelFiles && config.activeModelId !in installedIds ->
+                NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
                 R.string.choose_model, R.drawable.ic_models) { openModels() }
             !microphoneGranted -> NextStep(R.string.status_microphone, R.string.status_microphone_detail,
                 R.string.review_permissions, R.drawable.ic_mic, permissions)
@@ -592,7 +593,10 @@ class MainActivity : ComponentActivity() {
         val active = ModelCatalog.byId(config.activeModelId)
         val step = dictationStep()
         val ready = step.title == R.string.status_ready
-        val modelReady = config.activeModelId in installedIds
+        val modelReady = if (config.routingEnabled) {
+            (!config.requiresDefaultModelFiles || config.activeModelId in installedIds) &&
+                config.detectorModelId in installedIds && config.routes.values.all { it in installedIds }
+        } else config.activeModelId in installedIds
         val floatingReady = floatingReady()
         var advanced by rememberSaveable { mutableStateOf(false) }
         Page(getString(R.string.app_name), R.drawable.ic_waveform) {
@@ -607,7 +611,8 @@ class MainActivity : ComponentActivity() {
                 Text(getString(step.detail))
                 // The checklist shows how far setup is. It is hidden once the three requirements are met.
                 if (!(modelReady && microphoneGranted && floatingReady)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Status(getString(R.string.active_model), R.drawable.ic_models, modelReady, R.string.check_done, R.string.check_needed)
+                    val modelLabel = if (config.routingEnabled) R.string.routing_title else R.string.active_model
+                    Status(getString(modelLabel), R.drawable.ic_models, modelReady, R.string.check_done, R.string.check_needed)
                     Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted,
                         R.string.check_done, R.string.check_needed)
                     Status(getString(R.string.floating_microphone), R.drawable.ic_shield, floatingReady,
@@ -651,7 +656,7 @@ class MainActivity : ComponentActivity() {
                     Text(getString(R.string.installed_count, installedIds.count { ModelCatalog.byId(it)?.role == ModelRole.ASR }),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
-                if (active?.id in installedIds) {
+                if (active != null && (config.routingEnabled || active.id in installedIds)) {
                     val changeModel = if (config.routingEnabled) R.string.change_default_speech_model else R.string.change_model
                     Secondary(getString(changeModel), R.drawable.ic_models) { openModels() }
                 }
@@ -1065,7 +1070,8 @@ class MainActivity : ComponentActivity() {
                 }) { IconLabel(getString(R.string.add_model_route, model.name), R.drawable.ic_add) }
             }
         }
-        val canRoute = active?.id in installedIds && config.routes.isNotEmpty() &&
+        val canRoute = active != null && (!config.usesDefaultRoutingFallback || active.id in installedIds) &&
+            config.routes.isNotEmpty() &&
             config.routes.all { (language, modelId) -> language in detectorLanguages && modelId in installedIds }
         val routingHelp = if (config.routingEnabled) R.string.routing_edit_help else R.string.routing_setup_help
         SettingSwitch(R.string.enable_routing, routingHelp, R.drawable.ic_route,

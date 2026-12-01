@@ -400,6 +400,44 @@ class DashboardInstrumentedTest {
         }
     }
 
+    @Test fun resumesRoutingWithTheUnusedDefaultUnavailable() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("unavailableRoutedDefault") == "true")
+        val context = ui.activity.applicationContext
+        check(UserSettings.isOnboardingDone(context)) { "Finish onboarding before running this check" }
+        check(UserSettings.accessibilityDisclosureAccepted(context)) { "Accept the accessibility disclosure" }
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        ui.waitUntil(30_000) { ServiceConnection.connected.value }
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = preferences.getString(key, null)
+        val model = requireNotNull(ModelCatalog.byId("moonshine-tiny-en-quantized"))
+        val paused = SpeakConfig(activeModelId = model.id, language = "en", routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("cs" to "parakeet-tdt-v3-int8", "en" to "zipformer-en-streaming"))
+        val enabled = paused.copy(enabled = true)
+        try {
+            SpeakSettings.save(context, paused)
+            temporarilyHideModelReadiness(context, model).use {
+                ui.activityRule.scenario.recreate()
+                val resume = ui.onNode(hasText(text(R.string.resume_dictation)) and hasClickAction())
+                ui.waitUntil(8_000) { resume.isDisplayed() }
+                resume.performClick()
+                waitForSavedConfig(enabled)
+                ui.onNodeWithText(text(R.string.status_ready)).assertIsDisplayed()
+                ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().assertIsDisplayed()
+            }
+        } finally {
+            val writes = ui.activity.lifecycleScope.coroutineContext.job
+            ui.activityRule.scenario.close()
+            runBlocking { writes.join() }
+            synchronized(ModelRepository.mutationLock) {
+                if (SpeakSettings.load(context) in setOf(paused, enabled)) {
+                    check(preferences.edit().putString(key, original).commit())
+                }
+            }
+        }
+    }
+
     @Test fun bilingualSetupDrivesOneRecordingAndKeepsSavedRoutes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("bilingualSetup") == "true")
         val context = ui.activity.applicationContext
