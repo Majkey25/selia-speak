@@ -1054,8 +1054,11 @@ class FloatingDictationPowerInstrumentedTest {
     fun recoversAnUnmatchedRouteWithTheSeparateFallback() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("Overlay fallback is opt-in", arguments.getString("unmatchedOverlayFallback") == "true")
-        val routes = mapOf("en" to "zipformer-en-streaming")
+        val soleModel = arguments.getString("soleOrukeetFallback")
+        require(soleModel == null || soleModel in setOf("baseline", "candidate"))
+        val routes = mapOf("en" to if (soleModel == null) "zipformer-en-streaming" else ModelCatalog.ORUKEET_MODEL_ID)
         val competing = arguments.getString("fallbackCompetingRoute") == "true"
+        require(!competing || soleModel == null)
         checkConfiguredOverlay(
             routes = if (competing) routes + ("sk" to "whisper-base-int8") else routes,
             fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID,
@@ -1237,6 +1240,7 @@ class FloatingDictationPowerInstrumentedTest {
         require(fallbackPreviewProbe == null || fallbackPreviewProbe in setOf("baseline", "candidate"))
         val competingFallbackRoute = auditArguments.getString("fallbackCompetingRoute") == "true"
         val shortFallbackStop = auditArguments.getString("shortFallbackStop") == "true"
+        val expectEarlyFallbackOpen = auditArguments.getString("soleOrukeetFallback") == "candidate"
         require(!(competingFallbackRoute || shortFallbackStop) || fallbackPreviewProbe == "candidate" && replayRoutingAudio)
         require(!competingFallbackRoute || !shortFallbackStop)
         val earlyOriginal = auditArguments.getString("routedEarlyOriginal") == "true"
@@ -1695,6 +1699,9 @@ class FloatingDictationPowerInstrumentedTest {
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
+            if (language == "cs_short_fallback" && expectEarlyFallbackOpen) {
+                automation.awaitRoutingLog(logStart, "final VoxLingua with Orukeet open language=cs")
+            }
             if (routedSoak) {
                 val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null
                 Log.i("SeliaSpeakQA", "routed_soak index=$soakIndex undo_restored=true " +
@@ -2304,7 +2311,9 @@ class FloatingDictationPowerInstrumentedTest {
                             if (shortFallbackStop) {
                                 val short = czech.copyOf(AudioCapture.SAMPLE_RATE * 5)
                                 record("cs_short_fallback", short, stopLabel, matches = { " kácení bylo " in it },
-                                    previewExpected = false, routingLogBeforeEnd = "preview fallback verified",
+                                    previewExpected = false, routingLogBeforeEnd = if (expectEarlyFallbackOpen) {
+                                        "preview fallback opening"
+                                    } else "preview fallback verified",
                                     routingLogAfterEnd = "final model=$model language=null")
                             }
                             if (expectPreview) {

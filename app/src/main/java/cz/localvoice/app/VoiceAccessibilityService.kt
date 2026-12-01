@@ -1059,6 +1059,12 @@ class VoiceAccessibilityService : AccessibilityService() {
             openingDetector = null
             detector?.close()
         }
+        var earlyOrukeet: LocalRecognizer? = null
+        fun closeEarlyOrukeet() {
+            val recognizer = earlyOrukeet
+            earlyOrukeet = null
+            recognizer?.close()
+        }
         try {
             if (running.overflow) return null
             var quietChoice: RecognitionChoice? = null
@@ -1153,9 +1159,13 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (BuildConfig.DEBUG && routedPrefix?.quiet == true) {
                 Log.d("SeliaSpeakRouting", "quiet preview route language=${quietChoice?.language}")
             }
-            suspend fun detectPreviewLanguage(audio: FloatArray, retry: Boolean = false): String? {
+            suspend fun detectPreviewLanguage(
+                audio: FloatArray, retry: Boolean = false, openOrukeet: LocalRecognizer? = null,
+            ): String? {
                 val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
-                val label = detectLanguage(running, audio, provisional = true, openingDetector = openingDetector)
+                val label = detectLanguage(
+                    running, audio, provisional = true, openOrukeet = openOrukeet, openingDetector = openingDetector,
+                )
                 if (BuildConfig.DEBUG) {
                     val phase = if (retry) "retry" else "prefix samples=${audio.size}"
                     Log.d("SeliaSpeakRouting", "preview $phase language=$label detect_ms=${SystemClock.elapsedRealtime() - started}")
@@ -1179,9 +1189,17 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (previewChoice == null && running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
                         val opening = checkNotNull(routedPrefix)
                         val fallback = label?.let(::selectOrukeetFallback)?.model?.takeIf { label in it.languages }
+                        val earlyFallback = fallback?.takeIf {
+                            !running.config.semanticEnabled && it == soleRoutedOrukeet(running.config) &&
+                                dictationRecognition.canCheckVoxLinguaWithOrukeet(it.totalBytes)
+                        }
                         val (extended, audio, selected) = coroutineScope {
+                            suspend fun extend() = opening.extendLanguageWindow(
+                                ROUTING_PREVIEW_RETRY_SAMPLES, running::nextPreviewSamples,
+                            )
+                            val openingWindow = earlyFallback?.let { async { extend() } }
                             // Hash an eligible fallback while gathering the longer window. The retry still chooses the model.
-                            val verification = fallback?.let { model ->
+                            val verification = fallback?.takeIf { earlyFallback == null }?.let { model ->
                                 launch {
                                     val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
                                     try {
@@ -1197,13 +1215,40 @@ class VoiceAccessibilityService : AccessibilityService() {
                                 }
                             }
                             try {
-                                val extendedPrefix = opening.extendLanguageWindow(
-                                    ROUTING_PREVIEW_RETRY_SAMPLES, running::nextPreviewSamples,
-                                ) ?: return@coroutineScope null
+                                if (earlyFallback != null) {
+                                    closeOpeningDetector()
+                                    try {
+                                        verifyModel(running, earlyFallback, invalidateOnMismatch = false)
+                                        if (stillListening() && running.needsPreviewSamples() &&
+                                            dictationRecognition.canCheckVoxLinguaWithOrukeet(earlyFallback.totalBytes)) {
+                                            coroutineContext.ensureActive()
+                                            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview fallback opening")
+                                            earlyOrukeet = dictationRecognition.openSpeechModel(RecognitionChoice(earlyFallback, null))
+                                        }
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (_: Exception) {
+                                        // Retry through the usual detector and route when opening fails.
+                                    }
+                                }
+                                val extendedPrefix = (if (openingWindow == null) extend() else openingWindow.await())
+                                    ?: return@coroutineScope null
                                 if (running.overflow || !stillListening()) return@coroutineScope null
                                 val retryAudio = extendedPrefix.languageAudio()
+                                suspend fun retryLanguage(): String? {
+                                    val recognizer = earlyOrukeet
+                                    if (recognizer != null && dictationRecognition.canCheckVoxLinguaWithOrukeet()) {
+                                        try {
+                                            return detectPreviewLanguage(retryAudio, retry = true, openOrukeet = recognizer)
+                                        } catch (_: LanguageDetectorException) {
+                                            // Retry after releasing Orukeet's native slot.
+                                        }
+                                    }
+                                    closeEarlyOrukeet()
+                                    return detectPreviewLanguage(retryAudio, retry = true)
+                                }
                                 val retryChoice = try {
-                                    val retryLabel = detectPreviewLanguage(retryAudio, retry = true)
+                                    val retryLabel = retryLanguage()
                                     (selectPreviewModel(retryLabel) ?: selectOrukeetFallback(retryLabel))
                                         ?.takeIf { it.model.directLivePreview }
                                 } catch (error: Exception) {
@@ -1215,7 +1260,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                             } finally {
                                 verification?.cancel()
                             }
-                        } ?: return null
+                        } ?: return earlyOrukeet?.let { finishRoutedOrukeetPreview(running, it) }
                         routedPrefix = extended
                         prefix = audio
                         checkedLongerWindow = true
@@ -1233,6 +1278,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 closeOpeningDetector()
             }
             val choice = previewChoice
+            if (choice?.model != earlyOrukeet?.spec) closeEarlyOrukeet()
             // A recovered preview does not qualify as the initial route for bilingual fallback.
             running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow || shortChoice != null }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
@@ -1241,8 +1287,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (active) running.orukeetPreview = true
                     active
                 }
-                if (!listening) return null
-                val recognizer = try {
+                if (!listening) return earlyOrukeet?.let { finishRoutedOrukeetPreview(running, it) }
+                val recognizer = earlyOrukeet ?: try {
                     val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
                     verifyModel(running, choice.model, invalidateOnMismatch = false)
                     if (!running.needsPreviewSamples()) return null
@@ -1258,6 +1304,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 } catch (_: Exception) {
                     return null // Stop still verifies and transcribes the full recording.
                 }
+                earlyOrukeet = null // The use block now owns the early recognizer as well.
                 recognizer.use {
                     if (BuildConfig.DEBUG) {
                         Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
@@ -1317,7 +1364,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
         } finally {
             try {
-                closeOpeningDetector()
+                try {
+                    closeOpeningDetector()
+                } finally {
+                    closeEarlyOrukeet()
+                }
             } finally {
                 running.stopPreviewInput()
             }
@@ -1446,9 +1497,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
         return coroutineScope {
             val config = running.config
-            val onlyOrukeet = config.routes.values.all { it == ModelCatalog.ORUKEET_MODEL_ID } &&
-                (!config.routingAutomaticFallback || SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
-            val soleModel = ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID).takeIf { onlyOrukeet }
+            val soleModel = soleRoutedOrukeet(config)
             // The input must keep draining while the native recognizer is initialized.
             val opening = async { readWindow() }
             if (soleModel != null && !config.semanticEnabled && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
@@ -1483,6 +1532,12 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
         }
     }
+
+    private fun soleRoutedOrukeet(config: SpeakConfig): ModelSpec? =
+        ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)?.takeIf { model ->
+            config.routes.values.all { it == model.id } &&
+                (!config.routingAutomaticFallback || SpeakSettings.automaticFallbackModel(config)?.id == model.id)
+        }
 
     private fun restoreLastEdit(useRaw: Boolean) {
         val saved = undo ?: return hideUndo(clearSnapshot = true)

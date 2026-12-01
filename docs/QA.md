@@ -4852,6 +4852,63 @@ final route after Stop. The controls assert the original editor before Stop,
 the expected insertion, and Undo. Both passed against the Preview 22 debug
 APK on Huawei. CPU time does not measure battery use.
 
+#### Early opening when every route uses Orukeet
+
+When Orukeet is the only configured recognizer, the VoxLingua retry can
+collect more speech while Orukeet opens. This requires an enabled Orukeet
+fallback, an unmatched first label that Orukeet supports, cleanup off and
+enough available memory. The retry still chooses the live route. Stop checks
+the final capture and can reuse the open recognizer.
+
+One paired paced replay on the offline Huawei YAL-L21 compared Preview 22
+and the new path. Both used English assigned to Orukeet and automatic
+Orukeet fallback for unassigned languages. Both went through the floating
+microphone controls and the same test editor. Power was connected over USB.
+
+| Measurement | Preview 22 | Early opening |
+| --- | ---: | ---: |
+| Stop to commit on the five-second Czech input | 3.985 s | 3.710 s |
+| First Czech preview on the next recording, followed by Cancel | 12.571 s | 10.053 s |
+| Czech preview on the full recording, followed by Stop | 12.541 s | 10.025 s |
+| Process CPU to the full Czech preview | 6.296 s | 6.256 s |
+| Stop to full Czech commit | 1.728 s | 1.803 s |
+| Process CPU from Start through Undo on the full Czech recording | 9.327 s | 9.524 s |
+
+The short test requested Stop 117 ms after Orukeet began opening. The final
+VoxLingua check ran with Orukeet open. The two full Czech runs committed the
+same normalized transcript with one word edit in 11. Both routed English to
+Orukeet with zero edits in 17 words. Cancel and Undo restored the text and caret.
+
+The competing-route replay with Slovak assigned to Whisper Base and English
+to Zipformer did not open Orukeet early. The retry picked the assigned Slovak
+route. The final window picked Czech and the fallback committed the same
+normalized Czech result. The following English dictation selected Zipformer
+and Undo restored the test editor.
+
+Use the paced fallback replay above with `-e soleOrukeetFallback candidate`
+and `-e shortFallbackStop true`. Use `-e soleOrukeetFallback baseline` with
+Preview 22 and the same test APK. The baseline debug APK SHA-256 was
+`190319ebd8719c6115543bd702af30440319700b48f54bdee46b066c00386caf`, the
+candidate was `e65f6dd7b5ba0e0645cbd81f6be7c237da586007692a8a24a1bc2bd7c102c5ce`,
+and the shared test APK was
+`deb2d4add3e98ce16ceada2c02e1d89b49f64e04ba1d1afbd1a40be652c3021a`.
+
+The final debug build repeated the same replay successfully. It showed the
+two Czech previews after 10.140 s and 10.017 s. The short and full Stop times
+were 3.605 s and 1.726 s. The normalized full Czech transcript hash matched
+the first pair. The final debug APK SHA-256 was
+`6c5a3762eafe37175aadd77d045823d3fe700801726a3128c857cd2d1fae9ccb`.
+
+The built-in speaker and microphone gave inconsistent Czech captures at
+media volume 10 of 15. In the first candidate capture, both windows returned
+`cs`. Early opening ran, matching preview text appeared after 10.950 s and
+Cancel restored the editor in 0.361 s. The next capture returned `la` and
+`mi` and did not open early. Its preview failed the two-anchor assertion.
+Preview 22 also missed the Czech preview assertion, with `cy`
+and `en` for the two windows. Both suites stopped at the preview assertion
+before testing the full sequence. These runs establish a microphone preview
+and Cancel on the candidate and leave the acoustic latency comparison open.
+
 #### Busy language detector through the floating microphone
 
 The Huawei YAL-L21 played the pinned English sample through its speaker
