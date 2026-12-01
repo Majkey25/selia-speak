@@ -463,13 +463,20 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val language = result.language ?: recognition.choice.language.orEmpty()
                 if (running.config.semanticEnabled && running.config.livePreview &&
                     !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
-                    running.fieldWork.withLock {
-                        if (session === running && running.keepOriginal?.isCompleted != true) {
-                            val preview = running.cleanup.previewText(transcript, language)
-                            if (preview.isNotBlank()) applyDraft(running, preview)
-                        }
+                    val previewWrite = running.fieldWork.withLock {
+                        if (session !== running || running.keepOriginal?.isCompleted == true) return@withLock null
+                        val preview = running.cleanup.previewText(transcript, language)
+                        if (preview.isBlank()) null else applyDraft(running, preview)
                     }
                     coroutineContext.ensureActive()
+                    if (previewWrite == DraftWrite.TIMED_OUT) {
+                        restoreSessionDraft(running)
+                        if (session === running) {
+                            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "post-Stop draft timed out; offering original transcript")
+                            offerCopy(transcript)
+                        }
+                        return@launch
+                    }
                 }
                 val finalText = if (running.config.semanticEnabled) finishCleanup(running, transcript, language)
                 else transcript
@@ -623,7 +630,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (session !== running || state != State.LISTENING) return
             when (applied) {
                 DraftWrite.PREVIEW_TOO_LONG -> if (running.orukeetPreview) running.stopPreviewInput()
-                DraftWrite.REJECTED -> {
+                DraftWrite.REJECTED, DraftWrite.TIMED_OUT -> {
                     cancelSession()
                     resetTargetState()
                     toast(getString(R.string.target_lost))
@@ -636,7 +643,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private enum class DraftWrite { APPLIED, REJECTED, PREVIEW_TOO_LONG }
+    private enum class DraftWrite { APPLIED, REJECTED, PREVIEW_TOO_LONG, TIMED_OUT }
     private enum class AckTimeout { REJECT, CANCEL_PREVIEW, SETTLE_FOR_ROLLBACK }
 
     private suspend fun applyDraft(
@@ -652,8 +659,9 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         val result = draft.replacement(text, current, final) ?: return DraftWrite.REJECTED
         val write = PendingFieldWrite(draft, result.text, result.cursor, result.cursor)
-        val timeout = if (final) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.CANCEL_PREVIEW
-        if (!applyFieldWrite(write, node, current, excluded, running, ::dictationField, timeout)) return DraftWrite.REJECTED
+        val timeout = if (final || state == State.PROCESSING) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.CANCEL_PREVIEW
+        val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, timeout)
+        if (status != DraftWrite.APPLIED) return status
         draft.acknowledge(result)
         val raw = rawTranscript?.let { draft.replacement(it, draft.expected.facts, final = true) }
             ?.takeIf { node.maxTextLength < 0 || it.text.length <= node.maxTextLength }
@@ -680,8 +688,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         running: DictationSession?,
         focusedField: () -> AccessibilityNodeInfo?,
         timeout: AckTimeout = AckTimeout.REJECT,
-    ): Boolean {
-        if (!requestWrite(write, node, current)) return false
+    ): DraftWrite {
+        if (!requestWrite(write, node, current)) return DraftWrite.REJECTED
         running?.pendingWrite = write
         return try {
             val applied = withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
@@ -705,7 +713,11 @@ class VoiceAccessibilityService : AccessibilityService() {
                 // Remember a matching late write so the caller can roll it back.
                 AckTimeout.SETTLE_FOR_ROLLBACK -> settlePendingWrite(write, owner = running)
             }
-            applied == true
+            when (applied) {
+                true -> DraftWrite.APPLIED
+                false -> DraftWrite.REJECTED
+                null -> DraftWrite.TIMED_OUT
+            }
         } finally {
             running?.pendingWrite = null
         }
@@ -782,7 +794,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (draft.canRestore(facts)) {
             val original = draft.original.facts
             val write = PendingFieldWrite(draft, original.text, original.selectionStart, original.selectionEnd)
-            if (applyFieldWrite(write, node, facts, excluded, running, { focusedEditable() })) {
+            if (applyFieldWrite(write, node, facts, excluded, running, { focusedEditable() }) == DraftWrite.APPLIED) {
                 draft.acknowledgeTextWrite(original.text, original)
             } else {
                 toast(getString(R.string.dictation_undo_failed))
@@ -1358,7 +1370,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             val fresh = node.toFacts(excluded) ?: return@launch
             if (!FieldTargetPolicy.isFresh(saved.after, fresh)) return@launch
             val timeout = if (useRaw) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.REJECT
-            val applied = applyFieldWrite(write, node, fresh, excluded, null, { focusedEditable() }, timeout)
+            val applied = applyFieldWrite(write, node, fresh, excluded, null, { focusedEditable() }, timeout) == DraftWrite.APPLIED
             if (!applied) {
                 if (useRaw) restoreDraft(write.draft)
                 toast(getString(if (useRaw) R.string.dictation_raw_failed else R.string.dictation_undo_failed))

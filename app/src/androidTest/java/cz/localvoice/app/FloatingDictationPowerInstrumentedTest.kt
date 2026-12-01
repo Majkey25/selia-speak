@@ -1213,6 +1213,8 @@ class FloatingDictationPowerInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val auditArguments = InstrumentationRegistry.getArguments()
+        val rejectStopPreview = previewAfterStop && auditArguments.getString("rejectStopPreviewOverlay") == "true"
+        require(!rejectStopPreview || !delayPreviewWrite)
         val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
@@ -1345,7 +1347,7 @@ class FloatingDictationPowerInstrumentedTest {
         ) = coroutineScope {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
-            val logStart = if (routingLogBeforeEnd != null || routingLogAfterEnd != null ||
+            val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
                 routed && keepOriginalDuringCleanup) System.currentTimeMillis() else 0
             val replayFinished = CompletableDeferred<Unit>()
             val replayChunk = if (replayRoutingAudio) {
@@ -1397,10 +1399,10 @@ class FloatingDictationPowerInstrumentedTest {
             } else false
             val end = if (endLabel == stopLabel) stop else automation.awaitControl(endLabel, editorMatches = hasPreview)
             val ending = SystemClock.elapsedRealtime()
-            if (delayFinalWrite) {
-                fun announcement(action: String, event: AccessibilityEvent): Boolean =
-                    event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
-                        event.text.any { it.toString() == action }
+            fun announcement(action: String, event: AccessibilityEvent): Boolean =
+                event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
+                    event.text.any { it.toString() == action }
+            if (delayPreviewWrite || delayFinalWrite) {
                 automation.executeAndWaitForEvent({
                     // This simulated editor responds after Selia's one-second acknowledgement deadline.
                     context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.DEFER_WRITE, true)
@@ -1414,14 +1416,17 @@ class FloatingDictationPowerInstrumentedTest {
                 }, 30_000)
                 try {
                     check(announcement(OverlayPowerEditorActivity.RELEASE_WRITE, first)) {
-                        "Copy was offered before the late final write reached the editor"
+                        "Copy was offered before the late write reached the editor"
                     }
                 } finally {
                     first.recycle()
                 }
+                val stage = if (delayPreviewWrite) "late_preview" else "late_final"
+                Log.i("SeliaSpeakQA", "routed_overlay stage=${stage}_released waiting_for_copy=true")
                 val dialog = automation.awaitCopyDialog(title, 5_000)
+                if (delayPreviewWrite) automation.awaitRoutingLog(logStart, "post-Stop draft timed out; offering original transcript")
                 val message = dialog.findAccessibilityNodeInfosByViewId("android:id/message").single().text.toString()
-                check(matches(" ${message.wordsOnly()} ")) { "Copy did not offer the recognized words" }
+                check(matches(" ${message.substringAfter("\n\n", "").wordsOnly()} ")) { "Copy did not offer the recognized words" }
                 val beforeDismiss = automation.windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
                     .mapNotNull { it.root }.flatMap { it.findAccessibilityNodeInfosByViewId("android:id/custom").asSequence() }
                     .firstOrNull { it.isEditable && it.packageName == context.packageName }
@@ -1431,11 +1436,17 @@ class FloatingDictationPowerInstrumentedTest {
                 dialog.findAccessibilityNodeInfosByViewId("android:id/button2").single().click()
                 automation.awaitControl(startLabel, 5_000, without = undoLabel)
                 val after = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
-                check(restored(after)) { "Late final write remained in the editor after Copy was offered" }
-                Log.i("SeliaSpeakQA", "routed_overlay stage=late_final_restored copy_available=true original_text_and_caret=true")
+                check(restored(after)) { "Late write remained in the editor after Copy was offered" }
+                Log.i("SeliaSpeakQA", "routed_overlay stage=${stage}_restored copy_available=true original_text_and_caret=true")
                 return@coroutineScope
             }
-            end.click()
+            if (rejectStopPreview && cleanup) {
+                automation.executeAndWaitForEvent({
+                    context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.REJECT_WRITE, true))
+                }, { announcement(OverlayPowerEditorActivity.REJECT_WRITE, it) }, 5_000).recycle()
+                automation.executeAndWaitForEvent({ end.click() },
+                    { announcement(OverlayPowerEditorActivity.WRITE_REJECTED, it) }, 30_000).recycle()
+            } else end.click()
             if (keepOriginalDuringCleanup) {
                 if (routed && !earlyOriginal) {
                     automation.awaitRoutingLog(logStart, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs")
@@ -1466,26 +1477,7 @@ class FloatingDictationPowerInstrumentedTest {
                 if (earlyOriginal) automation.awaitRoutingLog(logStart, "cleanup skipped before final edit")
                 return@coroutineScope
             }
-            if (previewAfterStop && cleanup) {
-                if (delayPreviewWrite) {
-                    automation.awaitControl(processingLabel, editorMatches = ::restored)
-                    automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-                    val event = automation.executeAndWaitForEvent({
-                        context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.RELEASE_WRITE, true))
-                    }, { change ->
-                        change.packageName == context.packageName &&
-                            (change.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
-                                change.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) &&
-                            change.text.any { text ->
-                                val words = text.toString().wordsOnly().removePrefix("before ").removeSuffix(" after")
-                                matches(" $words ")
-                            }
-                    }, 5_000)
-                    event.recycle()
-                    automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-                    Log.i("SeliaSpeakQA", "raw_recovery stage=late_preview_restored original_text_and_caret=true")
-                    return@coroutineScope
-                }
+            if (previewAfterStop && cleanup && !rejectStopPreview) {
                 val hasRaw: (AccessibilityNodeInfo) -> Boolean = { matches(insertedWords(it)) }
                 automation.awaitControl(processingLabel, editorMatches = hasRaw)
                 Log.i("SeliaSpeakQA", "raw_recovery stage=processing_preview stop_to_preview_ms=${SystemClock.elapsedRealtime() - ending}")
@@ -1792,13 +1784,14 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 if (delayPreviewWrite) {
                     configure(true)
-                    val event = automation.executeAndWaitForEvent({
-                        context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.DEFER_WRITE, true))
-                    }, { it.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && it.packageName == context.packageName &&
-                        it.text.any { text -> text.toString() == OverlayPowerEditorActivity.DEFER_WRITE }
-                    }, 5_000)
-                    event.recycle()
                     record("en_raw_recovery", speech, stopLabel, hasOriginal, cleanup = true)
+                    return
+                }
+                if (rejectStopPreview) {
+                    configure(true)
+                    record("en_raw_recovery", speech, stopLabel, hasOriginal,
+                        { it == " cancel the appointment " }, cleanup = true)
+                    Log.i("SeliaSpeakQA", "raw_recovery stage=rejected_preview_retry cleanup_committed=true undo_restored=true")
                     return
                 }
                 record("en_raw_recovery", speech, stopLabel, hasOriginal)

@@ -5060,6 +5060,43 @@ adb -s DEVICE shell am instrument -w -e previewAfterStopOverlay true -e class 'c
 adb -s DEVICE shell am instrument -w -e delayedStopPreviewOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#restoresTheEditorWhenBatchPreviewAcknowledgementTimesOut' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Recovering the transcript when the post-Stop preview times out
+
+The Huawei YAL-L21 played the pinned `raw-english-restart.wav` fixture
+through its built-in speaker and recorded it through the microphone.
+VoxLingua chose Parakeet TDT v3 for English with live preview and cleanup
+enabled. The debug editor accepted the draft after Stop and applied it
+1,300 ms later. This exceeds the one-second acknowledgement deadline and
+lands within the additional one-second check for the accepted write.
+
+On Preview 10's app code, the test observed the delayed write and failed
+because Copy never appeared. The candidate restored the original editor
+text and caret before offering the recognized text in Copy. The test
+observed the provisional timeout branch, checked the copied words against
+the fixture, and confirmed the editor was still restored after dismissing
+the dialog.
+
+Three controls passed on the same APK. When the editor immediately refused
+the draft, cleanup still committed `cancel the appointment`. The user could
+recover the original wording, and Undo restored the text and caret. When
+an accepted final write arrived late on the Orukeet route, the original
+field was restored before Copy opened. With normal acknowledgements, the
+draft appeared while cleanup ran, the corrected text committed, and the
+original-transcript, Undo and Cancel actions restored the expected field.
+
+The phone used USB power and no default network. The write delay was
+controlled by the debug editor. Rollback applies to an observed write
+while the original field still matches. Debug APK SHA-256
+`75c836d539c3aaa5d81b436d76a6ff83e73f6c408995008360ac9c95a2f54a60`.
+All four JUnit invocations passed. The original APKs and settings were
+verified after restoration.
+
+To run the refusal control with the same fixture and service setup, use:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e previewAfterStopOverlay true -e rejectStopPreviewOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#showsBatchTranscriptWhileCleanupRuns' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### A final editor write after its acknowledgement deadline
 
 The Huawei replayed the pinned English fixture through its speaker and

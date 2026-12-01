@@ -187,13 +187,11 @@ After Stop, the user can choose the original transcript while final recognition
 is still running. This cancels cleanup work and uses the final recognized text.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
-the visible draft while cleanup runs. This remains a provisional write covered
-by the same target checks and cancellation as the recording preview. If the
-editor accepts that write but does not acknowledge it in time, the service
-cancels the session and checks for the delayed write before attempting rollback.
-When a final write times out, the service checks briefly whether the accepted
-edit appears in the same field. It rolls back a matching late write before
-offering Copy.
+the visible draft while cleanup runs. The recording preview and this draft
+both use the same target checks. If an accepted write times out after Stop,
+the service checks briefly for it in the same field and rolls back a matching
+late write before offering Copy. A provisional write that times out offers the
+recognized transcript. A rejected final write offers the finished text.
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
 Unseen older content cannot be rewritten. A failed final cleanup leaves
