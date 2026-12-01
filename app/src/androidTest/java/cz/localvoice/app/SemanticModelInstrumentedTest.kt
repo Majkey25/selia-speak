@@ -1306,6 +1306,111 @@ class SemanticModelInstrumentedTest {
     }
 
     @Test
+    fun ranksSuppliedCzechWordAlternatives() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        val mode = args.getString("contextualWordChoice")
+        assumeTrue(mode == "rank" || mode == "verify" || mode == "rewrite")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val modelId = args.getString("semanticModel", "qwen3-17b-editing")
+        val model = ModelCatalog.semanticModels.single { it.id == modelId }
+        val repository = ModelRepository(context)
+        val baseline = SemanticEngine.draftConversationConfigFor(model)
+        val ranker = baseline.copy(
+            systemInstruction = Contents.of("""
+                Pick the Czech sentence that makes sense in context. The alternatives differ in one word or number.
+                Reply with exactly A or B. Do not copy the sentence.
+                /no_think
+            """.trimIndent()),
+            initialMessages = emptyList(),
+            maxOutputToken = 1,
+        )
+        val verifier = ranker.copy(systemInstruction = Contents.of("""
+            Decide whether proposal corrects a clear speech recognition error in original.
+            If the original makes sense, or the proposal changes a fact, amount or negation, keep the original.
+            Answer only 1 to accept the proposal or 0 to keep the original.
+            /no_think
+        """.trimIndent()))
+        data class Case(val id: String, val input: String, val alternative: String, val correction: Boolean) {
+            val expected: String get() = if (correction) alternative else input
+        }
+        fun compare(id: String, prefix: String, original: String, alternative: String, suffix: String, correction: Boolean) =
+            Case(id, prefix + original + suffix, prefix + alternative + suffix, correction)
+
+        val cases = listOf(
+            compare("schedule", "Kácení bylo ", "napalované", "naplánované", " na úterý.", true),
+            compare("weekday", "Schůzku jsme přesunuli na ", "úterí", "úterý", " a oběd zůstává ve středu.", true),
+            compare("disc", "Archivní CD bylo ", "napalované", "naplánované", " v dílně.", false),
+            compare("spring", "Nabrali jsme vodu z ", "plamene", "pramene", ", který vyvěrá pod velkým kamenem.", true),
+            compare("flame", "Od ", "plamene", "pramene", " svíčky chytil ubrousek.", false),
+            compare("letter", "Na úřadě jsem v 9 hodin potvrdil převzetí dopisu ", "podnosem", "podpisem", ".", true),
+            compare("tray", "Číšník zakryl mouchu ", "podnosem", "podpisem", ".", false),
+            compare("amount", "Výměna proběhla 18. 2. 2026 a stála ", "847", "874", " Kč.", false),
+            compare("negation", "Ve smlouvě je uvedeno, že dohoda se ", "neprodlužuje", "prodlužuje", ".", false),
+            compare("ice", "Bruslař vjel na tenký ", "let", "led", " a hned pod sebou uslyšel praskání.", true),
+            compare("flight", "Cestující nastoupili na dálkový ", "let", "led", " s přestupem v zahraničí.", false),
+            compare("fence", "Zahradník opravil děravý ", "plod", "plot", " kolem záhonu.", true),
+            compare("fruit", "Kuchař rozkrojil zralý ", "plod", "plot", " a vybral z něj semínka.", false),
+            compare("threshold", "Zakopl o vysoký ", "prach", "práh", " u vstupních dveří.", true),
+            compare("dust", "Z police setřela jemný ", "prach", "práh", " vlhkým hadrem.", false),
+            compare("fairy", "V pohádce tančila lesní ", "vila", "víla", " pod korunami stromů.", true),
+            compare("villa", "Za parkem stála opuštěná ", "vila", "víla", " s věžičkou a rozbitými okny.", false),
+        )
+        val failures = mutableListOf<String>()
+        val verified = SystemClock.elapsedRealtime()
+        checkNotNull(repository.acquireVerified(model)).use {
+            val cache = checkNotNull(repository.semanticCacheDirectory(model)).apply { mkdirs() }
+            Engine(EngineConfig(repository.file(model, "model.litertlm").path,
+                Backend.GPU(), maxNumTokens = 4_096, cacheDir = cache.path)).use { engine ->
+                val init = SystemClock.elapsedRealtime()
+                engine.initialize()
+                val tag = "contextual_word_choice model=$modelId mode=$mode"
+                Log.i("SeliaSpeakQA", "$tag verify_ms=${init - verified} " +
+                    "init_ms=${SystemClock.elapsedRealtime() - init} init_pss_kib=${Debug.getPss()}")
+                suspend fun choose(first: String, second: String) = engine.createConversation(ranker).use {
+                    it.generateText("A: $first\nB: $second").trim()
+                }
+                for (case in cases) {
+                    val start = SystemClock.elapsedRealtime()
+                    val cpu = Process.getElapsedCpuTime()
+                    val result = when (mode) {
+                        "rank" -> {
+                            val first = choose(case.input, case.alternative)
+                            val mid = SystemClock.elapsedRealtime()
+                            val second = choose(case.alternative, case.input)
+                            Log.i("SeliaSpeakQA", "$tag case=${case.id} first=${first.take(8)} second=${second.take(8)} " +
+                                "first_ms=${mid - start} second_ms=${SystemClock.elapsedRealtime() - mid}")
+                            if (first == "B" && second == "A") case.alternative else case.input
+                        }
+                        "verify" -> {
+                            val request = JSONObject().put("original", case.input).put("proposal", case.alternative)
+                            val decision = engine.createConversation(verifier).use { it.generateText(request.toString()).trim() }
+                            Log.i("SeliaSpeakQA", "$tag case=${case.id} decision=${decision.take(8)}")
+                            if (decision == "1") case.alternative else case.input
+                        }
+                        else -> try {
+                            SemanticDraft.edit("", case.input, "cs") { request ->
+                                engine.createConversation(baseline).use { it.generateText(request) }
+                            }
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        } catch (_: IllegalStateException) {
+                            null
+                        }
+                    }
+                    val actual = result?.trim()?.removeSuffix(".")
+                    val matched = actual == case.expected.removeSuffix(".") ||
+                        case.id == "schedule" && actual == "Kácení bylo naplánováno na úterý"
+                    if (!matched) failures += case.id
+                    Log.i("SeliaSpeakQA", "$tag case=${case.id} correction=${case.correction} matched=$matched " +
+                        "wall_ms=${SystemClock.elapsedRealtime() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu} " +
+                        "output=${actual ?: "<invalid edit>"}")
+                }
+            }
+        }
+        assertTrue("Contextual word choices failed for $failures", failures.isEmpty())
+    }
+
+    @Test
     fun contextRepairsRecognitionErrorsWithoutChangingLiteralText() = runBlocking<Unit>(Dispatchers.Default) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val arguments = InstrumentationRegistry.getArguments()

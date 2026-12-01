@@ -104,3 +104,58 @@ These are Windows text probes with the suspected word supplied. Dictation would
 also need to identify the word, preserve correct text, and handle punctuation
 and spoken corrections. The measured ranking errors rule out shipping this
 checkpoint as the live editor. Phone latency and battery use were unmeasured.
+
+### A single output token for local editing on Huawei
+
+The opt-in test supplies the same 17 Czech sentences for each comparison. Eight
+need a word replacement and nine should stay as supplied. The protected amount
+and negation cases test preservation because the two possible facts are both
+plausible from the sentence alone. The regular editor receives the original
+sentence. The two shorter prompts also receive a preselected alternative.
+
+The first prompt asks Qwen3 to choose `A` or `B` with a one-token output limit.
+It runs both orders. The test applies a change only when both calls choose the
+alternative. Disagreements keep the original. The report measures agreement
+and preservation separately. The 0.6B model gave `B` in both orders for all
+17 cases. The 1.7B model agreed in four cases and applied one correct edit.
+The second prompt asks for a one-token decision on whether a proposed change
+repairs an error. It applies the proposal only on an exact `1` response.
+The 0.6B model kept every sentence in this mode. The 1.7B model repaired the
+weekday in the meeting sentence and changed a valid amount from 847 to 874 Kč,
+despite the instruction to preserve amounts. Both shorter prompts left
+`napalované` in the tree-felling sentence.
+
+Each mode opened a fresh GPU engine on the offline Huawei YAL-L21 on USB.
+The table gives the median of the last 16 sentences after engine setup. The
+rank timings include both passes. Recognition, locating a suspect word, and
+finding its alternatives were outside these measurements.
+
+| Model and mode | Repairs out of 8 | Preserved out of 9 | Warm median |
+| --- | ---: | ---: | ---: |
+| Qwen3 0.6B, regular editor | 1 | 9 | 7.59 s |
+| Qwen3 0.6B, rank both orders | 0 | 9 | 1.69 s |
+| Qwen3 0.6B, verify proposal | 0 | 9 | 0.87 s |
+| Qwen3 1.7B, regular editor | 1 | 9 | 15.03 s |
+| Qwen3 1.7B, rank both orders | 1 | 9 | 4.43 s |
+| Qwen3 1.7B, verify proposal | 1 | 8 | 2.21 s |
+
+Initialization took 6.17 to 6.46 s for the 0.6B model and 12.45 to 12.81 s for
+the 1.7B model, after file verification. Both regular editors fixed the weekday
+and left the tree-felling sentence unchanged. All six modes ran all 17 cases
+and failed the full accuracy assertion. The shorter prompts remain test-only.
+
+Run the test with `contextualWordChoice` set to `rewrite`, `rank`, or `verify`.
+Use the installed `qwen3-06b-editing` or `qwen3-17b-editing` model.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualWordChoice rank -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#ranksSuppliedCzechWordAlternatives' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+As a Windows reference, the 60.8M-parameter Czech grammar model corrected one
+of the same eight errors and preserved eight of nine controls with both one
+and four search paths. It changed a correctly described burned CD to a painted
+CD in both runs. The median for a warm sentence was 204 ms with one search
+path and 456 ms with four on two Ryzen 5 3600 CPU threads. The local checkpoint's
+SHA-256 matched the published weights. The test supplied space-separated
+punctuation and tolerated optional final periods. It uses a noncommercial
+checkpoint. [Czech grammar model](https://huggingface.co/ufal/transformer-base-geccc-mate)
