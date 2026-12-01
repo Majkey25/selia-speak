@@ -8145,8 +8145,47 @@ with 390,408 KiB for the ONNX path and 203,636 KiB for mapped ORT with
 prepacking disabled. Disabling the CPU arena on the original ONNX graph
 saved less than 1 MiB of PSS after inference. Disabling prepacking on that
 graph alone saved less than 1 MiB and increased warm median latency.
-These are standalone measurements on USB power. The mapped variant still
-needs editor, concurrent cleanup, x86_64, and unplugged battery checks.
+These are standalone measurements on USB power. The following replay
+also exercises mapped ORT with live cleanup in the app on ARM64.
+
+#### Mapped Horizon in the external editor
+
+An experimental Android build loaded the same mapped ORT file with
+prepacking disabled. The formatter ran on interim English recognition while
+the Qwen3 1.7B cleanup path remained active. Both modes used direct Zipformer,
+the same 3.585-second `raw-english-restart.wav`, and the same external native
+editor with Gboard. The fixture SHA-256 is
+`c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab`.
+The test ran a fresh app process for each trial, in current path, mapped,
+mapped, current path order. Both modes verified the staged ORT and tokenizer
+before recording, warming the OS file cache. The mapped arm passed lowercase
+text to the formatter to isolate capitalization. Qwen received the original
+recognition text. The current path used the unformatted recognition preview
+while waiting for Qwen.
+
+| Trial | First observed text from Start | Known phrase before cleanup | Contextual edit from Start | Process CPU through observed edit | Highest sampled app PSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current path 1 | 2,810 ms | 6,414 ms | 31,396 ms | 25,042 ms | 3,041,822 KiB |
+| Mapped 1 | 2,843 ms | 6,303 ms | 30,819 ms | 26,337 ms | 3,237,635 KiB |
+| Mapped 2 | 2,756 ms | 6,312 ms | 31,219 ms | 26,933 ms | 3,254,187 KiB |
+| Current path 2 | 2,792 ms | 6,318 ms | 30,803 ms | 24,510 ms | 3,015,501 KiB |
+
+All four trials matched the same hash of the normalized complete preview and
+showed `cancel the appointment` before Stop. Each preserved surrounding
+editor text and the second field. Stop committed the expected words, and Undo
+restored the original field and caret. Both mapped runs passed the check that
+the preview started with a capital letter before the contextual edit.
+Native mapped loading took 673 and 777 ms. Gboard kept the same process ID
+in all samples. PSS was sampled roughly every four seconds.
+
+This compares the cost of adding live formatting to the current cleanup path.
+On this fixture the first text and contextual edit arrived in similar time,
+with about 7.5% more process CPU and roughly 200 MiB more sampled app PSS.
+Qwen initialization took 12.8–13.4 s and its native edit took 13.7–14.0 s
+across the four trials. The experiment ran with injected PCM over USB. Exact
+punctuation, longer and mixed-language dictation, microphone capture,
+x86_64 execution and unplugged energy remain unverified for this variant.
+The experimental loader was left out of the release build.
 
 ## Review
 
