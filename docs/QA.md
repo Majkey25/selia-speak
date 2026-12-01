@@ -3646,26 +3646,37 @@ It checks for a recognizable preview just before Stop, checks the final
 model, text and caret, then verifies that Undo restores the field before
 the next recording. An absent preview is recorded as a timing outcome.
 
-On the Huawei YAL-L21 with no default network and USB connected, all 20
+On the Huawei YAL-L21 with no default network and USB connected, two
+20-dictation runs kept the same process through each run. All 40
 dictations inserted text using the configured model and language. Undo
-restored the text and caret on all 20. The app process stayed the same
-through the 208.5-second run. The test reported a failure because Czech
-attempts 4, 8, 10, 14 and 16 changed the last word. Each of those attempts
-had one or two word edits. The other five passed the Czech transcript
-check. English matched all 17 normalized words on each attempt.
+restored the text and caret in every case. The first run used Orukeet
+for Czech and took 208.5 s. The second used Parakeet TDT v3 and took
+242.2 s. Each run captured fresh microphone audio from the same clips.
 
-| Route | Recognizable text before Stop | Stop to insertion, median / longest | First five / last five median |
-| --- | ---: | ---: | ---: |
-| English, Zipformer | 0/10 | 1.621 / 1.907 s | 1.607 / 1.634 s (+1.7%) |
-| Czech, Orukeet | 7/10 | 1.801 / 2.823 s | 1.959 / 1.760 s (−10.2%) |
+Both runs failed the strict Czech transcript check. Orukeet changed the
+last word on attempts 4, 8, 10, 14 and 16. Parakeet changed the last word
+on attempts 4, 16 and 18. Across 110 reference words per model, Orukeet
+made 11 word edits and Parakeet made four. English matched all 17
+normalized words on every attempt with either Czech model.
+
+| Route | Matched transcript | Recognizable text before Stop | Stop to insertion, median / longest | First five / last five median |
+| --- | ---: | ---: | ---: | ---: |
+| English, Zipformer in the Orukeet run | 10/10 | 0/10 | 1.621 / 1.907 s | 1.607 / 1.634 s (+1.7%) |
+| Czech, Orukeet | 5/10 | 7/10 | 1.801 / 2.823 s | 1.959 / 1.760 s (−10.2%) |
+| English, Zipformer in the Parakeet run | 10/10 | 0/10 | 1.611 / 1.752 s | 1.596 / 1.625 s (+1.8%) |
+| Czech, Parakeet TDT v3 | 7/10 | 0/10 | 5.116 / 5.966 s | 5.136 / 5.095 s (−0.8%) |
 
 The preview check used the expected fragments and caret immediately before
-Stop. The Czech opening language check needed the six-second retry three
-times. The final model was correct in each of those cases. Ready-state
-process PSS ranged from 108 to 966 MiB across both routes. Android
-reported thermal status 0 at all 20 samples. Both properties were sampled
-after Undo. Battery discharge, peak memory and continuous thermal behavior
-remain open.
+Stop. In the first series, the English opening language decision took
+4.165–4.318 s from Listening. The Zipformer stream opened another
+1.380–1.479 s later, about 0.63–0.88 s after the test pressed Stop.
+The Stop estimates subtract the monotonic Stop-to-insertion durations
+from the wall-clock insertion log times. The Czech opening language
+check returned Czech on the six-second retry three times with Orukeet
+and twice with Parakeet. Ready-state process PSS ranged from 108 to
+966 MiB across both runs. Android reported thermal status 0 at all 40
+samples. Both properties were sampled after Undo. Battery discharge,
+peak memory and continuous thermal behavior remain open.
 [Android thermal status](https://developer.android.com/reference/android/os/PowerManager#getCurrentThermalStatus())
 
 The app and test APK SHA-256 values were respectively
@@ -3682,6 +3693,10 @@ dictation settings.
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlaySoak true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_soak '
 ```
+
+Install Parakeet TDT v3 and add `-e routedCzechModel parakeet-tdt-v3-int8`
+for the second configuration. Stream the log to a file during the run if
+the device log buffer is small.
 
 #### Routing windows shorter than one second
 
