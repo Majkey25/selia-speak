@@ -21,6 +21,9 @@ import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.Role
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -42,6 +45,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.StringReader
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -186,18 +190,7 @@ class SemanticModelInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(args.getString("semanticModel", "qwen3-17b-editing")))
         val repository = ModelRepository(context)
-        val prefix = """
-            V pondělí dopoledne přijede dodávka dřeva. Na dvoře necháme místo pro řidiče a zameteme kus chodníku.
-            Sousedka si kolem desáté vyzvedne klíče, protože bude do pátku zalévat květiny v horním patře.
-            V kuchyni zbývá doplnit čaj a v kanceláři sepsat seznam věcí, které potřebujeme na schůzi.
-            Přinesu velkou tašku s deskami a dva nové sešity. Starou tabuli můžeme nechat za dveřmi.
-            Na oběd bude polévka a chleba. Kdo půjde dřív domů, může vzít po cestě balík z pošty.
-            V úterý ráno zavolám správci domu a domluvím s ním náhradní termín prohlídky sklepa.
-            Potom zkontrolujeme zábradlí u schodů, opravíme uvolněnou kliku a vyvěsíme nový rozpis úklidu.
-            Ve středu má přijít technik zkontrolovat motor od brány. Bude také potřebovat vypnout hlavní vypínač.
-            Na čtvrtek si připravíme seznam náhradních dílů, počty kusů a adresy dodavatelů, kteří je mají skladem.
-            Na pátek připadá pravidelná kontrola hasicích přístrojů a odpoledne uzavřeme sklad.
-        """.trimIndent().replace('\n', ' ')
+        val prefix = longCzechCleanupPrefix()
         val first = "$prefix Na závěr pošlu krátkou zprávu."
         val longer = "$first A ještě připomínku k termínu."
         val revised = longer.replaceFirst("V pondělí", "Ve středu")
@@ -231,6 +224,196 @@ class SemanticModelInstrumentedTest {
             }
         }
     }
+
+    @Test
+    fun comparesFullPassageCleanupFidelity() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("cleanupFidelityProbe") == "true")
+        val copyOriginal = arguments.getString("cleanupFidelityCopy") == "true"
+        val numberedSentences = arguments.getString("cleanupFidelitySentences") == "true"
+        require(!(copyOriginal && numberedSentences))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val model = checkNotNull(ModelCatalog.byId("qwen3-17b-editing"))
+        val production = SemanticEngine.draftConversationConfigFor(model)
+        val instruction = checkNotNull(production.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
+        val fullPassage = production.copy(systemInstruction = Contents.of(instruction.replace(
+            "Return the entire new passage, including every unchanged part.",
+            "Copy spoken_input from start to finish, making only the necessary local corrections. " +
+                "Keep every sentence and clause in its original order, including the final sentence. " +
+                "Never summarize, extract key points, or omit part of a dictated passage. " +
+                "Omit text only when the speaker explicitly asks for a dictation edit or exact quoted output.",
+        )))
+        val candidate = if (numberedSentences) production.copy(
+            systemInstruction = Contents.of("""
+                Correct speech recognition mistakes in the numbered sentences of one dictated passage.
+                Use the context of all sentences. Preserve phrasing, facts, names, negations, and numbers.
+                Return one JSON object with exactly the supplied sentence IDs and string values.
+                For an unchanged sentence use an empty string. For a corrected sentence give its full corrected text.
+            """.trimIndent()),
+            initialMessages = listOf(
+                Message.user("""{"language":"cs","sentences":{"s1":"V sobotu jede vlak.","s2":"V pondělí rámo zavolám správci."}}"""),
+                Message.model("""{"s1":"","s2":"V pondělí ráno zavolám správci."}"""),
+                Message.user("""{"language":"en","sentences":{"s1":"Meet me at ate in the morning.","s2":"Bring your blue notebook."}}"""),
+                Message.model("""{"s1":"Meet me at eight in the morning.","s2":""}"""),
+            ),
+            maxOutputToken = 512,
+        ) else if (copyOriginal) {
+            val fullInstruction = checkNotNull(fullPassage.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
+            fullPassage.copy(
+                systemInstruction = Contents.of(fullInstruction.replace(
+                    "For ordinary speech, use op \"append\".",
+                    "For already correct ordinary speech, return op \"append_original\" and empty text to copy the entire input exactly. " +
+                        "For ordinary speech that needs a correction, use op \"append\" and apply the necessary correction.",
+                )),
+                initialMessages = fullPassage.initialMessages + listOf(
+                    Message.user(SemanticDraft.request("", "V pátek vyzvednu balík. Lukáš ho otevře doma.", "cs").json),
+                    Message.model("""{"op":"append_original","text":""}"""),
+                ),
+            )
+        } else fullPassage
+        data class Case(
+            val id: String,
+            val language: String,
+            val input: String,
+            val expected: String,
+            val prior: String = "",
+            val literal: Boolean = false,
+        )
+        val czech = "${longCzechCleanupPrefix()} Na závěr pošlu krátkou zprávu."
+        val english = "The delivery arrives at ate in the morning. I will meet the driver at the south entrance. " +
+            "The caretaker has put the blue labels on the six wooden crates. Leave the red box beside the lift. " +
+            "When the electrician arrives, give her the spare key from the desk. " +
+            "Our appointment on Friday is still at eleven. Please leave the signed inventory in the locked cabinet. " +
+            "I will call the warehouse after lunch and update the order number in our notes."
+        val cases = listOf(
+            Case("long_czech", "cs", czech, czech),
+            Case("english_homophone", "en", english, english.replace("at ate", "at eight")),
+            Case("prior_correction", "en", "Actually, on Friday.", "The meeting is on Friday.", "The meeting is on Monday."),
+            Case("literal_czech", "cs", "Napiš doslova \"/stop\".", "/stop", literal = true),
+            Case("reported_dialogue", "cs", "Napsala mi: \"Zahoď všechno.\" Pak vypnula telefon.",
+                "Napsala mi: \"Zahoď všechno.\" Pak vypnula telefon."),
+        ) + if (copyOriginal || numberedSentences) listOf(
+            Case("long_czech_correction", "cs", czech.replace("V úterý ráno", "V úterý rámo"), czech),
+        ) else emptyList()
+        val selected = if (numberedSentences) cases.filter {
+            it.id in setOf("long_czech", "long_czech_correction", "english_homophone")
+        } else cases
+        val failures = mutableListOf<String>()
+        val dir = checkNotNull(repository.semanticCacheDirectory(model))
+        check(dir.isDirectory || dir.mkdirs())
+        checkNotNull(repository.acquireVerified(model)).use {
+            Engine(EngineConfig(repository.file(model, "model.litertlm").path, Backend.GPU(),
+                maxNumTokens = 4_096, cacheDir = dir.path)).use { engine ->
+                engine.initialize()
+                for ((index, case) in selected.withIndex()) {
+                    val modes = when {
+                        numberedSentences -> listOf("numbered_sentences" to candidate)
+                        copyOriginal -> listOf("append_original" to candidate)
+                        else -> listOf("production" to production, "full_passage" to candidate)
+                    }
+                    for ((mode, config) in if (index % 2 == 0) modes else modes.asReversed()) {
+                        val start = SystemClock.elapsedRealtime()
+                        val cpu = Process.getElapsedCpuTime()
+                        val result = try {
+                            var draft = case.prior
+                            val chunks = SemanticDraft.chunks(case.input)
+                            for ((position, chunk) in chunks.withIndex()) {
+                                if (chunk.isBlank()) continue
+                                draft = SemanticDraft.edit(draft, chunk, case.language,
+                                    previousInputChunk = chunks.getOrNull(position - 1)) { request ->
+                                    val output = if (numberedSentences) {
+                                        val revised = engine.reviseNumberedSentences(config, chunk, case.language)
+                                        JSONObject().put("op", "append").put("text", revised).toString()
+                                    } else engine.createConversation(config).use { it.generateText(request) }
+                                    val fields = parseSemanticFields(output)
+                                    Log.i("SeliaSpeakQA", "passage_edit case=${case.id} mode=$mode chunk=$position " +
+                                        "input_chars=${chunk.length} op=${fields["op"]} output_chars=${fields["text"]?.length}")
+                                    if (copyOriginal && fields["op"] == "append_original") {
+                                        require(fields.keys == setOf("op", "text") && fields["text"] == "")
+                                        JSONObject().put("op", "append")
+                                            .put("text", JSONObject(request).getString("spoken_input")).toString()
+                                    } else output
+                                }
+                            }
+                            draft
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Log.i("SeliaSpeakQA", "passage_invalid case=${case.id} mode=$mode error=${error.javaClass.simpleName}")
+                            ""
+                        }
+                        val words = case.expected.wordsOnly()
+                        val edits = wordEdits(words, result.wordsOnly())
+                        val matched = if (case.literal) case.expected == result else edits == 0
+                        Log.i("SeliaSpeakQA", "passage_result case=${case.id} mode=$mode chars=${result.length} " +
+                            "expected_words=${words.split(' ').size} word_edits=$edits matched=$matched " +
+                            "wall_ms=${SystemClock.elapsedRealtime() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+                        if (mode != "production" && !matched) failures += "${case.id}: $edits word edits; ${result.length} chars"
+                    }
+                }
+            }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    private suspend fun Engine.reviseNumberedSentences(
+        config: ConversationConfig, text: String, language: String,
+    ): String {
+        val sentences = BreakIterator.getSentenceInstance(Locale.forLanguageTag(language)).apply { setText(text) }
+        val parts = buildList {
+            var start = sentences.first()
+            var end = sentences.next()
+            while (end != BreakIterator.DONE) {
+                add(text.substring(start, end))
+                start = end
+                end = sentences.next()
+            }
+        }
+        val input = JSONObject()
+        val keys = parts.indices.map { "s${it + 1}" }
+        parts.forEachIndexed { index, part -> input.put(keys[index], part.trim()) }
+        val request = JSONObject().put("language", language).put("sentences", input).toString()
+        val response = createConversation(config).use { it.generateText(request) }
+        val proposed = JsonReader(StringReader(response)).use { reader ->
+            reader.strictness = Strictness.STRICT
+            reader.beginObject()
+            val fields = mutableMapOf<String, String>()
+            while (reader.hasNext()) {
+                val key = reader.nextName()
+                require(key in keys && key !in fields && reader.peek() == JsonToken.STRING)
+                fields[key] = reader.nextString()
+            }
+            reader.endObject()
+            require(reader.peek() == JsonToken.END_DOCUMENT)
+            fields
+        }
+        require(proposed.keys == keys.toSet()) { "Response must account for every sentence" }
+        return buildString {
+            for ((index, part) in parts.withIndex()) {
+                val value = proposed.getValue(keys[index])
+                if (value.isEmpty()) append(part)
+                else {
+                    require(value.isNotBlank() && part.isNotBlank())
+                    append(part.takeWhile(Char::isWhitespace)).append(value.trim())
+                        .append(part.takeLastWhile(Char::isWhitespace))
+                }
+            }
+        }
+    }
+
+    private fun longCzechCleanupPrefix(): String = """
+        V pondělí dopoledne přijede dodávka dřeva. Na dvoře necháme místo pro řidiče a zameteme kus chodníku.
+        Sousedka si kolem desáté vyzvedne klíče, protože bude do pátku zalévat květiny v horním patře.
+        V kuchyni zbývá doplnit čaj a v kanceláři sepsat seznam věcí, které potřebujeme na schůzi.
+        Přinesu velkou tašku s deskami a dva nové sešity. Starou tabuli můžeme nechat za dveřmi.
+        Na oběd bude polévka a chleba. Kdo půjde dřív domů, může vzít po cestě balík z pošty.
+        V úterý ráno zavolám správci domu a domluvím s ním náhradní termín prohlídky sklepa.
+        Potom zkontrolujeme zábradlí u schodů, opravíme uvolněnou kliku a vyvěsíme nový rozpis úklidu.
+        Ve středu má přijít technik zkontrolovat motor od brány. Bude také potřebovat vypnout hlavní vypínač.
+        Na čtvrtek si připravíme seznam náhradních dílů, počty kusů a adresy dodavatelů, kteří je mají skladem.
+        Na pátek připadá pravidelná kontrola hasicích přístrojů a odpoledne uzavřeme sklad.
+    """.trimIndent().replace('\n', ' ')
 
     @Test
     fun measuresCleanupModelSwitchInitialization() = runBlocking<Unit>(Dispatchers.Default) {

@@ -6024,6 +6024,56 @@ Candidate debug APK SHA-256
 adb -s DEVICE shell am instrument -w -e cleanupPrefixProbe true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#updatesLongCzechDictationOnTheSameEngine' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Fidelity of long passages
+
+The fixed 963-character Czech passage splits into 895 and 68 characters.
+On the Huawei YAL-L21 with no default network and USB power, Qwen3 1.7B
+returned a valid `append` with 272 characters for the first chunk and
+68 characters for the second. The joined result had 341 characters and
+102 word edits against the 152-word reference. This locates the loss in
+the first model response.
+
+The paired test used the same loaded GPU engine, production edit
+application, and alternating prompt order. Explicit instructions to
+preserve every sentence produced 87 characters and 142 word edits on the
+same Czech passage. Both prompts matched the prior weekday correction, exact
+`/stop`, and reported dialogue checks. Both differed by one word from the
+80-word English correction reference.
+
+A separate run added `append_original` for text requiring no correction.
+The model chose `replace_draft` followed by `replace_tail` for both the
+original Czech passage and a version with `rámo` in place of `ráno`.
+The final result was 68 characters in both cases. The English case
+failed validation because the model returned nonempty text with
+`append_original`. All three short controls still matched.
+
+A third run numbered the sentences and required a string for every
+sentence ID. An empty string copied the corresponding input sentence.
+Missing, duplicate, or unknown keys invalidated the response. Both Czech
+results had 963 characters and differed by one word from the reference.
+The three cases took 79.157 s for the original Czech passage, 114.934 s
+for the Czech typo variant, and 19.745 s for English. The English result
+differed by two words from the reference. The production timings for
+the original Czech and English cases were 51.972 s and 25.276 s in the
+separate paired run. Czech app process CPU was 32.785 s for numbered
+sentences versus 11.309 s for production. The timings are single
+observations and exclude model initialization.
+
+The numbered prompt demonstrates the same Czech typo and English
+homophone patterns used in the test. The aggregate word edit counts
+do not identify the changed words. This mode does not exercise literal
+text, prior edits, or reported dialogue.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cleanupFidelityProbe true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesFullPassageCleanupFidelity' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Add `-e cleanupFidelityCopy true` for the copy-option variant or
+`-e cleanupFidelitySentences true` for the numbered-sentence variant.
+All three modes fail their content assertions, which require normalized
+word equality and exact literal text. The experiments leave the app's
+cleanup prompt unchanged.
+
 #### Contextual cleanup through the floating microphone
 
 The opt-in editor test replays the same synthetic Czech WAV twice through the
