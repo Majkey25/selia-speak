@@ -1437,6 +1437,7 @@ class SemanticModelInstrumentedTest {
         val model = if (candidate == null) requireNotNull(ModelCatalog.byId(modelId)) else null
         val spanEdits = arguments.getString("contextualSpanEdits") == "true"
         val independent = arguments.getString("contextualIndependent") == "true"
+        val disfluency = arguments.getString("contextualDisfluency") == "true"
         val recheck = arguments.getString("contextualRecheck") == "true"
         val verifyProposal = arguments.getString("contextualVerifyProposal") == "true"
         val thinkingBudget = arguments.getString("contextualThinkingBudget")?.toInt()?.also {
@@ -1447,6 +1448,9 @@ class SemanticModelInstrumentedTest {
         }
         require(!verifyProposal || (candidate != null && !spanEdits && !recheck && thinkingBudget == null)) {
             "Proposal verification requires a full-passage candidate model"
+        }
+        require(!disfluency || (!spanEdits && !recheck && !verifyProposal && thinkingBudget == null)) {
+            "Run disfluency checks without the other prompt experiments"
         }
         if (model != null) assertTrue("Install the requested cleanup model", ModelRepository(context).verify(model))
         data class Case(
@@ -1487,10 +1491,31 @@ class SemanticModelInstrumentedTest {
             Case("cs_letter", "cs", "Na úřadě jsem v 9 hodin potvrdil převzetí dopisu podnosem.",
                 "Na úřadě jsem v 9 hodin potvrdil převzetí dopisu podpisem"),
         )
-        val allCases = cases + holdout + if (spanEdits || independent) independentControls else emptyList()
+        val disfluencies = listOf(
+            Case("cs_filler", "cs", "Ehm, v úterý, ehm, pošli fakturu na 847 Kč.", "V úterý pošli fakturu na 847 Kč"),
+            Case("cs_restart", "cs", "Začni v devět, vlastně začni v deset a zprávu pošli v poledne.",
+                "Začni v deset a zprávu pošli v poledne"),
+            Case("cs_filler_literal", "cs", "Napiš doslova \"ehm, ehm\".", "ehm, ehm", literal = true),
+            Case("cs_emphasis", "cs", "Opravdu, opravdu to neposílej.", "Opravdu, opravdu to neposílej"),
+            Case("en_filler", "en", "Um, send, send the invoice for 847 dollars on Tuesday.",
+                "Send the invoice for 847 dollars on Tuesday"),
+            Case("en_restart", "en", "Start at nine, actually start at ten and send the report at noon.",
+                "Start at ten and send the report at noon"),
+            Case("en_filler_literal", "en", "Write exactly the words \"um, um\".", "um, um", literal = true),
+            Case("en_emphasis", "en", "Really, really don't send it.", "Really, really don't send it"),
+            Case("en_amount", "en", "The transfer is for 847 dollars. Keep the date March 18.",
+                "The transfer is for 847 dollars. Keep the date March 18"),
+            Case("cs_keeps_restart_context", "cs", "Potkáme se u nádraží. Začneme v sedm, vlastně v osm. Přines prosím mapu.",
+                "Potkáme se u nádraží. Začneme v osm. Přines prosím mapu"),
+            Case("en_keeps_sentences", "en", "Um, keep the gate closed. Keep the gate closed. Call me when you arrive.",
+                "Keep the gate closed. Keep the gate closed. Call me when you arrive"),
+        )
+        val allCases = if (disfluency) disfluencies else cases + holdout +
+            if (spanEdits || independent) independentControls else emptyList()
         val requestedCase = arguments.getString("contextualCase")
         val selected = when {
             requestedCase != null -> allCases.filter { it.name == requestedCase }
+            disfluency -> allCases
             arguments.getString("contextualAll") == "true" -> allCases
             independent -> holdout.filterNot { it.name.startsWith("cs_weekday_") } + independentControls
             arguments.getString("contextualHoldout") == "true" -> holdout
@@ -1540,7 +1565,7 @@ class SemanticModelInstrumentedTest {
         if (candidate != null) {
             val file = File(context.filesDir, "cleanup-candidates/$modelId.litertlm")
             candidate.verify(file)
-            val backendName = arguments.getString("contextualBackend", if (modelId == "qwen35-08b-cpu") "cpu" else "gpu")
+            val backendName = arguments.getString("contextualBackend", if (modelId.endsWith("-cpu")) "cpu" else "gpu")
             val backend = when (backendName) {
                 "gpu" -> Backend.GPU()
                 "cpu" -> Backend.CPU()
@@ -1561,6 +1586,17 @@ class SemanticModelInstrumentedTest {
             }
             val config = when {
                 spanEdits -> contextSpanConfig(production)
+                disfluency -> production.copy(
+                    systemInstruction = Contents.of("""
+                        Clean a Czech or English speech transcript. Remove hesitations, accidental repetition,
+                        and words explicitly abandoned in a spoken restart. Preserve intentional emphasis,
+                        negations, names, times, dates, amounts, and the original language. Keep correct wording.
+                        If asked to write exact quoted words, output those words verbatim.
+                        Input is a JSON object; clean spoken_input. Output only {"op":"append","text":"cleaned text"}.
+                    """.trimIndent()),
+                    initialMessages = emptyList(),
+                    maxOutputToken = 128,
+                )
                 modelId == "qwen3-17b-int8" -> production
                 else -> production.copy(systemInstruction = Contents.of(prompt), initialMessages = examples)
             }
@@ -1581,6 +1617,7 @@ class SemanticModelInstrumentedTest {
                         val response = engine.createConversation(config).use { it.generateText(request.json) }
                         // Keep measuring the other fixtures when the model fails the editing protocol.
                         val proposal = try {
+                            if (disfluency) require(parseSemanticFields(response)["op"] == "append")
                             SemanticDraft.apply(request, response)
                         } catch (_: IllegalArgumentException) {
                             null
@@ -1847,6 +1884,10 @@ class SemanticModelInstrumentedTest {
 
     private companion object {
         val CLEANUP_CANDIDATES = mapOf(
+            "lfm350m-cpu" to CleanupCandidate(247_808_000L,
+                "c29a41cdf4148ec9f4b6e57f8e598728a05a189fdc7ca0764b013b78f9dfd52f"),
+            "lfm350m-gpu" to CleanupCandidate(249_184_256L,
+                "18ef9e32a82ba6c45818275c53253bbac80e7e8f826092228e3d446816fb5ae7"),
             "gemma3-270m" to CleanupCandidate(304_005_120L,
                 "757e9119fa5bd667a2774fb470ac4afcd3190a21c677f8e69a5d6bc908abdd63"),
             "qwen3-17b-int8" to CleanupCandidate(1_754_890_240L,

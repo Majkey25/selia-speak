@@ -359,3 +359,40 @@ path and 456 ms with four on two Ryzen 5 3600 CPU threads. The local checkpoint'
 SHA-256 matched the published weights. The test supplied space-separated
 punctuation and tolerated optional final periods. It uses a noncommercial
 checkpoint. [Czech grammar model](https://huggingface.co/ufal/transformer-base-geccc-mate)
+
+### Smaller model for Czech and English disfluencies
+
+The nine fixed text cases cover filler removal, restarts, literal filler quotes,
+intentional emphasis, negation, and a protected date and amount. The opt-in
+test gives the LFM candidates a compact instruction without examples and
+requires an `append` result using the app's strict JSON schema. The installed
+Qwen control uses its ordinary editor and prompt on the same passages.
+
+On the offline Huawei YAL-L21 with LiteRT-LM 0.19.0, both pinned LFM2.5 350M
+INT4 exports initialized and completed all nine requests. All nine responses
+from each export failed the edit protocol. These runs give no evidence that
+the model can remove the unwanted speech within the app's protocol. The
+median wall time after the first request was 4.55 s on the CPU and 4.20 s on
+the GPU. Initialization took 2.38 s on the CPU and 9.84 s on the GPU. These
+are supplied-text tests under USB power, without recognition or editor writes.
+The model remains outside the app catalog.
+
+The shipped Qwen3 0.6B prompt preserved all five controls and missed all four
+requested removals or restarts. Two revised prompts were also tested. The
+0.6B revision left initial hesitations and did not resolve either restart.
+The 1.7B revision passed 4 of 11 cases. It removed the English hesitation
+and stutter but lost capitalization, kept the superseded time in an English
+restart, and reduced deliberate sentence repetition to one occurrence. Both
+revisions were rejected. The last two cases are separate holdouts for
+preserving a surrounding sentence and preserving deliberate repetition while
+removing a hesitation.
+
+Download from the [pinned LiteRT-LM export](https://huggingface.co/litert-community/LFM2.5-350M/tree/74b2cb2cd4ff427da682b72e4e4c3a879a0ff972).
+Stage `LFM2.5-350M_int4.litertlm` at
+`files/cleanup-candidates/lfm350m-cpu.litertlm`, or stage
+`LFM2.5-350M_int4_gpu_composite_v0190.litertlm` as `lfm350m-gpu.litertlm`
+in the same directory. The test verifies both size and SHA-256.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualDisfluency true -e semanticModel lfm350m-cpu -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
