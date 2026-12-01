@@ -1455,20 +1455,22 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (!stopping) return null
         val speech = running.batchAudio?.await() ?: return null
         val checked = checkedOpening?.takeIf { speech.matches(it.first) }
-        if (checked == null && !dictationRecognition.canCheckVoxLinguaWithOrukeet()) return null
         return try {
             dictationRecognition.finishWithOpenOrukeet(running.config, recognizer, speech, running.previewRouteLanguage) { audio ->
-                if (checked != null) {
+                if (checked != null && checked.first.contentEquals(audio)) {
                     if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
                     checked.second
                 } else {
+                    if (!dictationRecognition.canCheckVoxLinguaWithOrukeet()) {
+                        throw LanguageDetectorException(IllegalStateException("Insufficient memory for concurrent language detection"))
+                    }
                     detectLanguage(running, audio, openOrukeet = recognizer).also { label ->
                         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final VoxLingua with Orukeet open language=$label")
                     }
                 }
             }
         } catch (_: LanguageDetectorException) {
-            null // Retry with the primary slot after Orukeet has closed.
+            null // Check both final windows with the primary slot after Orukeet closes.
         }
     }
 

@@ -332,7 +332,9 @@ internal class DictationRecognition(
         detectLanguage: suspend (FloatArray) -> String?,
     ): SessionRecognition {
         val range = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
-        val choice = chooseRoute(config, speech.samples, range, previewLanguage, detectLanguage)
+        val opening = chooseRoute(config, speech.samples, range, previewLanguage, detectLanguage)
+        val choice = checkLaterLanguage(config, opening, previewLanguage, speech, range, detectLanguage,
+            propagateDetectorFailure = true)
         if (choice.model != recognizer.spec) {
             return SessionRecognition(choice, null, minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES))
         }
@@ -357,6 +359,7 @@ internal class DictationRecognition(
         speech: CapturedSpeech,
         openingRange: IntRange,
         detectLanguage: suspend (FloatArray) -> String?,
+        propagateDetectorFailure: Boolean = false,
     ): RecognitionChoice {
         val language = opening.language ?: return opening
         if (!config.livePreview || !config.routingFallbackOnLanguageChange ||
@@ -380,7 +383,8 @@ internal class DictationRecognition(
             val audio = tail.trim(samples)
             if (BuildConfig.DEBUG) observeFinalTailForTest?.invoke(tail.routingSamples, audio.size)
             detectLanguage(audio)
-        } catch (_: LanguageDetectorException) {
+        } catch (error: LanguageDetectorException) {
+            if (propagateDetectorFailure) throw error
             return opening
         } catch (_: ModelIntegrityException) {
             return opening

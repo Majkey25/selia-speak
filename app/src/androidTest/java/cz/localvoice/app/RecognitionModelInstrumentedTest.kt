@@ -1142,7 +1142,9 @@ class RecognitionModelInstrumentedTest {
 
     @Test
     fun checksTheEndingAfterRecoveringTheOpeningRoute() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("finalOpeningRecovery") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("finalOpeningRecovery") == "true")
+        val openingWithOrukeet = arguments.getString("finalOpeningWithOrukeet") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
@@ -1169,7 +1171,23 @@ class RecognitionModelInstrumentedTest {
                 files.verify(detector)
                 val labels = mutableListOf<String?>()
                 val prepared = recognition.nativeWork.withLock {
-                    recognition.prepareRoutedOrukeet(config, null, { window },
+                    if (openingWithOrukeet) {
+                        files.verify(orukeet)
+                        recognition.openSpeechModel(RecognitionChoice(orukeet, "cs")).use { recognizer ->
+                            if (ending == "en") {
+                                val unavailable = LanguageDetectorException(IllegalStateException("Test detector unavailable"))
+                                val failure = runCatching {
+                                    recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
+                                        if (audio.contentEquals(window)) "en" else throw unavailable
+                                    }
+                                }.exceptionOrNull()
+                                assertTrue("The open recognizer must yield on a tail detector failure", failure === unavailable)
+                            }
+                            recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
+                                recognizer.checkLanguageWithVoxLingua(detector, audio).also(labels::add)
+                            }
+                        }
+                    } else recognition.prepareRoutedOrukeet(config, null, { window },
                         verifyModel = { error("No recognizer was selected for the preview") },
                         detectLanguage = { audio ->
                             SpeechLanguageDetector(context, detector).use { it.detect(audio) }.also(labels::add)
@@ -1178,17 +1196,19 @@ class RecognitionModelInstrumentedTest {
                         finalAudio = { speech },
                     )
                 }
-                assertEquals(listOf("en", ending), labels)
-                assertEquals(expected, checkNotNull(prepared).choice)
-                val result = recognition.finish(config, prepared, false, samples, bounds, files::verify,
-                    detectLanguage = { error("The exact opening and ending were already checked") }, retireLiveCleanup = {})
-                assertEquals(expected, result.choice)
+                val result = prepared?.takeIf { openingWithOrukeet && it.result != null }
+                    ?: recognition.finish(config, prepared, false, samples, bounds, files::verify,
+                        detectLanguage = { error("The exact opening and ending were already checked") }, retireLiveCleanup = {})
                 val transcript = checkNotNull(result.result).text.wordsOnly()
                 val endReference = if (ending == "cs") "kácení bylo napalované na úterý" else ENGLISH_REFERENCE
                 val reference = "$ENGLISH_REFERENCE $ENGLISH_REFERENCE $endReference".wordsOnly()
                 val edits = wordEdits(reference, transcript)
-                Log.i("SeliaSpeakQA", "final_opening_recovery ending=$ending labels=$labels " +
-                    "model=${result.choice.model.id} word_edits=$edits")
+                Log.i("SeliaSpeakQA", "final_opening_recovery open_orukeet=$openingWithOrukeet ending=$ending labels=$labels " +
+                    "model=${result.choice.model.id} reused=${prepared?.result != null} word_edits=$edits")
+                assertEquals(listOf("en", ending), labels)
+                assertEquals(expected, checkNotNull(prepared).choice)
+                assertEquals(expected, result.choice)
+                if (openingWithOrukeet) assertEquals(ending == "cs", prepared.result != null)
                 if (ending == "cs") {
                     assertTrue(transcript.endsWith("na úterý"))
                     assertTrue(edits <= 2)

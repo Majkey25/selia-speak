@@ -2013,6 +2013,28 @@ during playback and keeps the text, route and Undo checks at Stop.
 adb -s DEVICE shell am instrument -w -e finalOpeningRecovery true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#checksTheEndingAfterRecoveringTheOpeningRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Checking the ending with Orukeet already open
+
+The offline Huawei used the same recordings and loaded Orukeet before final
+routing to exercise the prepared recognizer path. The mixed recording's
+opening selected the English route. The Preview 29 source build treated
+that decision as complete, skipped the ending,
+and transferred the recording to Zipformer. Its transcript had seven edits
+in the 39-word reference. The updated route detected the Czech ending and
+reused the open Orukeet recognizer in automatic mode. It retained `na úterý`
+with two word edits. The all-English control returned `en` in both windows
+and transferred to Zipformer, with zero word edits.
+
+The 12.222 s instrumentation run also checked that a detector failure on
+the ending leaves the warm path instead of committing the opening route.
+The test calls the production routing and native decode functions with
+fixture PCM. It does not cover the microphone, editor, physical memory
+pressure, or unplugged power. The debug APK SHA-256 was
+`8ab461d9a8886ae2573d770b8b0fb244eb39ad4e98b113ed270d7af21ea2401e`.
+
+Add `-e finalOpeningWithOrukeet true` to the command above to exercise this
+path. Install VoxLingua, Zipformer English and Orukeet.
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of
