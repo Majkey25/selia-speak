@@ -130,6 +130,40 @@ class SpeechGateTest {
         assertContentEquals(floatArrayOf(1f, 2f, 3f), opening.previewAudio)
     }
 
+    @Test fun optionalShortOpeningKeepsAllBufferedSamplesAndCanDeferToTheUsualWindow() = runBlocking<Unit> {
+        val rate = AudioCapture.SAMPLE_RATE
+        val chunks = listOf(FloatArray(4_096)) + List(16) { tone(4_096, 0.1f) }
+        suspend fun read(
+            prepare: (suspend () -> Unit)? = null,
+            probe: (suspend (FloatArray) -> Boolean)? = null,
+        ): SpeechGate.RoutedPrefix {
+            val input = ArrayDeque(chunks)
+            return gate.readRoutedPrefix(rate, prepareShortOpening = prepare, acceptShortOpening = probe) {
+                input.removeFirstOrNull()
+            }
+        }
+
+        val original = read()
+        var preparations = 0
+        var trials = 0
+        val deferred = read(prepare = { preparations++ }) {
+            assertEquals(1, preparations)
+            trials++
+            assertContentEquals(original.languageAudio().copyOf(rate * 2), it)
+            false
+        }
+        assertEquals(1, preparations)
+        assertEquals(1, trials)
+        assertContentEquals(original.previewAudio, deferred.previewAudio)
+        assertEquals(original.languageOffset, deferred.languageOffset)
+
+        val accepted = read { true }
+        assertEquals(original.languageOffset, accepted.languageOffset)
+        assertTrue(accepted.languageAudio().size in rate * 2 until original.languageAudio().size)
+        assertEquals(0, accepted.previewAudio.size % 4_096)
+        assertContentEquals(original.previewAudio.copyOf(accepted.previewAudio.size), accepted.previewAudio)
+    }
+
     @Test fun previewPublishesSeparatePhrasesAfterPauses() {
         val rate = AudioCapture.SAMPLE_RATE
         val preview = gate.PreviewPhrases(rate)

@@ -823,12 +823,15 @@ class VoiceAccessibilityService : AccessibilityService() {
     private suspend fun detectLanguage(
         running: DictationSession, samples: FloatArray, provisional: Boolean = false,
         openOrukeet: LocalRecognizer? = null,
+        openingDetector: SpeechLanguageDetector? = null,
     ): String? {
         val detector = requireNotNull(ModelCatalog.byId(running.config.detectorModelId))
         return try {
-            verifyModel(running, detector, invalidateOnMismatch = !provisional)
-            val language = if (openOrukeet != null) openOrukeet.checkLanguageWithVoxLingua(detector, samples)
-            else SpeechLanguageDetector(this, detector).use { it.detect(samples) }
+            val language = if (openingDetector != null) openingDetector.detect(samples) else {
+                verifyModel(running, detector, invalidateOnMismatch = !provisional)
+                if (openOrukeet != null) openOrukeet.checkLanguageWithVoxLingua(detector, samples)
+                else SpeechLanguageDetector(this, detector).use { it.detect(samples) }
+            }
             coroutineContext.ensureActive()
             if (BuildConfig.DEBUG && !provisional && openOrukeet == null) {
                 Log.d("SeliaSpeakRouting", "final detector language=$language")
@@ -983,10 +986,57 @@ class VoiceAccessibilityService : AccessibilityService() {
         } catch (_: MissingLanguageRouteException) {
             null
         }
+        var openingDetector: SpeechLanguageDetector? = null
+        fun closeOpeningDetector() {
+            val detector = openingDetector
+            openingDetector = null
+            detector?.close()
+        }
         try {
             if (running.overflow) return null
             var quietChoice: RecognitionChoice? = null
             var quietOpening: FloatArray? = null
+            var shortChoice: RecognitionChoice? = null
+            val shortRoute = if (previewNeeded && running.config.routingEnabled &&
+                running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
+                !running.config.routingFallbackOnLanguageChange) {
+                selectPreviewModel("en")?.takeIf { it.model.id == "zipformer-en-streaming" }
+            } else null
+            suspend fun prepareShortOpening() {
+                if (running.overflow || !stillListening()) return
+                try {
+                    val spec = checkNotNull(ModelCatalog.byId(running.config.detectorModelId))
+                    verifyModel(running, spec, invalidateOnMismatch = false)
+                    if (running.overflow || !stillListening()) return
+                    val detector = SpeechLanguageDetector(this, spec)
+                    openingDetector = detector
+                    detector.prepareVoxLingua()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    closeOpeningDetector()
+                } catch (_: LinkageError) {
+                    closeOpeningDetector()
+                }
+            }
+            val shortOpening: (suspend (FloatArray) -> Boolean)? = shortRoute?.let { route ->
+                shortOpening@{ audio ->
+                    val detector = openingDetector ?: return@shortOpening false
+                    if (running.overflow || !stillListening()) return@shortOpening false
+                    try {
+                        val label = detectLanguage(running, audio, provisional = true, openingDetector = detector)
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "short preview language=$label")
+                        if (label == route.language && !running.overflow && stillListening()) shortChoice = route
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        closeOpeningDetector()
+                    } catch (_: LinkageError) {
+                        closeOpeningDetector()
+                    }
+                    shortChoice != null
+                }
+            }
             var routedPrefix = if (running.config.routingEnabled) {
                 val checkQuiet: (suspend (FloatArray) -> SpeechGate.Bounds?)? =
                     if (BuildConfig.DEBUG && quietRoutePreviewForTest.get() && previewNeeded) {
@@ -1015,7 +1065,11 @@ class VoiceAccessibilityService : AccessibilityService() {
                         }
                     } else null
                 try {
-                    speechGate.readRoutedPrefix(AudioCapture.SAMPLE_RATE, checkQuiet, running::nextPreviewSamples)
+                    speechGate.readRoutedPrefix(
+                        AudioCapture.SAMPLE_RATE, checkQuiet,
+                        prepareShortOpening = if (shortRoute != null) ::prepareShortOpening else null,
+                        acceptShortOpening = shortOpening, nextChunk = running::nextPreviewSamples,
+                    )
                 } catch (error: IllegalArgumentException) {
                     if (!running.overflow) throw error
                     return null
@@ -1032,7 +1086,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 Log.d("SeliaSpeakRouting", "quiet preview route language=${quietChoice?.language}")
             }
             suspend fun detectPreview(audio: FloatArray, retry: Boolean = false): RecognitionChoice? {
-                val label = detectLanguage(running, audio, provisional = true)
+                val label = detectLanguage(running, audio, provisional = true, openingDetector = openingDetector)
                 if (BuildConfig.DEBUG) {
                     val phase = if (retry) "retry" else "prefix samples=${audio.size}"
                     Log.d("SeliaSpeakRouting", "preview $phase language=$label")
@@ -1045,7 +1099,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (prefix != null) {
                     // Early Stop uses the trimmed final recording for language detection.
                     if (!stillListening()) return null
-                    previewChoice = detectPreview(prefix)
+                    previewChoice = shortChoice ?: detectPreview(prefix)
                     if (previewChoice == null && running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
                         routedPrefix = checkNotNull(routedPrefix).extendLanguageWindow(
                             ROUTING_PREVIEW_RETRY_SAMPLES, running::nextPreviewSamples,
@@ -1065,10 +1119,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview detector deferred until Stop")
                     return null
                 }
+            } finally {
+                closeOpeningDetector()
             }
             val choice = previewChoice
             // A recovered preview does not qualify as the initial route for bilingual fallback.
-            running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow }
+            running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow || shortChoice != null }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
                     val active = session === running && state == State.LISTENING && running.needsPreviewSamples()
@@ -1139,11 +1195,15 @@ class VoiceAccessibilityService : AccessibilityService() {
                     lastText = partial.text
                 }
             }.takeUnless { routedPrefix?.quiet == true }?.let {
-                // Stop must still check the final audio after an unconfigured opening label.
-                if (checkedLongerWindow) it.copy(requiresFinalLanguageCheck = true) else it
+                // Stop must still check the final audio after taking an alternate opening window.
+                if (checkedLongerWindow || shortChoice != null) it.copy(requiresFinalLanguageCheck = true) else it
             }
         } finally {
-            running.stopPreviewInput()
+            try {
+                closeOpeningDetector()
+            } finally {
+                running.stopPreviewInput()
+            }
         }
     }
 

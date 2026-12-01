@@ -1309,8 +1309,9 @@ class FloatingDictationPowerInstrumentedTest {
             val stop = automation.awaitControl(stopLabel,
                 editorMatches = if (previewAfterStop || delayFinalWrite || batchRouteOnly ||
                     routed && language == "en" && !previewExpected && !routedSoak) ::restored else hasPreview)
-            val previewObserved = routedSoak && automation.windows.focusedTestEditor(context.packageName)
-                ?.let { matches(insertedWords(it)) } == true
+            val provisionalWords = if (routedSoak) {
+                automation.windows.focusedTestEditor(context.packageName)?.let(::insertedWords)
+            } else null
             val previewHasEnglishOpening = if (finalRouteChange) {
                 val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                 val opening = hasHandoffEnglishOpening(insertedWords(editor))
@@ -1463,7 +1464,9 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 if (routedSoak) {
                     Log.i("SeliaSpeakQA", "routed_soak index=$soakIndex language=$language " +
-                        "preview_before_stop=$previewObserved stop_to_commit_ms=$commitMs matched=$validFinal")
+                        "preview_before_stop=${provisionalWords?.let(matches) == true} " +
+                        "stop_to_commit_ms=$commitMs matched=$validFinal " +
+                        "any_preview_before_stop=${!provisionalWords.isNullOrBlank()}")
                 }
                 if (recoverRaw && cleanup && validFinal) {
                     val raw = automation.awaitControl(rawLabel, editorMatches = { matchesFinal(insertedWords(it)) })

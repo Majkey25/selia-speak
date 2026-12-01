@@ -84,6 +84,8 @@ class SpeechGate(
     internal suspend fun readRoutedPrefix(
         sampleRate: Int,
         recoverQuietPrefix: (suspend (FloatArray) -> Bounds?)? = null,
+        prepareShortOpening: (suspend () -> Unit)? = null,
+        acceptShortOpening: (suspend (FloatArray) -> Boolean)? = null,
         nextChunk: suspend () -> FloatArray?,
     ): RoutedPrefix {
         require(sampleRate > 0) { "Invalid sample rate" }
@@ -95,10 +97,13 @@ class SpeechGate(
         // A quiet opening can precede the onset used to choose a language.
         val leadIn = previewLead + paddingSamples(sampleRate, quietOnset = true) + requiredFrames.toLong() * frameSize
         val context = sampleRate * 3L
+        val shortContext = sampleRate * 2
         var size = 0
         var bufferStart = 0
         var prefixStart = -1
         var quietProbe = recoverQuietPrefix
+        var prepareShortProbe = prepareShortOpening
+        var shortProbe = acceptShortOpening
         var quietContext = context
         fun copyFrom(first: Int): FloatArray {
             val audio = FloatArray(size - first)
@@ -138,6 +143,20 @@ class SpeechGate(
                     while (size - bufferStart - chunks.first().size >= retain) {
                         bufferStart += chunks.removeFirst().size
                     }
+                }
+            }
+            if (prefixStart >= 0 && !frames.quietOnset) {
+                val count = size - prefixStart
+                if (count in sampleRate until shortContext) {
+                    prepareShortProbe?.let { prepare ->
+                        prepareShortProbe = null
+                        prepare()
+                    }
+                }
+                val probe = shortProbe
+                if (probe != null && count >= shortContext && count < context) {
+                    shortProbe = null
+                    if (probe(copyFrom(prefixStart).copyOf(shortContext))) break
                 }
             }
         }

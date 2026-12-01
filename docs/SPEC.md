@@ -60,6 +60,12 @@ context. It keeps a short lead-in while waiting, then closes the detector and
 selects an explicitly configured installed recognizer. A streaming recognizer
 replays the collected prefix. If Stop arrives before preview language detection
 begins, the final route uses the trimmed recording already captured.
+With VoxLingua and an installed English Zipformer route, ordinary speech can
+start that preview after a two-second English result. The detector prepares
+after about one second of the opening window and stays loaded through the
+opening checks. Other labels continue through the usual three-second window.
+An early Zipformer route always checks the final audio at Stop. The optional
+language-change fallback uses the usual opening window.
 The app keeps recording when the prefix has no usable route. With VoxLingua
 and live preview active, it can check once more after about six seconds and
 preview with a configured model that supports it. At Stop, it checks up to ten

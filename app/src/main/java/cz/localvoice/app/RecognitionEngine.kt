@@ -743,6 +743,11 @@ class SpeechLanguageDetector internal constructor(
         }
     }
 
+    internal fun prepareVoxLingua() = synchronized(lock) {
+        requireWorkerThread()
+        checkNotNull(voxDetector).prepare()
+    }
+
     fun detect(samples: FloatArray): String? = synchronized(lock) {
         requireWorkerThread()
         voxDetector?.let {

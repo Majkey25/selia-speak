@@ -16,12 +16,16 @@ internal class VoxLinguaDetector(
     }
     private var handle = 0L
 
-    fun detect(samples: FloatArray): String? {
-        if (samples.size < AudioCapture.SAMPLE_RATE) return null
+    fun prepare() {
         if (handle == 0L) {
             System.loadLibrary("selia_vox_lid")
             handle = openNative(model.path, threads)
         }
+    }
+
+    fun detect(samples: FloatArray): String? {
+        if (samples.size < AudioCapture.SAMPLE_RATE) return null
+        prepare()
         return labels[detectNative(handle, samples)]
     }
 

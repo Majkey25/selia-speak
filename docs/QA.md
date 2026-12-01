@@ -3698,6 +3698,52 @@ Install Parakeet TDT v3 and add `-e routedCzechModel parakeet-tdt-v3-int8`
 for the second configuration. Stream the log to a file during the run if
 the device log buffer is small.
 
+#### Short English opening with Zipformer
+
+On the Huawei, the pinned 57-clip detector probe labeled 18/24 English
+clips as English from two seconds of the routed prefix. All 24 Czech and
+nine unconfigured clips avoided an English label. A two-second window alone
+correctly labeled 11/24 Czech clips. The normal opening labeled 16/24
+Czech and 21/24 English. The app uses the two-second result only for the
+configured English Zipformer preview. Other results continue through
+the normal window. An early Zipformer route gets a final language check.
+
+The paired acoustic runs repeated the same two public microphone fixtures
+from the 20-dictation test. For both candidates, all 20 dictations used
+the specified model and language and restored the original editor with
+Undo. All ten English final transcripts matched the 17-word reference
+in each run.
+
+| Opening policy | English partial before Stop | English expected phrase before Stop | English Stop to insertion, median / longest | Czech expected phrase before Stop |
+| --- | ---: | ---: | ---: | ---: |
+| Normal window | 0/10 | 0/10 | 1.621 / 1.907 s | 7/10 |
+| Two seconds, detector opened on demand | Not recorded | 0/10 | 0.961 / 1.219 s | 10/10 |
+| Two seconds, detector prepared during capture | 10/10 | 6/10 | 0.911 / 1.094 s | 9/10 |
+
+The prepared run used an additional editor snapshot to count any valid
+partial before Stop. In the baseline, the stream opened after Stop on
+all ten English attempts. The strict Czech transcript check passed 6/10
+for on-demand detection and 7/10 for prepared detection. It failed the
+whole test run on the remaining Czech endings. The prepared run took
+200.6 s, kept one app process and reported thermal status 0 after each
+Undo. The two candidate runs used USB power without a default network.
+They leave energy use and performance on other voices open.
+
+A separate English speaker-to-microphone check used the same prepared
+build and the WebView in the test package. The test confirmed the preview
+before Stop, matched all 17 words, restored the field and caret with Undo,
+and checked that the floating microphone hid on password focus.
+Stop to confirmed insertion took 1.126 s.
+
+The on-demand debug app SHA-256 was
+`265649437a9beff5714fe8c6ca3aefa1e845e1b1642846772c3ef89728f08282`.
+The prepared app and test APK SHA-256 values were
+`bf8aa64eaec5ab1fca73cabecdf908b6fc9334f256c48b5b4a0278f9b127740b` and
+`71a5d8262b9d25f842e6758959f63a844dc695214bdce09008dcd29a1cea4de2`.
+Run the same `routedOverlaySoak` command above. For the digital probe, use
+`lidCompareShortPrefix true` in the pinned corpus command and repeat with
+`lidHoldout true` and `lidSlovakControls true`.
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
