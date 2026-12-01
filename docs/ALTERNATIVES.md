@@ -116,8 +116,45 @@ short case and four longer bilingual prefixes.
 The short-input statistics exclude the first inference. The two-thread
 process used 303,711 KiB PSS after the longest case and peaked at 390,204 KiB
 RSS. The sweep supports starting with a bounded recent window. It measures
-classification on prepared tokens. Android tokenization, memory alongside
-recognition, editor updates, lexical repair, and battery drain remain open.
+classification on prepared tokens. The text-input probe below adds Android
+tokenization and rendering.
+
+#### Text to formatted text on Android
+
+The standalone ARM64 probe now receives text directly. It runs the pinned
+Metaspace and byte-fallback BPE tokenizer in Android Runtime, invokes the same
+ONNX model through JNI, and applies the output labels to the original text.
+The compact tokenizer table uses 9,462,731 bytes. The probe verifies the
+published model, tokenizer and label config hashes before running.
+
+On two fresh Huawei YAL-L21 processes, the token IDs and UTF-16 end offsets
+matched Hugging Face Tokenizers 0.23.3 on all 342 cases. The controls include
+surrogate pairs, combining marks, literal special tokens, repeated spaces,
+length-changing lowercase and the 512-token limit. The same 17 formatting
+cases passed in each run, with the same Czech question receiving a period.
+
+| Two CPU threads on Huawei, USB power | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Load tokenizer | 296 ms | 303 ms |
+| Initialize model | 1,174 ms | 1,143 ms |
+| Tokenize one short input, warm median | 0.083 ms | 0.084 ms |
+| Text to formatted text, warm median / p95 | 29.0 / 53.7 ms | 28.7 / 54.1 ms |
+| Process PSS after the run | 349,059 KiB | 348,821 KiB |
+
+Each warm timing used 53 runs of short inputs after excluding the first.
+The Android probe measures lowercasing, tokenization, native inference and
+rendering. Integration with the mic, editor writes, concurrent recognition
+and actual battery use still need verification.
+
+On Windows, use an existing Python environment with `tokenizers` 0.23.3,
+JDK 17, Android SDK 36, Build Tools 36.0.0, NDK 28.2.13676358, and an ARM64
+Android device over ADB. Create a task-owned directory for the pinned model
+and results, then pass the device serial and Python executable.
+
+```powershell
+New-Item -ItemType Directory -Force .reference/tmp/formatter-proof
+pwsh -NoProfile -File scripts/qa/formatter/run.ps1 -Serial DEVICE -Directory .reference/tmp/formatter-proof -Python PATH_TO_PYTHON
+```
 
 <details>
 <summary>Exact text cases</summary>
