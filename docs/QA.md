@@ -1845,6 +1845,29 @@ with no default network.
 adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e handoffDetector voxlingua107-ecapa-int8-lid -e routedCzechEndingAudit true -e routedCzechReplayModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+The longer late-language test repeats the same 62-word English and Czech
+fixture four times through the Huawei speaker and microphone. It replays the
+first capture and any later capture with a changed Czech ending. On the Preview
+19 debug build (`8c6ab27`), all four runs showed the Zipformer English preview,
+switched to Orukeet at Stop, wrote `rozhodnutí soudu`, and restored the original
+text and caret with Undo. The full transcripts had 0, 1, 1, and 1 word edits.
+First visible text took 6.06 to 6.67 seconds from Start. Stop to insertion took
+6.67 to 7.61 seconds. The English control stayed on Zipformer and matched all
+68 words, with 1.25 seconds from Stop to insertion. JUnit passed.
+
+On the first capture, the exact Orukeet replay matched the editor. Keeping the
+recorded tail, decoding the full capture, disabling omission recovery, and
+disabling both pause splitting and omission recovery produced the same words.
+Adding a silent tail introduced one edit and preserved the two ending words.
+The earlier-start trial used the production start because it was already zero.
+The previous ending error did not recur, so this run supplies no evidence for
+changing the decoder. The phone was on USB with no default network. Capture
+samples stayed in memory. The audit logged match flags and counts.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguageChange true -e handoffDetector voxlingua107-ecapa-int8-lid -e handoffLanguageChangeFallback true -e routedCzechEndingAudit true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalRouteReplacesThePreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of

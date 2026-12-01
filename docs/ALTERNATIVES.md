@@ -50,6 +50,12 @@ across different processors, workloads or cleanup behavior.
   from 575 to 77 tokens. These examples show what a narrow task and small prompt
   can do. They provide no Czech and English mixed-speech validation.
   [Ramblr](https://github.com/trevornk/ramblr) · [Mumble model](https://huggingface.co/amitashwini/mumble-cleanup-2stage) · [ScribeKey model](https://huggingface.co/scribekey/sotto-scribekey-350m-gguf) · [Umless model](https://huggingface.co/jatinbishla/Umless-Lite-0.8B-r3-GGUF)
+* Superwhisper and Spokenly use Qwen3 0.6B derivatives trained for dictation
+  cleanup. S1-mini is English-only and its Q4_K_M release is 462 MiB. Spokenly
+  Cleanup 1's short input format can include surrounding text and the dictation.
+  Its published language list omits Czech. Both provide an English reference
+  for formatting and spoken corrections. Their claims supply no Huawei timing.
+  [S1-mini model card](https://huggingface.co/superwhisper/s1-mini) · [Spokenly Cleanup 1 model card](https://huggingface.co/spokenly/cleanup-1)
 * Fluid Speech Pro is a 0.63B Parakeet TDT derivative covering Czech and English.
   Its published 801 MB INT8 export works with the sherpa-onnx transducer API.
   The clean graphs reuse the standard weights and remove fillers and repeated

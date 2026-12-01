@@ -1731,17 +1731,27 @@ class FloatingDictationPowerInstrumentedTest {
             check(!auditCleanup || replayRoutingAudio) { "Replay identical samples for both cleanup settings" }
             val rejectLivePreview = auditArguments.getString("rejectLivePreviewOverlay") == "true"
             require(!rejectLivePreview || replayRoutingAudio && !auditCleanup)
-            val changedSince = System.currentTimeMillis()
-            record("late_language_change", opening + czech, stopLabel, englishPreview,
-                matchesFinal = { words ->
-                    if (auditCleanup || rejectLivePreview) words.trim() == changeReference
-                    else words.trim().startsWith(enReference) && " kácení bylo " in words &&
-                        handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
-                }, previewExpected = !rejectLivePreview, routedReference = changeReference,
-                routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null",
-                rejectLivePreview = rejectLivePreview)
-            automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
+            require(!auditEnding || !replayRoutingAudio && !auditCleanup)
+            val mixed = opening + czech
+            suspend fun recordChange(observe: ((String) -> Unit)? = null) {
+                val changedSince = System.currentTimeMillis()
+                record("late_language_change", mixed, stopLabel, englishPreview,
+                    matchesFinal = { words ->
+                        if (auditCleanup || rejectLivePreview) words.trim() == changeReference
+                        else words.trim().startsWith(enReference) && " kácení bylo " in words &&
+                            handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
+                    }, previewExpected = !rejectLivePreview, routedReference = changeReference,
+                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                    routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null",
+                    rejectLivePreview = rejectLivePreview, onCommittedWords = observe)
+                automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
+            }
+            if (auditEnding) {
+                val replayModel = auditReplayModel()
+                repeat(4) { round ->
+                    auditRoutedCzechEnding(context, round + 1, changeReference, replayModel) { recordChange(it) }
+                }
+            } else recordChange()
             if (auditCleanup) {
                 val cleanupConfig = checkNotNull(configure)(true)
                 check(ModelRepository(context).isInstalled(SpeakSettings.semanticModel(cleanupConfig)))
@@ -2283,32 +2293,45 @@ class FloatingDictationPowerInstrumentedTest {
         }
         val (choice, captured) = withTimeout(5_000) { input.await() }
         val committedWords = withTimeout(5_000) { committed.await() }
-        check(choice.language == "cs" && !choice.model.streaming)
+        val mixed = choice.language == null && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
+        check(!choice.model.streaming && (choice.language == "cs" || mixed))
+        val ending = reference.split(' ').takeLast(2).joinToString(" ")
+        if (mixed && round > 1 && committedWords.endsWith(" $ending")) {
+            recordFailure?.let { throw it }
+            return
+        }
         val pcm = captured.samples
         val span = captured.bounds.audio
         val opening = reference.split(' ').take(3).joinToString(" ")
         val early = (span.first - AudioCapture.SAMPLE_RATE / 50).coerceAtLeast(0)
         val paddedTail = pcm.copyOf().apply { fill(0f, fromIndex = span.last + 1) }
-        val candidates = listOf(
+        val boundsVariants = listOf(
             Triple("production", pcm, span),
             Triple("captured_tail", pcm, span.first..pcm.lastIndex),
             Triple("silent_tail", paddedTail, span.first..pcm.lastIndex),
             Triple("earlier_start", pcm, early..span.last),
             Triple("full", pcm, pcm.indices),
         )
+        val candidates = if (mixed) boundsVariants + listOf(
+            Triple("no_recovery", pcm, span),
+            Triple("unsplit", pcm, span),
+        ) else boundsVariants
         val repository = ModelRepository(context)
         for (model in listOfNotNull(choice.model, replayModel)) {
             val inputs = if (model == choice.model) candidates else listOf(Triple("alternate_model", pcm, span))
             checkNotNull(repository.acquireVerified(model)).use {
                 LocalRecognizer(context, model, choice.language.takeIf { model.manualLanguage }).use { recognizer ->
                     for ((name, samples, range) in inputs) {
-                        val words = recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = range).text.wordsOnly()
+                        val split = name != "unsplit"
+                        val words = recognizer.transcribe(samples, splitOrukeetAtPauses = split,
+                            recoverOrukeetOmissions = split && name != "no_recovery", span = range).text.wordsOnly()
                         val matchesEditor = words == committedWords
                         val matchesEnding = words.substringAfterLast(' ') == reference.substringAfterLast(' ')
                         Log.i("SeliaSpeakQA", "routed_czech_ending model=${model.id} round=$round mode=$name " +
                             "first=${range.first} end=${range.last + 1} samples=${pcm.size} " +
                             "first_three_match=${words.startsWith("$opening ")} " +
                             "edits=${wordEdits(reference, words)} last_word_matches=$matchesEnding " +
+                            "ending_matches=${words.endsWith(" $ending")} " +
                             "same_as_editor=$matchesEditor")
                         if (name == "production") check(matchesEditor) { "Batch replay diverged from the committed transcript" }
                     }
