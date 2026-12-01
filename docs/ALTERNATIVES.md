@@ -69,3 +69,38 @@ across different processors, workloads or cleanup behavior.
   limited lexical correction. The checkpoint has a noncommercial license.
   The approach provides a Czech reference for bounded edits.
   [CzechCore report](https://github.com/Majkey25/CzechCore/blob/main/docs/RESEARCH_REPORT.md#51-complete-geccc-development-run)
+
+### Small-E-Czech word ranking on Windows
+
+The 54,245,363-byte [Small-E-Czech checkpoint](https://huggingface.co/Seznam/small-e-czech/tree/c8d6237db871e7d4bbfa7634f7ad2123422040ca)
+loaded all 13,549,057 parameters, including its trained ELECTRA discriminator.
+The probe scored known word positions in supplied Czech sentences on two Ryzen
+5 3600 CPU threads with PyTorch 2.11 and Transformers 5.2. It averaged
+`log(sigmoid(-logit))` over the word's token pieces and
+accepted a replacement only for alphabetic input with a score gain of at least
+0.002. This rule came from the nine pilot cases and was frozen before scoring
+eight separately written cases covering ice and flight, fence and fruit, a
+door threshold and dust, and a fairy and villa.
+
+With one supplied alternative per case, the probe passed 9 of 9 pilot cases
+and 5 of 8 independent cases. The median for scoring a pair in the independent
+set was 18.24 ms. Before the alphabetic restriction the model preferred `874`
+over `847` in the amount control. With the restriction it still changed `prach`
+to `práh` while wiping a shelf, and `vila` to `víla` for a house with windows.
+
+Candidate generation used the first 100,000 rows of the pinned Czech
+[FrequencyWords list](https://github.com/hermitdave/FrequencyWords/blob/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/cs/cs_full.txt).
+Ranking up to 16 suggestions by string similarity produced four of the eight
+expected repairs and the model chose two. Limiting suggestions to words with
+at most one edit after removing diacritics, or two edits for words of at least
+eight letters, produced all eight. Insertions, deletions, substitutions and
+adjacent transpositions counted as edits. Frequency broke ties. The model chose
+six of the eight repairs and preserved seven of nine correct inputs. It fixed
+`napalované` to `naplánované` in the tree-felling sentence and preserved the
+CD sentence. It still changed dust to `krach` and the villa to `víla`. Median
+scoring time was 40.58 ms per candidate batch, excluding dictionary search.
+
+These are Windows text probes with the suspected word supplied. Dictation would
+also need to identify the word, preserve correct text, and handle punctuation
+and spoken corrections. The measured ranking errors rule out shipping this
+checkpoint as the live editor. Phone latency and battery use were unmeasured.
