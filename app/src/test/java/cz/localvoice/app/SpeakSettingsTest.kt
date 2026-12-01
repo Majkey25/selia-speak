@@ -110,8 +110,7 @@ class SpeakSettingsTest {
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to fallback),
             routingFallbackModelId = fallback, routingAutomaticFallback = true)
         val rate = AudioCapture.SAMPLE_RATE
-        val preview = SessionRecognition(RecognitionChoice(english, "en"), RecognitionResult("confirmed", "en"),
-            languageContextSamples = 3 * rate)
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), RecognitionResult("confirmed", "en"))
         val recognition = DictationRecognition(context)
 
         suspend fun checkTail(
@@ -137,6 +136,60 @@ class SpeakSettingsTest {
         checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate, previewLanguage = null)
         checkTail("whisper-base-lid", 2 * rate, null)
         checkTail("whisper-base-lid", 3 * rate, 3 * rate)
+    }
+
+    @Test fun shortNewLanguageCanOverlapTheFinalCheckAfterAStreamingOpening() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        markModelInstalled(english.id)
+        markModelInstalled(fallback.id)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to fallback.id),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), RecognitionResult("preview", "en"),
+            languageContextSamples = 3 * rate)
+        val recovered = preview.copy(languageContextSamples = ROUTING_PREVIEW_RETRY_SAMPLES, requiresFinalLanguageCheck = true)
+        val leading = FloatArray(8 * rate) { if (it % 2 == 0) 0.1f else -0.1f }
+        val ending = FloatArray(3 * rate) { if (it % 2 == 0) 0.2f else -0.2f }
+        val audio = leading + ending
+        val bounds = SpeechGate.Bounds(audio.indices, audio.size)
+        val recognition = DictationRecognition(context)
+        val selected = IllegalStateException("Selected the multilingual fallback")
+
+        suspend fun finish(
+            endingLanguage: String, expectEndingCheck: Boolean, enabled: Boolean = true, previewLanguage: String? = "en",
+        ): SessionRecognition {
+            var calls = 0
+            try {
+                val openingPreview = if (previewLanguage == null) recovered else preview
+                return recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled), openingPreview, false, audio, bounds,
+                    verifyModel = { model ->
+                        assertEquals(fallback, model)
+                        throw selected
+                    },
+                    detectLanguage = { samples ->
+                        if (++calls == 1) {
+                            assertTrue(audio.copyOf(ROUTING_FINAL_SAMPLES).contentEquals(samples))
+                            "en"
+                        } else {
+                            assertTrue(ending.contentEquals(samples))
+                            endingLanguage
+                        }
+                    },
+                    previewLanguage = previewLanguage,
+                    retireLiveCleanup = {})
+            } finally {
+                assertEquals(if (expectEndingCheck) 2 else 1, calls)
+            }
+        }
+
+        assertEquals(preview, finish("en", expectEndingCheck = true))
+        assertEquals(preview, finish("sk", expectEndingCheck = true))
+        assertEquals(preview, finish("cs", expectEndingCheck = false, enabled = false))
+        assertEquals(recovered, finish("cs", expectEndingCheck = false, previewLanguage = null))
+        val failure = assertFailsWith<IllegalStateException> { finish("cs", expectEndingCheck = true) }
+        assertEquals(selected.message, failure.message)
     }
 
     @Test

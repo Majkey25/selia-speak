@@ -2044,7 +2044,8 @@ class FloatingDictationPowerInstrumentedTest {
         suspend fun recordLateLanguageChange() {
             check(config.routingFallbackOnLanguageChange && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID)
             val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-            if (auditArguments.getString("shortLateLanguageChange") == "true") {
+            val overlap = auditArguments.getString("overlappingLateLanguageChange") == "true"
+            if (overlap || auditArguments.getString("shortLateLanguageChange") == "true") {
                 val rate = AudioCapture.SAMPLE_RATE
                 val gap = FloatArray(rate)
                 val opening = english + gap + english
@@ -2057,8 +2058,9 @@ class FloatingDictationPowerInstrumentedTest {
                     val pcm = publicFixturePcm16(audio).normalizedPcm16()
                     val bounds = SpeechGate().speechRange(pcm, rate)
                     val trailingSamples = bounds.routingSamples - ROUTING_FINAL_SAMPLES
-                    check(trailingSamples in (2 * rate) until (3 * rate)) {
-                        "$id must have between two and three seconds after the final language window: $trailingSamples samples"
+                    val short = if (overlap) (2 * rate)..(3 * rate) else (2 * rate) until (3 * rate)
+                    check(if (overlap) trailingSamples < short.first else trailingSamples in short) {
+                        "$id has an unexpected recording length for the final language window: $trailingSamples samples after it"
                     }
                     val observed = CompletableDeferred<Pair<Int, Int>>()
                     check(DictationRecognition.observeFinalTailForTest == null)
@@ -2085,10 +2087,10 @@ class FloatingDictationPowerInstrumentedTest {
                     val (routingSamples, detectorSamples) = if (observed.isCompleted) observed.await() else -1 to -1
                     Log.i("SeliaSpeakQA", "short_language_tail id=$id fixture_samples=$trailingSamples " +
                         "routing_samples=$routingSamples detector_samples=$detectorSamples microphone=${!replayRoutingAudio}")
-                    val short = (2 * rate) until (3 * rate)
                     if (routingSamples !in short || detectorSamples !in short) routedMismatches += "${id}_tail_duration"
                 }
-                val mixed = opening + gap + czech
+                val mixed = if (overlap) english + FloatArray(rate / 4) + english + FloatArray(rate * 2 / 5) + czech
+                    else opening + gap + czech
                 val mixedReference = "$openingReference kácení bylo napalované na úterý"
                 val mixedSince = System.currentTimeMillis()
                 recordShortTail("mixed", mixed) {
@@ -2105,8 +2107,8 @@ class FloatingDictationPowerInstrumentedTest {
                     automation.awaitRoutingLog(mixedSince, "late route language=cs opening=en")
                     automation.awaitRoutingLog(mixedSince, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
                 }
-                val englishOnly = opening + FloatArray(rate / 4) + english
-                val englishReference = "$openingReference $reference"
+                val englishOnly = if (overlap) opening else opening + FloatArray(rate / 4) + english
+                val englishReference = if (overlap) openingReference else "$openingReference $reference"
                 val englishSince = System.currentTimeMillis()
                 recordShortTail("english", englishOnly) {
                     record("short_late_language_english", englishOnly, stopLabel, englishPreview,

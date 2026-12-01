@@ -2067,6 +2067,56 @@ pressure, or unplugged power. The debug APK SHA-256 was
 Add `-e finalOpeningWithOrukeet true` to the command above to exercise this
 path. Install VoxLingua, Zipformer English and Orukeet.
 
+#### Checking a short ending that overlaps the final language window
+
+With live preview and language-change fallback enabled, VoxLingua can
+check up to three seconds at the end when fewer than two seconds remain
+after the normal final language window. The ending follows the confirmed
+preview window, and the preview and final opening must agree on the same
+streaming route. The existing two-second speech minimum and installed
+route checks still apply. The unit regression covers a Czech switch,
+English and unassigned endings, fallback off, and a recovered preview.
+
+The paired test uses the pinned English clip twice, with a 250 ms gap
+between copies and 400 ms before `cs-weekday.wav`. The source recording
+has 13,440 samples (0.84 seconds) after the ten-second final window. The
+all-English control uses two English clips with a one-second gap.
+
+| Huawei speaker-to-microphone run | Mixed final route and edits | Mixed Stop to editor | English final route and edits | English Stop to editor |
+| --- | --- | ---: | --- | ---: |
+| Baseline | Zipformer, 7/39 | 1.144 s | Zipformer, 0/34 | 0.968 s |
+| Candidate | Automatic Orukeet, 2/39 | 6.548 s | Zipformer, 0/34 | 1.054 s |
+
+The candidate checked 48,000 ending samples in both captures. VoxLingua
+reported Czech after the mixed recording's confirmed English opening.
+Orukeet kept both language passages and ended with `na úterý`. The pure
+English control reused its streaming result. Undo restored the text and
+caret in all four captures. Android audio policy reported a 16 kHz
+voice-recognition input during the baseline. Both runs used media volume
+10 of 15, USB power, and no active default network. Each model saw a separate
+microphone take. Spontaneous dictation and battery discharge remain unmeasured.
+
+With identical PCM replayed through the recorder callback, the editor went
+from 5 to 1 word edits out of 39. The mixed result took 1.011 s at baseline
+and 6.250 s on the candidate. The English control stayed exact and took
+0.918 s and 1.124 s, respectively. All four passed Undo. The candidate
+passed 39,040 samples to the mixed ending check and 48,000 to the English
+check. Baseline had no ending call.
+
+The existing separate-window replay also passed. Its mixed tail stayed at
+34,880 samples, automatic Orukeet made two edits in 39 words, and Zipformer
+matched all 51 words in the English control. Undo passed in both recordings.
+
+The baseline and candidate debug APK SHA-256 values were
+`3cf5d6e131c611a192d88e77e43539cd7863223cf4a54f9b09e96d12d79a6f8c` and
+`ef2fff480f7d08a49782584927b6370b5f5cb6027049824b4adc818703191802`.
+The shared test APK SHA-256 was
+`644a0cc3bc844da186b566d5905f36d6c5c1c0e8682badaf914e1ad8f668ffd0`.
+
+For this pair, use `-e overlappingLateLanguageChange true` in place of
+`-e shortLateLanguageChange true` in the [short language-change command](#short-language-changes-at-stop).
+Omit `-e routedPcmReplay true` for the microphone path.
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of

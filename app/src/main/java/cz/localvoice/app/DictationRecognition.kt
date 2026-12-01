@@ -34,6 +34,7 @@ internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val MIN_ROUTING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_MIN_ROUTING_TAIL_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
+private const val VOX_OVERLAPPING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_ROUTING_PADDING_SAMPLES = 800 * AudioCapture.SAMPLE_RATE / 1_000
 private const val ORUKEET_HANDOFF_LEAD_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 
@@ -267,7 +268,8 @@ internal class DictationRecognition(
                 val choice = if (routingRange != null) {
                     suspend fun resolve(detect: suspend (FloatArray) -> String?): RecognitionChoice {
                         val opening = chooseRoute(config, samples, routingRange, previewLanguage, detect)
-                        return checkLaterLanguage(config, opening, previewLanguage, speech, routingRange, detect)
+                        return checkLaterLanguage(config, opening, previewLanguage, speech, routingRange, detect,
+                            streamingPreview = reusable)
                     }
                     if (detectLanguage != null) resolve(detectLanguage) else {
                         val spec = requireNotNull(detectorSpec)
@@ -360,6 +362,7 @@ internal class DictationRecognition(
         openingRange: IntRange,
         detectLanguage: suspend (FloatArray) -> String?,
         propagateDetectorFailure: Boolean = false,
+        streamingPreview: SessionRecognition? = null,
     ): RecognitionChoice {
         val language = opening.language ?: return opening
         if (!config.livePreview || !config.routingFallbackOnLanguageChange ||
@@ -370,10 +373,16 @@ internal class DictationRecognition(
             } || !ModelRepository(context).isInstalled(fallback)) return opening
         val (samples, bounds) = speech
         val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
-        val start = maxOf(openingRange.last + 1, end - ROUTING_TAIL_SAMPLES)
-        val minimumTailSamples = if (config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
+        var start = maxOf(openingRange.last + 1, end - ROUTING_TAIL_SAMPLES)
+        val vox = config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID
+        val minimumTailSamples = if (vox) {
             VOX_MIN_ROUTING_TAIL_SAMPLES
         } else MIN_ROUTING_TAIL_SAMPLES
+        if (end - start < minimumTailSamples && vox && previewLanguage == language && opening.model.streaming &&
+            streamingPreview?.choice == opening && streamingPreview.languageContextSamples > 0) {
+            // A confirmed streaming opening lets a short ending overlap the final check, after the preview window.
+            start = maxOf(bounds.routingStart + streamingPreview.languageContextSamples, end - VOX_OVERLAPPING_TAIL_SAMPLES)
+        }
         if (end - start < minimumTailSamples) return opening
         val caller = coroutineContext
         val tail = SpeechGate().findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
