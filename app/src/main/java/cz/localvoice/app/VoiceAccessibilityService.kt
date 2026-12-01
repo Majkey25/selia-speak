@@ -1048,8 +1048,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         suspend fun stillListening() = withContext(Dispatchers.Main.immediate) {
             session === running && state == State.LISTENING
         }
-        fun selectPreviewModel(language: String?): RecognitionChoice? = try {
-            dictationRecognition.selectModel(running.config, language, allowAutomaticFallback = false)
+        fun selectPreviewModel(language: String?, allowAutomaticFallback: Boolean = false): RecognitionChoice? = try {
+            dictationRecognition.selectModel(running.config, language, allowAutomaticFallback = allowAutomaticFallback)
         } catch (_: MissingLanguageRouteException) {
             null
         }
@@ -1159,7 +1159,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                     val phase = if (retry) "retry" else "prefix samples=${audio.size}"
                     Log.d("SeliaSpeakRouting", "preview $phase language=$label")
                 }
-                return selectPreviewModel(label)
+                val configured = selectPreviewModel(label)
+                if (configured != null || !retry || !running.config.routingAutomaticFallback) return configured
+                // Only an explicitly enabled fallback can supply provisional phrases after both route checks miss.
+                return selectPreviewModel(label, allowAutomaticFallback = true)?.takeIf {
+                    it.model.id == ModelCatalog.ORUKEET_MODEL_ID && it.language == null
+                }
             }
             var previewChoice = quietChoice
             var checkedLongerWindow = false

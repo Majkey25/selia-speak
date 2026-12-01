@@ -4711,6 +4711,58 @@ Zipformer, and VoxLingua installed.
 adb -s DEVICE shell am instrument -w -e unmatchedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#explainsAnUnmatchedRouteAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Live Orukeet fallback after unmatched routing checks
+
+On the Huawei YAL-L21 with USB power and no default network, the same paced
+Czech PCM entered the floating microphone path in Preview 20 and the
+candidate. Only English was assigned, to Zipformer. The separate automatic
+Orukeet fallback was enabled. VoxLingua returned `cs` for the opening window
+and `sk` for the retry. Neither language had a route. The candidate then
+opened Orukeet and wrote into the focused editor while Stop was visible.
+
+| Build | Start to first Czech preview | Start to Stop | Stop to editor commit | Czech edits |
+| --- | ---: | ---: | ---: | ---: |
+| Preview 20 | No preview | 11.886 s | 5.134 s | 1/11 |
+| Candidate | 12.634 s | 12.653 s | 1.761 s | 1/11 |
+
+The final normalized Czech text had the same SHA-256 in both runs
+(`68dc3a34c6600e6d8330f827b495ebddb1f624c9599d61a913b7493658dfdcc0`).
+Final detection returned `cs` and automatic Orukeet committed the text.
+Undo restored the text and caret. A separate candidate recording showed the
+preview after 13.281 s, and Cancel restored the editor in 0.409 s. The
+English control showed live text, selected its configured Zipformer route
+at Stop, and matched all 17 reference words on both builds.
+
+With fallback disabled, the candidate preserved the editor and caret when
+recognition reported an unassigned Czech route. The next English recording
+showed live text, matched all 17 words, and passed Undo in the same test.
+That control used the phone's speaker and microphone.
+
+With fallback enabled, one speaker-to-microphone run opened automatic
+Orukeet but timed out waiting for the expected preview words on its first
+recording. That run did not reach Stop. A second run with the same app APK
+showed Czech text at 13.587 s and 12.884 s. Cancel restored the editor after
+the first recording. The second committed in 1.866 s after Stop with one
+word edit in 11, and Undo restored the text and caret. The English control
+again matched 17 of 17 words on Zipformer.
+
+The candidate test waited for matching text before Stop, accounting for the
+longer recording. These timings describe one fixture and device. The paired
+comparison replaced captured frames with pinned PCM, and does not measure
+the delay for spontaneous speech or battery discharge. Baseline debug APK
+SHA-256 was `a8751eb9da75cd001b6c69462d01c83e2272ce13340fc26afec847008bf0e5d2`.
+Candidate debug APK SHA-256 was
+`88153a5ddaf75cee439fc1c1972984990d780cb72190daa322df864473265596`.
+
+Use the same installed models, public WAV fixtures, and overlay setup as the
+separate fallback test. Use `baseline` with the Preview 20 app APK and the
+same instrumentation APK to verify the absence of the Czech preview.
+Omit `routedPcmReplay` to capture the fixture through the microphone.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e unmatchedOverlayFallback true -e handoffDetector voxlingua107-ecapa-int8-lid -e unmatchedFallbackPreview candidate -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#recoversAnUnmatchedRouteWithTheSeparateFallback' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Busy language detector through the floating microphone
 
 The Huawei YAL-L21 played the pinned English sample through its speaker

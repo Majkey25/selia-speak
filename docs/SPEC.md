@@ -69,7 +69,10 @@ An early Zipformer route always checks the final audio at Stop. The optional
 language-change fallback can check the ending of a longer recording at Stop.
 The app keeps recording when the prefix has no usable route. With VoxLingua
 and live preview active, it can check once more after about six seconds and
-preview with a configured model that supports it. At Stop, it checks up to ten
+preview with a configured model that supports it. If that check finds no
+assigned language and the user enabled automatic fallback to Orukeet, Orukeet
+can show provisional phrases. An unavailable assigned model still takes the
+normal routing error path. At Stop, it checks up to ten
 seconds of captured speech if the longer preview check recovered a route,
 no route was selected, or at least a second of additional context is available.
 It reuses a live result when the route still matches. Turning off live preview

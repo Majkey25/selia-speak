@@ -73,6 +73,9 @@ Advanced settings are collapsed by default:
   model such as Orukeet selected, you can enable **Use automatic transcription
   if no route matches** to transcribe those recordings locally.
   The fallback also tries short recordings when the detector returns no language.
+  With live preview available and VoxLingua, an enabled Orukeet fallback can
+  show phrases when both opening checks find no route. Stop still checks the
+  final recording and uses the configured model when its route matches.
   **Use fallback when language checks disagree** is a separate option. With live
   preview on and a streaming route, it can use the fallback for the whole
   recording when checks pick different assigned languages that the fallback

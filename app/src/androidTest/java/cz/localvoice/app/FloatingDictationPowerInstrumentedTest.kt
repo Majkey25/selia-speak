@@ -1229,8 +1229,10 @@ class FloatingDictationPowerInstrumentedTest {
         val shortMixedBatch = auditArguments.getString("shortMixedBatch") == "true"
         val shortBatchRoute = auditArguments.getString("shortBatchRoute") == "true"
         val cancelPreparedBatch = auditArguments.getString("batchRouteCancel") == "true"
+        val fallbackPreviewProbe = auditArguments.getString("unmatchedFallbackPreview")
+        require(fallbackPreviewProbe == null || fallbackPreviewProbe in setOf("baseline", "candidate"))
         val earlyOriginal = auditArguments.getString("routedEarlyOriginal") == "true"
-        require(!replayRoutingAudio || continuousBilingual || routed && (shortBatchRoute || cancelPreparedBatch ||
+        require(!replayRoutingAudio || continuousBilingual || routed && (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
             shortMixedBatch || finalRouteChange || reverseRouteChange ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
@@ -1406,7 +1408,18 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val hasPreview: (AccessibilityNodeInfo) -> Boolean = { !previewExpected || matches(insertedWords(it)) }
             if (previewExpected) {
-                automation.awaitControl(stopLabel, editorMatches = hasPreview)
+                try {
+                    automation.awaitControl(stopLabel, editorMatches = hasPreview)
+                } catch (error: IllegalStateException) {
+                    if (fallbackPreviewProbe == "candidate" && language.startsWith("cs")) {
+                        val editor = automation.windows.focusedTestEditor(context.packageName)
+                        val words = editor?.let(::insertedWords).orEmpty().trim()
+                        Log.i("SeliaSpeakQA", "fallback_preview_missing fixture=$language " +
+                            "words=${words.split(' ').count(String::isNotBlank)} " +
+                            "word_edits=${wordEdits(czechReference, words)}")
+                    }
+                    throw error
+                }
                 Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language preview_ms=${SystemClock.elapsedRealtime() - started}")
                 if (contextualFixture) Log.i("SeliaSpeakQA", "contextual_overlay stage=raw_preview cleanup=$cleanup")
                 if (routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
@@ -1420,6 +1433,7 @@ class FloatingDictationPowerInstrumentedTest {
                 editorMatches = when {
                     diagnosePreview -> { _ -> true }
                     rejectLivePreview || previewAfterStop || delayFinalWrite || batchRouteOnly ||
+                        fallbackPreviewProbe == "baseline" && language == "cs" ||
                         routed && language == "en" && !previewExpected && !routedSoak -> ::restored
                     else -> hasPreview
                 })
@@ -2262,8 +2276,22 @@ class FloatingDictationPowerInstrumentedTest {
                                 }
                             } else recordCzech()
                         } else if (config.routingAutomaticFallback) {
-                            record("cs", czech, stopLabel, { wordEdits(czechReference, it.trim()) <= 2 },
-                                previewExpected = false, routedReference = czechReference)
+                            val expectPreview = fallbackPreviewProbe == "candidate"
+                            val model = ModelCatalog.ORUKEET_MODEL_ID
+                            val previewLog = "preview model=$model language=null".takeIf { expectPreview }
+                            if (expectPreview) {
+                                record("cs_fallback_cancel", czech, cancelLabel, czechMatches, routingLogBeforeEnd = previewLog)
+                            }
+                            record("cs", czech, stopLabel,
+                                matches = czechMatches,
+                                matchesFinal = { wordEdits(czechReference, it.trim()) <= 2 },
+                                previewExpected = expectPreview, routedReference = czechReference,
+                                routingLogBeforeEnd = previewLog, routingLogAfterEnd = "final model=$model language=null",
+                                onCommittedWords = if (fallbackPreviewProbe != null) { words ->
+                                    val digest = MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
+                                        .joinToString("") { "%02x".format(it) }
+                                    Log.i("SeliaSpeakQA", "fallback_preview_transcript normalized_sha256=$digest")
+                                } else null)
                         } else {
                             checkUnmatchedCzechRoute(czech)
                         }
