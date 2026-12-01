@@ -8100,9 +8100,53 @@ mask and zero token types where required.
 | Horizon | 1,186–1,227 ms | 31.42–31.56 ms | 389,964–390,408 KiB |
 | MiniLM | 310–317 ms | 8.02–8.29 ms | 73,340–73,716 KiB |
 
-These are standalone graph measurements with synthetic tokens. Tokenization,
-punctuation and casing accuracy on recognition output, editor integration,
-combined Qwen memory pressure, and battery discharge remain unverified.
+These are standalone graph measurements with synthetic tokens.
+
+#### MiniLM text quality and mapped Horizon weights
+
+Both graphs ran on the Huawei with the app's bundled ARM64 ONNX Runtime
+and two CPU threads. The Windows reference tokenizers prepared inputs for
+the same 18 [formatting cases](ALTERNATIVES.md#czech-and-english-punctuation-on-huawei)
+and two additional Orukeet transcripts. A separate native app test decoded
+the original public Czech and English WAVs and passed both word checks.
+The probe removed capitalization and sentence punctuation from those two
+outputs to test restoration. The MiniLM tokenizer from the pinned revision
+had SHA-256 `ecc567c8331b086dc3954c7bfd262f874578f375e9ca1efda78b95aa1d13475c`.
+
+The probe applied the same rendering rules to both models and read MiniLM's
+punctuation and casing labels independently. Both kept the word sequence,
+the literal `/stop` cases, the date and amount, and the URL. Horizon matched
+17 of the 18 references. MiniLM matched the five unchanged controls and
+missed all 13 cases that needed edits. It missed initial capitals and
+sentence endings and inserted a period where the Czech reference calls for
+a clause comma. The median of 19 warm model calls was 29.59–30.18 ms for
+Horizon and 7.05–7.10 ms for MiniLM, across two fresh processes per graph.
+[MiniLM output labels](https://huggingface.co/ldenoue/punctuator-multilingual-minilm-v2/blob/ae4b535bff7058bf0c3abcaacc23aef5e28dbb4e/config.json)
+
+The follow-up saved the Horizon graph as an optimized ORT file on the same
+device. Two conversions yielded the same 268,715,592-byte file with SHA-256
+`303f1249d9755635666de5d7271017651938af737b89b19351199ab5760e6425`.
+For memory mapping, the probe passed a read-only mapping to
+`CreateSessionFromArray`, enabled `session.use_ort_model_bytes_directly`
+and `session.use_ort_model_bytes_for_initializers`, and kept the mapping
+alive through session release. [ONNX Runtime model loading](https://onnxruntime.ai/docs/performance/model-optimizations/ort-format-models.html#load-ort-format-model-from-an-in-memory-byte-array)
+
+| Horizon loading mode | Session open | Median warm call | PSS after 20 inputs | Private dirty memory after 20 inputs |
+| --- | ---: | ---: | ---: | ---: |
+| ONNX path | 1,237–1,238 ms | 29.45–29.65 ms | 294,817–294,954 KiB | 279,112–279,120 KiB |
+| ORT path | 1,225–1,231 ms | 29.18–31.50 ms | 291,426–291,491 KiB | 275,456–275,468 KiB |
+| Mapped ORT | 670–691 ms | 29.27–29.56 ms | 367,065–367,168 KiB | 179,340–179,376 KiB |
+| Mapped ORT with `session.disable_prepacking=1` | 463–466 ms | 63.35–65.21 ms | 201,125–201,432 KiB | 13,416–13,436 KiB |
+
+Each loading mode ran twice in forward and reverse order with the same
+20 Horizon token sequences. All class IDs matched the ONNX control. The
+maximum RSS observed for loading the ORT path was 649,840 KiB, compared
+with 390,408 KiB for the ONNX path and 203,636 KiB for mapped ORT with
+prepacking disabled. Disabling the CPU arena on the original ONNX graph
+saved less than 1 MiB of PSS after inference. Disabling prepacking on that
+graph alone saved less than 1 MiB and increased warm median latency.
+These are standalone measurements on USB power. The mapped variant still
+needs editor, concurrent cleanup, x86_64, and unplugged battery checks.
 
 ## Review
 
