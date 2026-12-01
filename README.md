@@ -68,8 +68,11 @@ Advanced settings are collapsed by default:
 * Choose a manual language when the model accepts a hint, or automatic transcription.
 * Install a language detector and map its supported
   languages to installed recognizers. The app can check the language again at Stop
-  when more speech is available. If the final language has no assigned model, the
-  app reports it and preserves the original field. With an installed automatic
+  when more speech is available. With VoxLingua, if the first ten seconds match
+  no route and the recording contains more speech, the app checks the last four
+  seconds before giving up or using the automatic fallback. If the final
+  language has no assigned model, the app reports it and preserves the original
+  field. With an installed automatic
   model such as Orukeet selected, you can enable **Use automatic transcription
   if no route matches** to transcribe those recordings locally.
   The fallback also tries short recordings when the detector returns no language.

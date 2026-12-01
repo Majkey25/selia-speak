@@ -57,6 +57,60 @@ class SpeakSettingsTest {
         assertFalse(config.hasLivePreviewRoute { it.id == english })
     }
 
+    @Test fun anUnmatchedFinalOpeningRetriesOnNewSpeechBeforeUsingAutomaticFallback() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId("whisper-base-int8"))
+        markModelInstalled(english.id)
+        val czechMarker = markModelInstalled(czech.id)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech.id))
+        val rate = AudioCapture.SAMPLE_RATE
+        val audio = FloatArray(14 * rate) { if (it < ROUTING_FINAL_SAMPLES) 0.1f else 0.2f }
+        val routingEnd = 13 * rate
+        val bounds = SpeechGate.Bounds(audio.indices, audio.size, routingEndLimit = routingEnd)
+
+        suspend fun finish(settings: SpeakConfig, opening: String, ending: String?, expectRetry: Boolean): RecognitionChoice? {
+            val chosen = IllegalStateException("Reached selected speech model")
+            var selection: RecognitionChoice? = null
+            var calls = 0
+            val recognizer = DictationRecognition(context) { model, language ->
+                selection = RecognitionChoice(model, language)
+                throw chosen
+            }
+            try {
+                recognizer.finish(settings, null, false, audio, bounds, verifyModel = {},
+                    detectLanguage = { samples ->
+                        if (++calls == 1) {
+                            assertTrue(audio.copyOf(ROUTING_FINAL_SAMPLES).contentEquals(samples))
+                            opening
+                        } else {
+                            assertTrue(audio.copyOfRange(routingEnd - 4 * rate, routingEnd).contentEquals(samples))
+                            ending
+                        }
+                    }, retireLiveCleanup = {})
+                error("Expected a route selection or rejection")
+            } catch (_: MissingLanguageRouteException) {
+                assertNull(selection)
+            } catch (error: IllegalStateException) {
+                assertEquals(chosen.message, error.message)
+            }
+            assertEquals(if (expectRetry) 2 else 1, calls)
+            return selection
+        }
+
+        val withFallback = config.copy(routingAutomaticFallback = true, routingFallbackModelId = czech.id)
+        assertEquals(RecognitionChoice(czech, "cs"), finish(config, "pl", "cs", expectRetry = true))
+        assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "cs", expectRetry = true))
+        assertEquals(RecognitionChoice(english, "en".takeIf { english.manualLanguage }),
+            finish(config, "en", "cs", expectRetry = false))
+        assertNull(finish(config, "sk", "sl", expectRetry = true))
+        assertEquals(RecognitionChoice(czech, null), finish(withFallback, "sk", null, expectRetry = true))
+        assertNull(finish(config.copy(detectorModelId = "whisper-base-lid"), "pl", "cs", expectRetry = false))
+        assertTrue(czechMarker.delete())
+        assertNull(finish(config, "cs", "en", expectRetry = false))
+        assertNull(finish(config, "pl", "cs", expectRetry = true))
+    }
+
     @Test fun checksTheEndingWhenTheFinalOpeningRecoversAMissedPreviewRoute() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))

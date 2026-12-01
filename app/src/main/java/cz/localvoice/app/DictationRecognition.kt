@@ -31,6 +31,7 @@ internal inline fun <T> withLanguageDetectorErrors(operation: () -> T): T = try 
 
 internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
+private const val UNMATCHED_ROUTE_SUFFIX_SAMPLES = 4 * AudioCapture.SAMPLE_RATE
 private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val MIN_ROUTING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_MIN_ROUTING_TAIL_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
@@ -210,7 +211,11 @@ internal class DictationRecognition(
         }
         val window = awaitWindow() ?: return null
         try {
-            val choice = selectModel(config, detectLanguage(window))
+            val detected = detectLanguage(window)
+            // Stop can retry an unmatched opening if the completed recording has more speech.
+            if (config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
+                window.size == ROUTING_FINAL_SAMPLES && detected !in config.routes) return null
+            val choice = selectModel(config, detected)
             if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID) {
                 val speech = finalAudio().takeIf { it.matches(window) } ?: return null
                 val finalChoice = if (window.size == ROUTING_FINAL_SAMPLES) {
@@ -266,11 +271,8 @@ internal class DictationRecognition(
                 val measure = BuildConfig.DEBUG && observeFinalTailForTest != null
                 val routingStarted = if (measure) SystemClock.elapsedRealtime() else 0L
                 val choice = if (routingRange != null) {
-                    suspend fun resolve(detect: suspend (FloatArray) -> String?): RecognitionChoice {
-                        val opening = chooseRoute(config, samples, routingRange, previewLanguage, detect)
-                        return checkLaterLanguage(config, opening, previewLanguage, speech, routingRange, detect,
-                            streamingPreview = reusable)
-                    }
+                    suspend fun resolve(detect: suspend (FloatArray) -> String?) =
+                        chooseFinalRoute(config, speech, routingRange, previewLanguage, detect, streamingPreview = reusable)
                     if (detectLanguage != null) resolve(detectLanguage) else {
                         val spec = requireNotNull(detectorSpec)
                         // Both final windows are independent inputs to the same detector.
@@ -334,24 +336,50 @@ internal class DictationRecognition(
         detectLanguage: suspend (FloatArray) -> String?,
     ): SessionRecognition {
         val range = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
-        val opening = chooseRoute(config, speech.samples, range, previewLanguage, detectLanguage)
-        val choice = checkLaterLanguage(config, opening, previewLanguage, speech, range, detectLanguage,
-            propagateDetectorFailure = true)
+        val choice = chooseFinalRoute(config, speech, range, previewLanguage, detectLanguage, propagateDetectorFailure = true)
         if (choice.model != recognizer.spec) {
             return SessionRecognition(choice, null, minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES))
         }
         return transcribe(choice, recognizer, speech)
     }
 
-    private suspend fun chooseRoute(
+    private suspend fun chooseFinalRoute(
         config: SpeakConfig,
-        samples: FloatArray,
+        speech: CapturedSpeech,
         range: IntRange,
         previewLanguage: String?,
         detectLanguage: suspend (FloatArray) -> String?,
+        propagateDetectorFailure: Boolean = false,
+        streamingPreview: SessionRecognition? = null,
     ): RecognitionChoice {
+        val (samples, bounds) = speech
         val audio = if (range == samples.indices) samples else samples.copyOfRange(range.first, range.last + 1)
-        return selectModel(config, detectLanguage(audio), previewLanguage = previewLanguage)
+        val detected = detectLanguage(audio)
+        if (detected !in config.routes && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
+            bounds.routingSamples > ROUTING_FINAL_SAMPLES) {
+            val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, samples.size)
+            if (end > range.last + 1) {
+                val retry = try {
+                    detectLanguage(samples.copyOfRange(end - UNMATCHED_ROUTE_SUFFIX_SAMPLES, end))
+                } catch (error: LanguageDetectorException) {
+                    if (propagateDetectorFailure) throw error
+                    null
+                } catch (_: ModelIntegrityException) {
+                    null
+                }
+                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected")
+                if (retry in config.routes) {
+                    try {
+                        return selectModel(config, retry, previewLanguage = previewLanguage)
+                    } catch (_: MissingLanguageRouteException) {
+                        // Keep the original refusal or automatic fallback if the retried route is unavailable.
+                    }
+                }
+            }
+        }
+        val opening = selectModel(config, detected, previewLanguage = previewLanguage)
+        return checkLaterLanguage(config, opening, previewLanguage, speech, range, detectLanguage,
+            propagateDetectorFailure, streamingPreview)
     }
 
     private suspend fun checkLaterLanguage(
