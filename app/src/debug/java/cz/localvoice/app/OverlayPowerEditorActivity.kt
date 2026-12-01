@@ -50,6 +50,8 @@ class OverlayPowerEditorActivity : Activity() {
                         deferWrite = false
                         val pending = Bundle(args)
                         deferredWrite = pending
+                        @Suppress("DEPRECATION") // Lets the runner press Stop while the write is still pending.
+                        editor.announceForAccessibility(WRITE_DEFERRED)
                         if (deferWriteDelayMs > 0) editor.postDelayed({
                             if (!isFinishing && !isDestroyed && deferredWrite === pending) releaseWrite()
                         }, deferWriteDelayMs)
@@ -102,6 +104,7 @@ class OverlayPowerEditorActivity : Activity() {
         const val REJECT_WRITE = "reject_next_test_editor_write"
         const val WRITE_REJECTED = "test_editor_write_rejected"
         const val DEFER_WRITE = "defer_next_test_editor_write"
+        const val WRITE_DEFERRED = "test_editor_write_deferred"
         const val DEFER_WRITE_DELAY_MS = "release_test_editor_write_after_ms"
         const val RELEASE_WRITE = "release_deferred_test_editor_write"
     }

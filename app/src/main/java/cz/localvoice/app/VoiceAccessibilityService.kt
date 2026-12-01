@@ -644,7 +644,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private enum class DraftWrite { APPLIED, REJECTED, PREVIEW_TOO_LONG, TIMED_OUT }
-    private enum class AckTimeout { REJECT, CANCEL_PREVIEW, SETTLE_FOR_ROLLBACK }
+    private enum class AckTimeout { REJECT, DICTATION, SETTLE_FOR_ROLLBACK }
 
     private suspend fun applyDraft(
         running: DictationSession, text: String, final: Boolean = false, rawTranscript: String? = null,
@@ -659,8 +659,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         val result = draft.replacement(text, current, final) ?: return DraftWrite.REJECTED
         val write = PendingFieldWrite(draft, result.text, result.cursor, result.cursor)
-        val timeout = if (final || state == State.PROCESSING) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.CANCEL_PREVIEW
-        val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, timeout)
+        val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, AckTimeout.DICTATION)
         if (status != DraftWrite.APPLIED) return status
         draft.acknowledge(result)
         val raw = rawTranscript?.let { draft.replacement(it, draft.expected.facts, final = true) }
@@ -702,16 +701,16 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
                 status == WriteStatus.APPLIED
             }
-            if (applied == null) when (timeout) {
-                AckTimeout.REJECT -> Unit
-                AckTimeout.CANCEL_PREVIEW -> {
+            if (applied == null && timeout != AckTimeout.REJECT) {
+                if (timeout == AckTimeout.DICTATION && state == State.LISTENING) {
                     // Cancellation must capture the pending write before rolling back a late acknowledgement.
                     cancelSession()
                     resetTargetState()
                     toast(getString(R.string.target_lost))
+                } else {
+                    // Stop can arrive while a live write is waiting. Settle it before the final editor write.
+                    settlePendingWrite(write, owner = running)
                 }
-                // Remember a matching late write so the caller can roll it back.
-                AckTimeout.SETTLE_FOR_ROLLBACK -> settlePendingWrite(write, owner = running)
             }
             when (applied) {
                 true -> DraftWrite.APPLIED

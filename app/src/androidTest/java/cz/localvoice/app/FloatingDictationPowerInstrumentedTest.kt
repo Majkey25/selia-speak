@@ -1495,7 +1495,9 @@ class FloatingDictationPowerInstrumentedTest {
                 var keptSpokenError = false
                 var correctCzechWeekday = false
                 if (routedReference != null) {
-                    automation.awaitControl(startLabel)
+                    // Capture the route before a long cleanup can push it out of logcat.
+                    if (cleanup && routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
+                    automation.awaitControl(startLabel, if (cleanup) 90_000 else 30_000)
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor)
                     check(words.isNotBlank()) { "The routed $language recording did not reach the editor with a valid caret" }
@@ -1593,7 +1595,9 @@ class FloatingDictationPowerInstrumentedTest {
                 } else undo.click()
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-            if (routingLogAfterEnd != null) automation.awaitRoutingLog(logStart, routingLogAfterEnd)
+            if (routingLogAfterEnd != null && (!cleanup || routedReference == null)) {
+                automation.awaitRoutingLog(logStart, routingLogAfterEnd)
+            }
             if (routedSoak) {
                 val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null
                 Log.i("SeliaSpeakQA", "routed_soak index=$soakIndex undo_restored=true " +
@@ -1646,6 +1650,50 @@ class FloatingDictationPowerInstrumentedTest {
             check(routedMismatches.isEmpty()) { "The batch route did not transcribe the Czech fixture" }
         }
 
+        suspend fun recordLateLanguageChange() {
+            check(config.routingFallbackOnLanguageChange && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID)
+            val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+                val gain = 10f.pow(10f / 20f)
+                for (index in indices) this[index] *= gain
+            }
+            val gap = FloatArray(AudioCapture.SAMPLE_RATE * 13 / 10)
+            val opening = english + gap + english + gap + english + gap
+            check(opening.size > ROUTING_FINAL_SAMPLES)
+            val enReference = LOOPBACK_ENGLISH_REFERENCE
+            val openingReference = List(3) { enReference }.joinToString(" ")
+            val englishPreview: (String) -> Boolean = { " country can do for you " in it }
+            val changeReference = "$openingReference $czechReference"
+            val changedSince = System.currentTimeMillis()
+            record("late_language_change", opening + czech, stopLabel, englishPreview,
+                matchesFinal = { words ->
+                    words.trim().startsWith(enReference) && " kácení bylo " in words &&
+                        handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
+                }, routedReference = changeReference,
+                routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+            automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
+            if (auditArguments.getString("lateLanguageCleanup") == "true") {
+                check(replayRoutingAudio) { "Replay identical samples for both cleanup settings" }
+                val cleanupConfig = checkNotNull(configure)(true)
+                check(ModelRepository(context).isInstalled(SpeakSettings.semanticModel(cleanupConfig)))
+                record("late_language_cleanup", opening + czech, stopLabel, englishPreview,
+                    matchesFinal = { it.trim() == changeReference }, cleanup = true,
+                    routedReference = changeReference,
+                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                    routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                configure(false)
+            }
+            val controlSince = System.currentTimeMillis()
+            record("late_language_en_control", opening + english, stopLabel, englishPreview,
+                matchesFinal = { words -> words.trim() == "$openingReference $enReference" },
+                routedReference = "$openingReference $enReference",
+                routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
+                routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+            automation.awaitRoutingLog(controlSince, "late route language=en opening=en")
+            check(routedMismatches.isEmpty()) { "Late-language transcript checks failed for $routedMismatches" }
+        }
+
         suspend fun recordRoutedCleanup(czech: FloatArray, matches: (String) -> Boolean) {
             check(config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID)
             check(auditArguments.getString("routedOrukeetPreview") == "true")
@@ -1676,6 +1724,54 @@ class FloatingDictationPowerInstrumentedTest {
                 repeat(if (earlyOriginal) 1 else 2) { recordWithCleanup() }
             }
             check(SpeakSettings.load(context) == withCleanup)
+        }
+
+        suspend fun checkLateLiveWrite() = coroutineScope {
+            fun AccessibilityEvent.announces(text: String): Boolean =
+                eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && packageName == context.packageName &&
+                    this.text.any { it.toString() == text }
+            fun armWrite() {
+                automation.executeAndWaitForEvent({
+                    context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.DEFER_WRITE, true)
+                        .putExtra(OverlayPowerEditorActivity.DEFER_WRITE_DELAY_MS, 1_300L))
+                }, { it.announces(OverlayPowerEditorActivity.DEFER_WRITE) }, 5_000).recycle()
+            }
+            val stopDuringWrite = auditArguments.getString("stopDuringLatePreview") == "true"
+            val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            suspend fun play() = withTimeout(fixture.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
+                playPublicFixture(fixture)
+            }
+            if (!stopDuringWrite) armWrite()
+            automation.awaitControl(startLabel, editorMatches = ::restored).click()
+            val stop = automation.awaitControl(stopLabel)
+            if (stopDuringWrite) {
+                play()
+                automation.awaitControl(stopLabel, editorMatches = { insertedWords(it).trim() == LOOPBACK_ENGLISH_REFERENCE })
+                armWrite()
+            }
+            val playback = async(start = CoroutineStart.LAZY) { play() }
+            val signal = if (stopDuringWrite) OverlayPowerEditorActivity.WRITE_DEFERRED else OverlayPowerEditorActivity.RELEASE_WRITE
+            val writeEvent = automation.executeAndWaitForEvent({ playback.start() }, { it.announces(signal) }, 20_000)
+            val deferredAt = writeEvent.eventTime
+            writeEvent.recycle()
+            if (stopDuringWrite) {
+                val processing = async(start = CoroutineStart.UNDISPATCHED) {
+                    automation.awaitControl(processingLabel, timeoutMs = 1_000)
+                    SystemClock.uptimeMillis()
+                }
+                automation.executeAndWaitForEvent({ stop.click() },
+                    { it.announces(OverlayPowerEditorActivity.RELEASE_WRITE) }, 5_000).recycle()
+                val processingDelay = processing.await() - deferredAt
+                check(processingDelay < 1_000) { "Stop must enter processing before the editor acknowledgement deadline" }
+                Log.i("SeliaSpeakQA", "routed_overlay stage=stop_with_pending_write processing_ms=$processingDelay")
+                val undo = automation.awaitControl(undoLabel, editorMatches = {
+                    insertedWords(it).trim().startsWith(LOOPBACK_ENGLISH_REFERENCE)
+                })
+                undo.click()
+            }
+            playback.await()
+            automation.awaitControl(startLabel, 5_000, without = undoLabel, editorMatches = ::restored)
+            Log.i("SeliaSpeakQA", "routed_overlay stage=late_live_restored stop_during_write=$stopDuringWrite original_text_and_caret=true")
         }
 
         @Suppress("DEPRECATION") // Android 9–12 still pool accessibility events.
@@ -1721,28 +1817,7 @@ class FloatingDictationPowerInstrumentedTest {
             populated.select(prefix.length, selectionEnd)
 
             if (delayLiveWrite) {
-                fun AccessibilityEvent.announces(text: String): Boolean =
-                    eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && packageName == context.packageName &&
-                        this.text.any { it.toString() == text }
-                automation.executeAndWaitForEvent({
-                    context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.DEFER_WRITE, true)
-                        .putExtra(OverlayPowerEditorActivity.DEFER_WRITE_DELAY_MS, 1_300L))
-                }, { it.announces(OverlayPowerEditorActivity.DEFER_WRITE) }, 5_000).recycle()
-                val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-                automation.awaitControl(startLabel, editorMatches = ::restored).click()
-                automation.awaitControl(stopLabel)
-                coroutineScope {
-                    val playback = async(start = CoroutineStart.LAZY) {
-                        withTimeout(fixture.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
-                            playPublicFixture(fixture)
-                        }
-                    }
-                    automation.executeAndWaitForEvent({ playback.start() },
-                        { it.announces(OverlayPowerEditorActivity.RELEASE_WRITE) }, 20_000).recycle()
-                    playback.await()
-                }
-                automation.awaitControl(startLabel, 5_000, without = undoLabel, editorMatches = ::restored)
-                Log.i("SeliaSpeakQA", "routed_overlay stage=late_live_restored original_text_and_caret=true")
+                checkLateLiveWrite()
             } else if (shortMixedBatch) {
                 val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
                 record("en", english, stopLabel, matches = { it.trim() == LOOPBACK_ENGLISH_REFERENCE },
@@ -1969,36 +2044,7 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 Log.i("SeliaSpeakQA", "routed_overlay stage=reverse_handoff_undo original_text_and_caret=true")
             } else if (lateLanguageChange) {
-                check(config.routingFallbackOnLanguageChange && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID)
-                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-                val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
-                    val gain = 10f.pow(10f / 20f)
-                    for (index in indices) this[index] *= gain
-                }
-                val gap = FloatArray(AudioCapture.SAMPLE_RATE * 13 / 10)
-                val opening = english + gap + english + gap + english + gap
-                check(opening.size > ROUTING_FINAL_SAMPLES)
-                val enReference = LOOPBACK_ENGLISH_REFERENCE
-                val openingReference = List(3) { enReference }.joinToString(" ")
-                val englishPreview: (String) -> Boolean = { " country can do for you " in it }
-                val changeReference = "$openingReference $czechReference"
-                val changedSince = System.currentTimeMillis()
-                record("late_language_change", opening + czech, stopLabel, englishPreview,
-                    matchesFinal = { words ->
-                        words.trim().startsWith(enReference) && " kácení bylo " in words &&
-                            handoffCzechEdits(words)?.let { it <= 2 } == true && words.endsWith(" rozhodnutí soudu ")
-                    }, routedReference = changeReference,
-                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                    routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
-                automation.awaitRoutingLog(changedSince, "late route language=cs opening=en")
-                val controlSince = System.currentTimeMillis()
-                record("late_language_en_control", opening + english, stopLabel, englishPreview,
-                    matchesFinal = { words -> words.trim() == "$openingReference $enReference" },
-                    routedReference = "$openingReference $enReference",
-                    routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                    routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
-                automation.awaitRoutingLog(controlSince, "late route language=en opening=en")
-                check(routedMismatches.isEmpty()) { "Late language change or its English control did not match the reference" }
+                recordLateLanguageChange()
             } else if (finalRouteChange) {
                 val samples = routeHandoffFixture(context)
                 suspend fun recordHandoff(observe: ((String) -> Unit)? = null) {

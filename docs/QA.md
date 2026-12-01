@@ -1454,6 +1454,13 @@ adb -s DEVICE shell am instrument -w -e routeHandoffOverlay true -e lateLanguage
 
 Omit `routedPcmReplay` to play the same fixtures through the phone speaker.
 
+Add `-e lateLanguageCleanup true` to the paced replay to compare the same
+fixture with Qwen3 1.7B enabled. The check requires the entire bilingual
+text to reach the editor. In a Huawei run, cleanup retained the Czech
+ending with zero word edits but the committed text had 28 of 62 words,
+with 34 deletions. It took 49.933 s after Stop. The optional check remains
+open while cleanup can discard repeated dictated passages.
+
 #### Selecting one model for Czech and English
 
 The dashboard test starts with separate Czech and English routes. It cancels
@@ -5149,6 +5156,37 @@ To run the refusal control with the same fixture and service setup, use:
 ```powershell
 adb -s DEVICE shell am instrument -w -e previewAfterStopOverlay true -e rejectStopPreviewOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#showsBatchTranscriptWhileCleanupRuns' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+#### Pressing Stop while a live editor write is pending
+
+Huawei YAL-L21 used Gboard and the real microphone to record the pinned
+English fixture played at media volume 10/15. VoxLingua routed the
+dictation to Zipformer. Cleanup was off. The debug editor accepted a
+preview update during a second playback and released the write 1,300 ms
+later. The test pressed Stop when the editor announced acceptance.
+
+With Preview 12's dictation code, the test observed the late write and
+never found an Undo action because dictation was cancelled. On the fixed
+build, it observed processing 132 ms after the editor announcement.
+Zipformer committed the entire first passage, and Undo restored the
+original surrounding text and caret. Stop ended capture partway through
+the second playback, so the test scores only the complete first passage.
+The phone used USB power and had no default network.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e delayedLiveWriteOverlay true -e stopDuringLatePreview true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#rollsBackALateWriteDuringLivePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `stopDuringLatePreview` to check rollback when the write times out
+during recording. This control also passed and restored the original
+text and caret. Both cases use the one-second acknowledgement deadline
+and the existing additional settling window. The runner restored the
+installed APKs, preferences, network settings and media volume.
+
+Fixed debug app SHA-256
+`396eea8bcbb2e5c09b9dc54ecc0b96130a17cdf2a11ed8247e8cc0f39b61c31e`.
+Debug test APK SHA-256
+`fe7aaad0e1d0d781bfaa0e882027b2ff9e1cbaf420fb6a386b8e09c480c39a3c`.
 
 #### A final editor write after its acknowledgement deadline
 
