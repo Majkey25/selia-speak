@@ -108,9 +108,9 @@ With a native streaming recognizer and live previews enabled, speech appears as
 soon as the recognizer produces text. Local cleanup can polish an unchanged part
 of the draft while new words keep appearing. Pending previews coalesce so slow
 inference cannot create an unbounded queue.
-On devices where Android reports less than 6 GiB of total RAM, Nemotron and
-Parakeet Unified stream the raw transcript when paired with Qwen3 1.7B and
-start cleanup after Stop.
+On devices where Android reports less than 6 GiB of total RAM, Orukeet,
+Nemotron and Parakeet Unified can show raw text while recording. When paired
+with Qwen3 1.7B, these models start cleanup after Stop.
 Stop finishes the full Orukeet transcript and runs its optional text cleanup.
 With live preview on and no text selected, you can see the transcript while
 cleanup runs after Stop. The result replaces that draft when cleanup finishes.

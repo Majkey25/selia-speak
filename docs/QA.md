@@ -1687,6 +1687,49 @@ adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelIn
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
 ```
 
+#### GPU memory with a smaller cleanup context
+
+Huawei YAL-L21 ran the same four synthetic edits with Qwen3 1.7B, the
+production prompt and greedy decoding. Each run used a fresh process, USB
+power, no active default network and a separate compiled cache for its context
+size. The order was 4,096 then 2,048 tokens with empty caches, followed by
+2,048 then 4,096 with the populated caches. This controls the app-owned cache
+state. The operating system's file cache was left in place.
+
+| Cache and context | Peak sampled process PSS | GPU initialization | First text, median of three short edits | All four edits, generation wall / process CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Empty, 4,096 | 3.09 GiB | 29.597 s | 11.534 s | 61.736 / 7.026 s |
+| Empty, 2,048 | 2.64 GiB | 21.863 s | 10.975 s | 58.143 / 6.782 s |
+| Populated, 4,096 | 3.19 GiB | 12.924 s | 11.526 s | 61.818 / 7.050 s |
+| Populated, 2,048 | 2.68 GiB | 12.146 s | 10.964 s | 58.199 / 6.951 s |
+
+`dumpsys meminfo -s PID` sampled the process about every two seconds.
+It includes graphics PSS. The in-process `Debug.getPss()` readings at
+initialization describe a different counter. The peak difference was
+460 MiB with empty caches and 522 MiB with populated caches. Timings exclude
+file verification. Each mode's compiled cache occupied about 826 MiB.
+
+All four applied-output hashes matched on every run. Three of the four text
+checks met their expected result. The Czech reset with the long prior draft
+missed in both modes. The probe applies the first response directly. The
+production whole-draft path also asks the model to confirm a reset. The
+context limit covers input and output tokens. The trials establish parity
+for the supplied inputs, including a long tail paired with a short command.
+Production retains 4,096 tokens for full-sized chunks, tails and responses.
+The probe measures cleanup in isolation under USB power. [LiteRT-LM 0.19.0 context settings](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.0/kotlin/java/com/google/ai/edge/litertlm/Config.kt)
+
+The debug APK SHA-256 was
+`5563ce03867e290a6a966cf98cbec779af1db24334f17866babfe10b3b7ff0ab`.
+The test APK SHA-256 was
+`20765f4b4a72ae1dfdf6e29071bb7cd72d3e6d25391c8f57da42c5718f897b02`.
+All four JUnit invocations completed and the original APKs and settings
+were verified after the test. Use `cleanupContextWindow` in both modes so
+each uses the isolated cache and logs output hashes and expected-match flags.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#measuresGpuCleanupPhases' -e cleanupPhaseProbe true -e cleanupContextWindow 2048 -e semanticModel qwen3-17b-editing com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### GPU cache when switching cleanup models
 
 Qwen3 1.7B and 0.6B both install a file named `model.litertlm`.

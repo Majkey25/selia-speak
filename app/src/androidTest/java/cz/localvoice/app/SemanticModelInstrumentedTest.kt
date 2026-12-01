@@ -702,21 +702,33 @@ class SemanticModelInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(arguments.getString("semanticModel") ?: "qwen3-17b-editing"))
         val config = SemanticEngine.draftConversationConfigFor(model)
+        val contextLimit = arguments.getString("cleanupContextWindow")?.toInt()?.also {
+            require(it == 2_048 || it == 4_096) { "Expected a 2048- or 4096-token cleanup context window" }
+        }
+        val cache = contextLimit?.let { limit ->
+            File(context.cacheDir, "qa-cleanup-context/${model.id}-$limit").apply {
+                check(isDirectory || mkdirs()) { "Could not create independent context test cache" }
+            }.path
+        } ?: context.cacheDir.path
         val repository = ModelRepository(context)
         val verifyStarted = SystemClock.elapsedRealtime()
         assertTrue(repository.verify(model))
         val verifyMs = SystemClock.elapsedRealtime() - verifyStarted
-        val label = "cleanup_phases model=${model.id}"
+        val label = "cleanup_phases model=${model.id} context_tokens=${contextLimit ?: 4_096}"
         repository.acquire(model).use {
             Engine(EngineConfig(
                 modelPath = repository.file(model, "model.litertlm").path,
                 backend = Backend.GPU(),
-                maxNumTokens = 4_096,
-                cacheDir = context.cacheDir.path,
+                maxNumTokens = contextLimit ?: 4_096,
+                cacheDir = cache,
             )).use { engine ->
+                val beforeInitPss = Debug.getPss()
+                val initCpu = Process.getElapsedCpuTime()
                 val initStarted = SystemClock.elapsedRealtime()
                 engine.initialize()
-                Log.i("SeliaSpeakQA", "$label verify_ms=$verifyMs init_ms=${SystemClock.elapsedRealtime() - initStarted}")
+                Log.i("SeliaSpeakQA", "$label verify_ms=$verifyMs init_ms=${SystemClock.elapsedRealtime() - initStarted} " +
+                    "init_cpu_ms=${Process.getElapsedCpuTime() - initCpu} " +
+                    "before_init_pss_kib=$beforeInitPss init_pss_kib=${Debug.getPss()}")
 
                 suspend fun edit(
                     name: String,
@@ -772,7 +784,15 @@ class SemanticModelInstrumentedTest {
                     }
                 }
                 trials.forEachIndexed { index, trial ->
-                    assertEquals(trial.name, trial.expected, fresh[index].trim().removeSuffix("."))
+                    val actual = fresh[index]
+                    if (contextLimit == null) {
+                        assertEquals(trial.name, trial.expected, actual.trim().removeSuffix("."))
+                    } else {
+                        val hash = MessageDigest.getInstance("SHA-256").digest(actual.toByteArray())
+                            .joinToString("") { "%02x".format(it) }
+                        Log.i("SeliaSpeakQA", "$label case=${trial.name} output_sha256=$hash " +
+                            "expected=${actual.trim().removeSuffix(".") == trial.expected}")
+                    }
                 }
             }
         }
