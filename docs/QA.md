@@ -5753,6 +5753,48 @@ Test APK SHA-256
 adb -s DEVICE shell am instrument -w -e contextualOverlay true -e contextualOverlayPhases true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#cleansCzechRecognitionErrorsAfterStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### A smaller context for live Czech editing with Orukeet
+
+The offline Huawei YAL-L21 compared the current 4,096-token editor after Stop
+with a debug-only 2,048-token prototype that can run Qwen3 1.7B alongside
+Orukeet. Both used the same Czech PCM replay, external editor, production
+prompt and response handling. The test verifies that the standard
+configuration defers cleanup on this device. The unedited editor text
+matched byte for byte after trimming outer whitespace in all measured runs.
+
+| Workflow and cache | Initialize | Edit | Highest sampled app PSS |
+| --- | ---: | ---: | ---: |
+| Current after Stop, existing cache | 13.420 s | 13.493 s | 3,091,427 KiB |
+| Compact live, empty cache | 34.050 s | Reached test deadline | 3,024,859 KiB |
+| Compact live, populated cache | 13.216 s | 13.230 s | 3,273,151 KiB |
+
+The current workflow inserted lowercase `ok` 28.859 s after Stop and Undo
+restored the text and caret. The exact `OK` check failed. The first
+attempt with the compact context kept the unedited preview through the
+45-second check after raw text appeared. With its cache populated, the
+engine completed an edit about 33 seconds from the tap. The editor held a
+four-character result at the deadline, which differed even after
+normalization. Both compact runs failed the before-Stop check and ended
+before the final commit check. Peak sampled app PSS in the populated live
+run exceeded the control by 181,724 KiB. Gboard's process ID was stable
+across the samples. These measurements cover the complete configurations.
+They do not isolate context size from concurrent recognition and cache state.
+The prototype remains debug-only.
+
+Generate `Zítra pošlu zprávu. Vlastně napiš jen OK.` with the installed
+Microsoft Jakub `cs-CZ` voice via WinRT. Save the original mono 16 kHz PCM16
+stream to `files/context-cleanup/cs-restart.wav`. The duration is 4.375 s
+and SHA-256 is `b4575a298c01a12a7ef62c8e706032adabd116db96fd34a6352131ddce084669`.
+Use an offline test device that defers live editing for this pair of models
+and enable the service when the editor opens. This is a fixed PCM editor
+test on USB power. Physical microphone input and battery discharge are
+separate checks. Repeat with `externalCompactCzech live`. The compact mode
+uses the isolated `cache/qa-compact-live` directory.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e externalLiveCleanup true -e routedPcmReplay true -e externalCompactCzech baseline -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#revisesAnExternalEditorBeforeStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Gemma 3 270M CPU cleanup on Huawei
 
 The offline Huawei used LiteRT-LM 0.19.0 and the 304,005,120-byte INT8

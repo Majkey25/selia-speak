@@ -592,6 +592,7 @@ class SemanticEngine(
     private var cpuOnly = Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a"
     private var closed = false
     private var editedPrefix: EditedPrefix? = null
+    private val compactContext = usesCompactContextForTest(model)
 
     init {
         require(model.role == ModelRole.SEMANTIC && model.family == ModelFamily.QWEN) { "Selected model cannot edit dictation" }
@@ -711,7 +712,9 @@ class SemanticEngine(
         if (lease == null) lease = repository.acquire(model)
         try {
             // LiteRT removes stale cache files by model basename, which both Qwen variants share.
-            val cache = repository.semanticCacheDirectory(model)?.takeIf {
+            val cacheDirectory = if (compactContext) context.cacheDir.resolve("qa-compact-live") else
+                repository.semanticCacheDirectory(model)
+            val cache = cacheDirectory?.takeIf {
                 it.mkdirs()
                 it.isDirectory && it.canWrite()
             }
@@ -726,7 +729,7 @@ class SemanticEngine(
                         EngineConfig(
                             modelPath = repository.file(model, "model.litertlm").path,
                             backend = if (useCpu) Backend.CPU() else Backend.GPU(),
-                            maxNumTokens = 4_096,
+                            maxNumTokens = if (compactContext) 2_048 else 4_096,
                             cacheDir = cache?.path ?: ":nocache",
                         ),
                     )
@@ -762,6 +765,11 @@ class SemanticEngine(
     }
 
     companion object {
+        internal val compactContextForTest = AtomicBoolean(false)
+
+        internal fun usesCompactContextForTest(model: ModelSpec): Boolean = BuildConfig.DEBUG &&
+            model.id == ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID && compactContextForTest.get()
+
         fun isAvailable(context: Context): Boolean =
             Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" || hasCpuCapacity(context)
 

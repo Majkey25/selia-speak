@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import android.Manifest
+import android.app.ActivityManager
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.Context
@@ -611,18 +612,34 @@ class FloatingDictationPowerInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val replay = args.getString("routedPcmReplay") == "true"
-        val measure = args.getString("externalCleanupTiming") == "true"
+        val compactMode = args.getString("externalCompactCzech")
+        val czech = compactMode != null
+        val compact = compactMode == "live"
+        require(compactMode == null || compactMode in setOf("baseline", "live"))
+        val measure = args.getString("externalCleanupTiming") == "true" || czech
         val cleanupModel = args.getString("semanticModel") ?: ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID
-        val speechModel = args.getString("externalSpeechModel") ?: "zipformer-en-streaming"
-        val editsAfterStop = args.getString("externalCleanupAfterStop") == "true"
+        val speechModel = if (czech) ModelCatalog.ORUKEET_MODEL_ID else
+            args.getString("externalSpeechModel") ?: "zipformer-en-streaming"
+        val editsAfterStop = args.getString("externalCleanupAfterStop") == "true" || compactMode == "baseline"
         val scratchDraft = args.getString("externalScratchDraft") == "true"
         val keepOriginalWithPendingEdit = args.getString("externalPendingCleanupWrite") == "true"
         val cleanupFailure = args.getString("externalCleanupFailure")
         require(cleanupFailure == null || cleanupFailure in setOf("insert", "copy", "move") &&
             !keepOriginalWithPendingEdit && !editsAfterStop && !scratchDraft)
         require(!keepOriginalWithPendingEdit || !editsAfterStop && !scratchDraft)
+        require(!czech || replay && cleanupModel == ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID &&
+            !scratchDraft && !keepOriginalWithPendingEdit && cleanupFailure == null &&
+            (!compact || !editsAfterStop))
         require(speechModel == "zipformer-en-streaming" || speechModel == ModelCatalog.ORUKEET_MODEL_ID)
         require(ModelCatalog.byId(cleanupModel)?.role == ModelRole.SEMANTIC)
+        if (czech) {
+            val memory = ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+            check(!ModelCatalog.allowsLiveCleanup(requireNotNull(ModelCatalog.byId(speechModel)),
+                requireNotNull(ModelCatalog.byId(cleanupModel)), memory.totalMem)) {
+                "The control must defer cleanup on this device"
+            }
+        }
         val owner = instrumentation.context.packageName
         val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -630,7 +647,9 @@ class FloatingDictationPowerInstrumentedTest {
         check(owner != context.packageName)
         check(UserSettings.accessibilityDisclosureAccepted(context))
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-        val fixture = if (scratchDraft) pinnedFixture(context, "raw-english-scratch.wav",
+        val fixture = if (czech) pinnedFixture(context, "context-cleanup/cs-restart.wav",
+            "b4575a298c01a12a7ef62c8e706032adabd116db96fd34a6352131ddce084669")
+        else if (scratchDraft) pinnedFixture(context, "raw-english-scratch.wav",
             "f8c5a7885abfb5daa6b4d2fc04c6634a69c84e5dd7452af32d78bddd4da5bfa7")
         else pinnedFixture(context, "raw-english-restart.wav",
             "c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab")
@@ -645,13 +664,14 @@ class FloatingDictationPowerInstrumentedTest {
         val raw = context.getString(R.string.use_raw_transcript)
         fun restored(field: AccessibilityNodeInfo) = field.text.toString() == "Before After" &&
             field.textSelectionStart == 7 && field.textSelectionEnd == 7
-        fun inserted(field: AccessibilityNodeInfo): String {
+        fun insertedText(field: AccessibilityNodeInfo): String {
             val text = field.text.toString()
             val cursor = field.textSelectionEnd
             if (cursor !in 8..text.length || field.textSelectionStart != cursor ||
                 !text.startsWith("Before ") || text.substring(cursor) != " After") return ""
-            return text.substring(7, cursor).wordsOnly()
+            return text.substring(7, cursor)
         }
+        fun inserted(field: AccessibilityNodeInfo): String = insertedText(field).wordsOnly()
         val complete = CompletableDeferred<Unit>()
         val samples = if (replay) publicFixturePcm16(audio) else null
         var offset = 0
@@ -673,6 +693,7 @@ class FloatingDictationPowerInstrumentedTest {
             stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
         }
         try {
+            if (compact) check(SemanticEngine.compactContextForTest.compareAndSet(false, true))
             info.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             automation.serviceInfo = info
@@ -689,11 +710,26 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val rawPreview = automation.awaitControl(stop, editorOwner = owner, editorMatches = {
                 val words = inserted(it)
-                if (scratchDraft) "report" in words.split(' ') && "tomorrow" in words.split(' ')
-                else "exactly the words" in words && words.endsWith("cancel the appointment")
+                when {
+                    czech -> "zítra pošlu zprávu" in words && "napiš jen" in words
+                    scratchDraft -> "report" in words.split(' ') && "tomorrow" in words.split(' ')
+                    else -> "exactly the words" in words && words.endsWith("cancel the appointment")
+                }
             })
             Log.i("SeliaSpeakQA", "external_live_cleanup stage=raw_before_stop preview_ms=${SystemClock.elapsedRealtime() - started}")
-            fun corrected(words: String): Boolean = words == if (scratchDraft) "ready" else "cancel the appointment"
+            fun corrected(field: AccessibilityNodeInfo): Boolean =
+                if (czech) insertedText(field).trim() == "OK"
+                else inserted(field) == if (scratchDraft) "ready" else "cancel the appointment"
+            fun logCzechEditor(stage: String) {
+                val value = automation.windows.focusedTestEditor(owner)?.let(::insertedText).orEmpty().trim()
+                val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+                Log.i("SeliaSpeakQA", "compact_czech_cleanup mode=$compactMode editor_stage=$stage " +
+                    "text_sha256=$digest exact=${value == "OK"} normalized=${value.wordsOnly() == "ok"} chars=${value.length}")
+            }
+            if (czech) logCzechEditor("raw")
+            var stoppedAt = 0L
+            var czechLiveMatches = !compact
             var originalWords = ""
             if (cleanupFailure != null) {
                 originalWords = inserted(checkNotNull(automation.windows.focusedTestEditor(owner)))
@@ -741,11 +777,23 @@ class FloatingDictationPowerInstrumentedTest {
                 val release = focus.actionList.single { it.label?.toString() == PendingCleanupWrite.RELEASE_LABEL }
                 check(focus.performAction(release.id)) { "The editor did not release its pending correction" }
             } else if (editsAfterStop) {
+                stoppedAt = SystemClock.elapsedRealtime()
                 automation.tap(rawPreview)
             } else {
-                val revised = automation.awaitControl(stop, 45_000L, editorOwner = owner,
-                    editorMatches = { corrected(inserted(it)) })
+                val revised = try {
+                    automation.awaitControl(stop, 45_000L, editorOwner = owner, editorMatches = {
+                        if (czech) inserted(it) == "ok" else corrected(it)
+                    })
+                } catch (error: IllegalStateException) {
+                    if (czech) logCzechEditor("no_live_correction")
+                    throw error
+                }
                 Log.i("SeliaSpeakQA", "external_live_cleanup stage=revised_before_stop elapsed_ms=${SystemClock.elapsedRealtime() - started}")
+                if (compact) {
+                    czechLiveMatches = automation.windows.focusedTestEditor(owner)?.let(::corrected) == true
+                    logCzechEditor("live")
+                }
+                stoppedAt = SystemClock.elapsedRealtime()
                 automation.tap(revised)
             }
             var observedOriginal = false
@@ -758,9 +806,15 @@ class FloatingDictationPowerInstrumentedTest {
                         Log.i("SeliaSpeakQA", "external_live_cleanup stage=original_after_editor_ack")
                     }
                     restoredRaw
-                } else if (cleanupFailure != null) inserted(it) == originalWords
-                else corrected(inserted(it))
+                } else if (czech) insertedText(it).isNotBlank()
+                else if (cleanupFailure != null) inserted(it) == originalWords
+                else corrected(it)
             })
+            val czechMatches = !czech || automation.windows.focusedTestEditor(owner)?.let(::corrected) == true
+            if (czech) {
+                logCzechEditor("committed")
+                Log.i("SeliaSpeakQA", "compact_czech_cleanup mode=$compactMode stop_to_commit_ms=${SystemClock.elapsedRealtime() - stoppedAt}")
+            }
             automation.tap(revert)
             automation.awaitControl(start, without = raw, editorOwner = owner, editorMatches = ::restored)
             val other = automation.windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
@@ -768,7 +822,9 @@ class FloatingDictationPowerInstrumentedTest {
                 .flatMap { it.findAccessibilityNodeInfosByViewId("android:id/input").asSequence() }.firstOrNull()
             check(other?.text?.toString() == "Unrelated field") { "Dictation changed the second field" }
             Log.i("SeliaSpeakQA", "external_live_cleanup committed=true undo_restored=true editor=$owner")
+            check(czechMatches && czechLiveMatches) { "The Czech spoken restart did not produce exactly OK" }
         } finally {
+            if (compact) SemanticEngine.compactContextForTest.set(false)
             if (replay) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(deliver, null)
             if (measure) VoiceAccessibilityService.measureNextLiveCleanupForTest.set(false)
             if (cleanupFailure != null) VoiceAccessibilityService.failNextFinalCleanupForTest.set(false)
@@ -779,7 +835,7 @@ class FloatingDictationPowerInstrumentedTest {
                     check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
                 }
             }
-            if (keepOriginalWithPendingEdit || cleanupFailure != null) context.startActivity(Intent(editor)
+            if (czech || keepOriginalWithPendingEdit || cleanupFailure != null) context.startActivity(Intent(editor)
                 .putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
         }
     }

@@ -113,9 +113,11 @@ internal class DictationRecognition(
     }
 
     fun allowsLiveCleanup(config: SpeakConfig, speech: ModelSpec): Boolean {
+        val cleanup = SpeakSettings.semanticModel(config)
+        if (speech.id == ModelCatalog.ORUKEET_MODEL_ID && SemanticEngine.usesCompactContextForTest(cleanup)) return true
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
-        return ModelCatalog.allowsLiveCleanup(speech, SpeakSettings.semanticModel(config), memory.totalMem)
+        return ModelCatalog.allowsLiveCleanup(speech, cleanup, memory.totalMem)
     }
 
     fun canCheckVoxLinguaWithOrukeet(bytesToLoad: Long = 0): Boolean {
