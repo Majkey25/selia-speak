@@ -512,7 +512,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         val edited = running.cleanup.previewText(transcript, language)
                         val preview = edited ?: formatted
                         if (preview.isBlank()) null else applyDraft(running, preview,
-                            formattingFallback = transcript.takeIf { edited == null && formatted != transcript })
+                            lengthFallback = transcript.takeUnless { it == preview })
                     }
                     coroutineContext.ensureActive()
                     if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=post_stop_write result=$previewWrite")
@@ -535,7 +535,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val raw = transcript.takeUnless { it == finalText }
                 val applied = running.fieldWork.withLock {
                     applyDraft(running, finalText, final = true, rawTranscript = raw,
-                        formattingFallback = raw.takeUnless { running.config.semanticEnabled })
+                        lengthFallback = raw.takeUnless { running.config.semanticEnabled })
                 }
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=final_write result=$applied empty=${finalText.isBlank()}")
                 committed = applied == DraftWrite.APPLIED
@@ -702,9 +702,17 @@ class VoiceAccessibilityService : AccessibilityService() {
         running.fieldWork.withLock {
             if (session !== running || state != State.LISTENING || running.previewWritesBlocked) return
             // A cleanup result can wait behind a raw write, which may have changed the hypothesis.
-            val preview = if (transcript == null) running.cleanup.currentPreview() ?: return
-            else cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: formatted ?: transcript
-            val applied = applyDraft(running, preview, formattingFallback = transcript.takeIf { formatted != null })
+            val preview: String
+            val original: String
+            if (transcript == null) {
+                val latest = running.cleanup.currentPreview() ?: return
+                preview = latest.corrected
+                original = latest.transcript
+            } else {
+                preview = cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: formatted ?: transcript
+                original = transcript
+            }
+            val applied = applyDraft(running, preview, lengthFallback = original.takeUnless { it == preview })
             if (session !== running || state != State.LISTENING) return
             if (applied == DraftWrite.REFUSED) {
                 val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
@@ -735,23 +743,19 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private suspend fun applyDraft(
         running: DictationSession, text: String, final: Boolean = false, rawTranscript: String? = null,
-        formattingFallback: String? = null,
+        lengthFallback: String? = null,
     ): DraftWrite {
         val draft = running.draft
         val node = dictationField() ?: return DraftWrite.REJECTED
         val excluded = excludedPackages()
         if (!node.refresh()) return DraftWrite.REJECTED
         val current = node.toFacts(excluded) ?: return DraftWrite.REJECTED
-        val insertion = if (!final && formattingFallback != null && draft.previewExceedsLengthLimit(text, node.maxTextLength)) {
-            formattingFallback
-        } else text
-        if (!final && draft.previewExceedsLengthLimit(insertion, node.maxTextLength)) {
-            return if (draft.canRestore(current)) DraftWrite.PREVIEW_TOO_LONG else DraftWrite.REJECTED
-        }
+        val insertion = if (final) text else draft.previewWithinLimit(text, lengthFallback, node.maxTextLength)
+            ?: return if (draft.canRestore(current)) DraftWrite.PREVIEW_TOO_LONG else DraftWrite.REJECTED
         val proposed = draft.replacement(insertion, current, final)
-        val result = if (final && formattingFallback != null &&
+        val result = if (final && lengthFallback != null &&
             (proposed == null || node.maxTextLength >= 0 && proposed.text.length > node.maxTextLength)) {
-            draft.replacement(formattingFallback, current, final)
+            draft.replacement(lengthFallback, current, final)
         } else proposed
         if (result == null) return DraftWrite.REJECTED
         val write = PendingFieldWrite(draft, result.text, result.cursor, result.cursor)

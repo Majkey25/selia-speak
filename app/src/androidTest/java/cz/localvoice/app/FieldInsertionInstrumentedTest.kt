@@ -73,13 +73,14 @@ class FieldInsertionInstrumentedTest {
     }
 
     @Test
-    fun lengthLimitedEditorKeepsItsTextAndCaretWhenInsertionWouldTruncateTheSuffix() {
+    fun lengthLimitedEditorRejectsTruncationAndAcceptsAFittingPreview() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val automation = instrumentation.uiAutomation
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var editor: EditText
             automation.executeAndWaitForEvent({
                 scenario.onActivity { activity ->
-                    val editor = EditText(activity).apply {
+                    editor = EditText(activity).apply {
                         filters = arrayOf(InputFilter.LengthFilter(6))
                         setText("abWXYZ")
                     }
@@ -106,6 +107,29 @@ class FieldInsertionInstrumentedTest {
             assertEquals("abWXYZ", unchanged.text)
             assertEquals(2, unchanged.selectionStart)
             assertEquals(2, unchanged.selectionEnd)
+
+            scenario.onActivity {
+                editor.filters = arrayOf(InputFilter.LengthFilter(24))
+                editor.setText("Before After")
+                editor.setSelection(7)
+            }
+            assertTrue(node.refresh())
+            assertEquals(24, node.maxTextLength)
+            val before = with(service) { checkNotNull(node.toFacts(emptySet())) }
+            val previewDraft = FieldDraft(FieldSnapshot.from(before))
+            for ((proposal, transcript, expected) in listOf(
+                Triple("Please call", "call", "Before Please call After"),
+                Triple("Please call Ana", "call Ana", "Before call Ana After"),
+            )) {
+                val fitting = checkNotNull(previewDraft.previewWithinLimit(proposal, transcript, node.maxTextLength))
+                val preview = checkNotNull(previewDraft.replacement(fitting, previewDraft.expected.facts))
+                assertTrue(service.setField(node, preview.text, preview.cursor, preview.cursor, emptySet(), previewDraft))
+                previewDraft.acknowledge(preview)
+                assertTrue(node.refresh())
+                assertEquals(expected, node.text.toString())
+                assertEquals(expected.indexOf(" After"), node.textSelectionEnd)
+                assertEquals(node.textSelectionEnd, node.textSelectionStart)
+            }
         }
     }
 

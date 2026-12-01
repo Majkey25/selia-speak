@@ -14,6 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Submissions and publications stay on the service dispatcher. */
 internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
+    data class Preview(val corrected: String, val transcript: String)
+
     // Equality compares text; identity (===) marks the newest offer.
     private data class Request(val transcript: String, val language: String) {
         fun extends(earlier: Request): Boolean = language == earlier.language &&
@@ -55,10 +57,11 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
     fun previewText(transcript: String, language: String): String? =
         completed?.preview(Request(transcript, language))
 
-    fun currentPreview(): String? {
+    fun currentPreview(): Preview? {
         if (previewsStopped || closed) return null
         val request = latest ?: return null
-        return completed?.preview(request)
+        val corrected = completed?.preview(request) ?: return null
+        return Preview(corrected, request.transcript)
     }
 
     /** Skip provisional work while ASR finishes. A matching final can still reuse the newest edit. */

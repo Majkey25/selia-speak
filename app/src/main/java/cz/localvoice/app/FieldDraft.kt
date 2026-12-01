@@ -34,6 +34,12 @@ class FieldDraft(val original: FieldSnapshot) {
         return text.length > available || text.length == available && (needsPrefixSpace(text) || needsSuffixSpace(text))
     }
 
+    internal fun previewWithinLimit(text: String, fallback: String?, editorLimit: Int): String? = when {
+        !previewExceedsLengthLimit(text, editorLimit) -> text
+        fallback != null && !previewExceedsLengthLimit(fallback, editorLimit) -> fallback
+        else -> null
+    }
+
     private fun needsPrefixSpace(text: String): Boolean {
         val field = original.facts
         val caret = field.selectionStart

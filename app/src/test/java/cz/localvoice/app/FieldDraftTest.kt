@@ -73,6 +73,17 @@ class FieldDraftTest {
         assertTrue(draft.previewExceedsLengthLimit("A", editorLimit = MAX_FIELD_CHARS - 1))
     }
 
+    @Test fun anOverlongCorrectionUsesTheLatestTranscriptIfItFits() {
+        val original = field.copy(text = "Before After")
+        val draft = FieldDraft(FieldSnapshot.from(original))
+        val edited = "Please call Ana"
+        val transcript = "call Ana"
+
+        assertEquals(edited, draft.previewWithinLimit(edited, transcript, editorLimit = 28))
+        assertEquals(transcript, draft.previewWithinLimit(edited, transcript, editorLimit = 21))
+        assertNull(draft.previewWithinLimit(edited, transcript, editorLimit = 20))
+    }
+
     @Test fun successiveDictationsSeparateSentencesWithoutAccumulatingSpaces() {
         val empty = field.copy(text = "", selectionStart = 0, selectionEnd = 0)
         val first = FieldDraft(FieldSnapshot.from(empty))

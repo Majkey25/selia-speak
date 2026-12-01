@@ -167,7 +167,7 @@ class LiveTextCleanupTest {
             val cleanup = LiveTextCleanup()
             val editorWrite = Mutex(locked = true)
             val ready = CompletableDeferred<Unit>()
-            val written = CompletableDeferred<String?>()
+            val written = CompletableDeferred<LiveTextCleanup.Preview?>()
             val worker = launch {
                 cleanup.run(
                     edit = { text, _, _ ->
@@ -187,11 +187,12 @@ class LiveTextCleanupTest {
                 cleanup.offer("meet jana tomorrow", "en")
                 editorWrite.unlock()
 
-                assertEquals("meet Jana tomorrow", written.await())
+                assertEquals(LiveTextCleanup.Preview("meet Jana tomorrow", "meet jana tomorrow"), written.await())
                 cleanup.offer("call jan instead", "en")
                 assertNull(cleanup.currentPreview())
                 cleanup.offer("meet jana tomorrow morning", "en")
-                assertEquals("meet Jana tomorrow morning", cleanup.currentPreview())
+                assertEquals(LiveTextCleanup.Preview("meet Jana tomorrow morning", "meet jana tomorrow morning"),
+                    cleanup.currentPreview())
                 cleanup.stopPreviews()
                 assertNull(cleanup.currentPreview())
             } finally {
