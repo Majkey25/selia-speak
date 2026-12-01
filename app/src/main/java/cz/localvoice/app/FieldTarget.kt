@@ -31,13 +31,14 @@ data class FieldSnapshot(
 ) {
     companion object {
         fun from(facts: FieldFacts): FieldSnapshot {
-            require(facts.text.length <= MAX_FIELD_CHARS) { "Field is too long" }
-            require(facts.selectionStart in 0..facts.selectionEnd && facts.selectionEnd <= facts.text.length) {
+            require(facts.text.length <= MAX_ACCESSIBILITY_TEXT_CHARS) { "Field is too long" }
+            val selectionVisible = facts.selectionEnd <= facts.text.length
+            require(facts.selectionStart in 0..facts.selectionEnd && (selectionVisible || facts.copyOnly)) {
                 "Invalid field selection"
             }
             return FieldSnapshot(
                 facts = facts,
-                selectedText = facts.text.substring(facts.selectionStart, facts.selectionEnd),
+                selectedText = if (selectionVisible) facts.text.substring(facts.selectionStart, facts.selectionEnd) else "",
             )
         }
     }
@@ -67,4 +68,6 @@ object FieldTargetPolicy {
     ) == current
 }
 
-internal const val MAX_FIELD_CHARS = 100_000
+internal const val MAX_ACCESSIBILITY_TEXT_CHARS = 100_000
+// Android can clip a snapshot one code unit earlier to keep a surrogate pair intact.
+internal const val MAX_FIELD_CHARS = MAX_ACCESSIBILITY_TEXT_CHARS - 2

@@ -24,6 +24,74 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class FieldInsertionInstrumentedTest {
     @Test
+    fun nativeEditorKeepsTextBeyondTheAccessibilitySnapshot() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var editor: EditText
+            automation.executeAndWaitForEvent({
+                scenario.onActivity { activity ->
+                    editor = EditText(activity).apply { setHorizontallyScrolling(true) }
+                    activity.setContentView(editor)
+                    editor.requestFocus()
+                }
+            }, { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }, 5_000)
+            instrumentation.waitForIdleSync()
+            val service = VoiceAccessibilityService()
+            for ((document, exposedLength) in listOf(
+                "a".repeat(100_000) + "hidden tail" to 100_000,
+                "a".repeat(99_999) + "🙂hidden tail" to 99_999,
+            )) {
+                scenario.onActivity {
+                    editor.setText(document)
+                    assertEquals(document.length, editor.text.length)
+                    editor.setSelection(0, 5)
+                }
+                val node = checkNotNull(automation.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+                assertEquals(exposedLength, node.text.length)
+                val visibleReplacement = "new" + node.text.substring(5)
+                val accepted = service.setField(node, visibleReplacement, 3, 3, emptySet())
+                scenario.onActivity {
+                    assertEquals("The hidden document tail must survive", document.length, editor.text.length)
+                    assertTrue(document.contentEquals(editor.text))
+                    assertEquals(0, editor.selectionStart)
+                    assertEquals(5, editor.selectionEnd)
+                }
+                assertFalse(accepted)
+                assertTrue(with(service) { checkNotNull(node.toFacts(emptySet())).copyOnly })
+
+                scenario.onActivity { editor.setSelection(document.length) }
+                assertTrue(node.refresh())
+                val atEnd = with(service) { checkNotNull(node.toFacts(emptySet())) }
+                assertEquals(document.length, atEnd.selectionStart)
+                assertEquals(document.length, atEnd.selectionEnd)
+                val draft = FieldDraft(FieldSnapshot.from(atEnd))
+                assertTrue(atEnd.copyOnly)
+                assertEquals(null, draft.replacement("new", atEnd, final = true))
+
+                scenario.onActivity { editor.setSelection(document.length - 1) }
+                assertTrue(node.refresh())
+                assertFalse(draft.canRestore(with(service) { checkNotNull(node.toFacts(emptySet())) }))
+            }
+
+            val complete = "a".repeat(99_998)
+            scenario.onActivity {
+                editor.setText(complete)
+                editor.setSelection(0, 3)
+            }
+            val node = checkNotNull(automation.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+            val updated = "new" + complete.substring(3)
+            assertTrue(service.setField(node, updated, 3, 3, emptySet()))
+            assertFalse(service.setField(node, "x$updated", 4, 4, emptySet()))
+            scenario.onActivity {
+                assertTrue(updated.contentEquals(editor.text))
+                assertEquals(3, editor.selectionStart)
+                assertEquals(3, editor.selectionEnd)
+            }
+        }
+    }
+
+    @Test
     fun formattedNativeEditorKeepsItsSpansWhenPlainTextReplacementIsOffered() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val automation = instrumentation.uiAutomation

@@ -6605,6 +6605,30 @@ editor-reported limit.
 adb -s DEVICE shell am instrument -w -e limitedStreamingField true -e appFieldLimit true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsStreamingWhenAnEditorCannotFitThePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Preserving text outside Android's editor snapshot
+
+Android's native editor can expose only the first 100,000 UTF-16 code
+units to accessibility, or 99,999 to avoid splitting a surrogate pair.
+On Huawei YAL-L21, the old build used the clipped snapshot to replace
+the complete field. Replacing five selected characters with three reduced
+the 100,011-unit document to 99,998 units and erased the hidden suffix.
+[Android clipping code](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r47/core/java/android/text/TextUtils.java#L1978-L2012)
+
+The fix offers Copy if a snapshot reaches either ambiguous length and
+limits direct writes to 99,998 code units. The four native insertion tests
+passed on the Huawei, including both clipping cases, a successful 99,998-unit
+write, and rejection of a write extending past that length. The service
+recognized the real end caret as a Copy target even beyond the exposed text
+and noticed when it moved one code unit. The 100,000-unit floating microphone
+case above also passed on the same APK with no default network. Copy offered
+all 17 normalized reference words and dismissal preserved the text and caret.
+The debug APK SHA-256 was
+`04c8dbcd63388df24977f0756e41e074bca2a7425a402a5dbc317b0f0d9269af`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.FieldInsertionInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Library comparison behavior
 
 The language filter can require several languages at once. On the Huawei,

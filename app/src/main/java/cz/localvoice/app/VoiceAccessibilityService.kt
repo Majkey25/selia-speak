@@ -830,6 +830,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun AccessibilityNodeInfo.writeText(value: String): Boolean {
+        if (value.length > MAX_FIELD_CHARS) return false
         if (maxTextLength >= 0 && value.length > maxTextLength) return false
         val arguments = Bundle().apply {
             putCharSequence(
@@ -1681,16 +1682,17 @@ class VoiceAccessibilityService : AccessibilityService() {
     internal fun AccessibilityNodeInfo.toFacts(excluded: Set<String>): FieldFacts? {
         val metadata = fieldMetadata(excluded) ?: return null
         val value = if (isShowingHintText) "" else text ?: ""
-        if (value.length > MAX_FIELD_CHARS) return null
+        if (value.length > MAX_ACCESSIBILITY_TEXT_CHARS) return null
+        val mayBeClipped = value.length > MAX_FIELD_CHARS
         // Empty editors can omit selection metadata; zero is their only valid position.
         val anchor = if (value.isEmpty()) 0 else textSelectionStart
         val focus = if (value.isEmpty()) 0 else textSelectionEnd
-        if (anchor !in 0..value.length || focus !in 0..value.length) return null
+        if (anchor < 0 || focus < 0 || !mayBeClipped && maxOf(anchor, focus) > value.length) return null
         return metadata.copy(
             text = value.toString(),
             selectionStart = minOf(anchor, focus),
             selectionEnd = maxOf(anchor, focus),
-            copyOnly = metadata.copyOnly || value is Spanned && value.hasDocumentSpans(),
+            copyOnly = metadata.copyOnly || mayBeClipped || value is Spanned && value.hasDocumentSpans(),
         )
     }
 

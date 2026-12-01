@@ -13,7 +13,7 @@ class FieldDraft(val original: FieldSnapshot) {
         private set
 
     fun replacement(text: String, current: FieldFacts, final: Boolean = false): TextEditResult? {
-        if (!FieldTargetPolicy.isFresh(expected, current)) return null
+        if (current.copyOnly || !FieldTargetPolicy.isFresh(expected, current)) return null
         if (original.selectedText.isNotEmpty() && (!final || text.isBlank())) return null
         val atCaret = original.selectedText.isEmpty()
         val addSuffixSpace = atCaret && needsSuffixSpace(text)

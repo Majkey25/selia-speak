@@ -1503,7 +1503,7 @@ class FloatingDictationPowerInstrumentedTest {
     fun keepsStreamingWhenAnEditorCannotFitThePreview() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("limitedStreamingField") == "true")
-        val limit = if (arguments.getString("appFieldLimit") == "true") MAX_FIELD_CHARS else 12
+        val limit = if (arguments.getString("appFieldLimit") == "true") MAX_ACCESSIBILITY_TEXT_CHARS else 12
         checkConfiguredOverlay(maxFieldLength = limit)
     }
 
@@ -1677,17 +1677,18 @@ class FloatingDictationPowerInstrumentedTest {
         val cancelLabel = context.getString(R.string.cancel_recording)
         val editorIntent = Intent(context, OverlayPowerEditorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        if (maxFieldLength == MAX_FIELD_CHARS) editorIntent.putExtra(OverlayPowerEditorActivity.MULTILINE, true)
-        maxFieldLength?.takeIf { it < MAX_FIELD_CHARS }
+        val atSnapshotLimit = maxFieldLength == MAX_ACCESSIBILITY_TEXT_CHARS
+        if (atSnapshotLimit) editorIntent.putExtra(OverlayPowerEditorActivity.MULTILINE, true)
+        maxFieldLength?.takeUnless { atSnapshotLimit }
             ?.let { editorIntent.putExtra(OverlayPowerEditorActivity.MAX_TEXT_LENGTH, it) }
         val prefix = "Before "
         val suffix = "After"
         val selectedText = if (recoverRaw && !previewAfterStop) "selected" else ""
         val selectionEnd = prefix.length + selectedText.length
         val original = when {
-            maxFieldLength == MAX_FIELD_CHARS -> {
+            atSnapshotLimit -> {
                 val filler = "Synthetic editor content.\n"
-                val count = MAX_FIELD_CHARS - prefix.length - suffix.length
+                val count = MAX_ACCESSIBILITY_TEXT_CHARS - prefix.length - suffix.length
                 prefix + filler.repeat(count / filler.length + 1).take(count) + suffix
             }
             selectedText.isEmpty() -> prefix + suffix
@@ -2525,7 +2526,7 @@ class FloatingDictationPowerInstrumentedTest {
                     previewExpected = false, routingLogBeforeEnd = "preview batch route language=en",
                     routingLogAfterEnd = "final detector language=en")
             } else if (maxFieldLength != null) {
-                val editorLimit = if (maxFieldLength == MAX_FIELD_CHARS) -1 else maxFieldLength
+                val editorLimit = if (atSnapshotLimit) -1 else maxFieldLength
                 check(populated.maxTextLength == editorLimit && original.length == maxFieldLength) {
                     "Expected editor limit $editorLimit, found ${populated.maxTextLength}"
                 }
