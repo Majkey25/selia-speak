@@ -191,6 +191,11 @@ completed check from the same session and starts its engine after recognition.
 Cancellation releases the verified files and cancels a check still in progress.
 After Stop, the user can choose the original transcript while final recognition
 is still running. This cancels cleanup work and uses the final recognized text.
+Closing the keyboard while processing hides the microphone and its controls.
+Processing can finish while the same eligible field stays focused and the
+text and selection still match the dictation. A change to that target cancels
+the pending insertion. Reopening the keyboard can show Undo for the remainder
+of its original eight-second window.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
 the visible draft while cleanup runs. The recording preview and this draft

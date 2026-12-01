@@ -1352,6 +1352,7 @@ class FloatingDictationPowerInstrumentedTest {
             routingLogBeforeEnd: String? = null,
             routingLogAfterEnd: String? = null,
             diagnosePreview: Boolean = false,
+            keyboardDuringCleanup: String? = null,
         ) = coroutineScope {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
@@ -1466,6 +1467,35 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.executeAndWaitForEvent({ end.click() },
                     { announcement(OverlayPowerEditorActivity.WRITE_REJECTED, it) }, 30_000).recycle()
             } else end.click()
+            if (keyboardDuringCleanup != null) {
+                automation.awaitControl(processingLabel, editorMatches = { matchesFinal(insertedWords(it)) })
+                fun keyboardVisible(visible: Boolean) {
+                    context.startActivity(Intent(editorIntent)
+                        .putExtra(OverlayPowerEditorActivity.KEYBOARD_VISIBLE, visible))
+                }
+                keyboardVisible(false)
+                automation.awaitHiddenControl(context.packageName, editorIsPassword = false, keyboardVisible = false)
+                val hiddenAt = System.currentTimeMillis()
+                if (keyboardDuringCleanup == "moveCaret") {
+                    val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                    check(matchesFinal(insertedWords(editor))) { "The original transcript was lost when the keyboard hid" }
+                    val text = editor.text.toString()
+                    editor.select(0, 0)
+                    keyboardVisible(true)
+                    automation.awaitControl(startLabel, without = undoLabel, editorMatches = {
+                        it.text?.toString() == text && it.textSelectionStart == 0 && it.textSelectionEnd == 0
+                    })
+                    Log.i("SeliaSpeakQA", "hidden_keyboard_cleanup changed_caret_preserved=true")
+                    return@coroutineScope
+                }
+                automation.awaitRoutingLog(hiddenAt, "routed_cleanup stage=final_write result=APPLIED empty=false",
+                    timeoutMs = 65_000, tag = "SeliaSpeakQA")
+                val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                check(matchesFinal(insertedWords(editor))) { "The complete transcript did not reach the editor with the keyboard hidden" }
+                automation.awaitHiddenControl(context.packageName, editorIsPassword = false, keyboardVisible = false)
+                keyboardVisible(true)
+                Log.i("SeliaSpeakQA", "hidden_keyboard_cleanup final_write=true original_caret=true")
+            }
             if (keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) {
                 if (keepOriginalAfterCleanupFailure) {
                     automation.awaitRoutingLog(logStart,
@@ -1702,7 +1732,9 @@ class FloatingDictationPowerInstrumentedTest {
                 val finalRoute = CompletableDeferred<RecognitionChoice>()
                 val measureCleanup = auditArguments.getString("lateLanguageCleanupPhases") == "true"
                 val recoverOriginal = auditArguments.getString("lateLanguageCleanupRecoverOriginal") == "true"
+                val keyboard = auditArguments.getString("lateLanguageCleanupKeyboard")
                 check(!recoverOriginal || measureCleanup) { "Enable lateLanguageCleanupPhases to observe the edit failure" }
+                require(keyboard == null || measureCleanup && !recoverOriginal && keyboard in setOf("hide", "moveCaret"))
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, _ ->
                     if (measureCleanup) Log.i("SeliaSpeakQA", "routed_cleanup stage=recognizer_open")
@@ -1718,7 +1750,7 @@ class FloatingDictationPowerInstrumentedTest {
                         routedReference = changeReference,
                         keepOriginalAfterCleanupFailure = recoverOriginal,
                         routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en",
-                        diagnosePreview = measureCleanup)
+                        diagnosePreview = measureCleanup, keyboardDuringCleanup = keyboard)
                     val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
                     check(finalRoute.isCompleted && finalRoute.await() == RecognitionChoice(orukeet, null))
                     check(SpeakSettings.load(context) == cleanupConfig)
@@ -1730,6 +1762,7 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                 }
                 configure(false)
+                if (keyboard == "moveCaret") return
             }
             val controlSince = System.currentTimeMillis()
             record("late_language_en_control", opening + english, stopLabel, englishPreview,

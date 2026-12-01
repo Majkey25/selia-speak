@@ -76,6 +76,14 @@ class OverlayPowerEditorActivity : Activity() {
         super.onNewIntent(intent)
         when {
             intent.getBooleanExtra(CLOSE, false) -> finishAndRemoveTask()
+            intent.hasExtra(KEYBOARD_VISIBLE) -> {
+                val keyboard = getSystemService(InputMethodManager::class.java)
+                if (intent.getBooleanExtra(KEYBOARD_VISIBLE, false)) {
+                    keyboard.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+                } else {
+                    keyboard.hideSoftInputFromWindow(editor.windowToken, 0)
+                }
+            }
             intent.getBooleanExtra(REJECT_WRITE, false) -> {
                 rejectWrite = true
                 editor.announceForAccessibility(REJECT_WRITE)
@@ -99,6 +107,7 @@ class OverlayPowerEditorActivity : Activity() {
 
     companion object {
         const val CLOSE = "close_power_editor"
+        const val KEYBOARD_VISIBLE = "power_editor_keyboard_visible"
         const val MULTILINE = "power_editor_multiline"
         const val MAX_TEXT_LENGTH = "power_editor_max_text_length"
         const val REJECT_WRITE = "reject_next_test_editor_write"

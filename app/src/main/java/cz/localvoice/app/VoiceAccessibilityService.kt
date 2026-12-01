@@ -88,6 +88,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     private var resizeAttached = false
     private var undoHideJob: Job? = null
+        set(value) {
+            field = value
+            subscribeToEditorEvents()
+        }
     private var copyDialog: AlertDialog? = null
     private var copyHideJob: Job? = null
     private var processingJob: Job? = null
@@ -143,7 +147,8 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (session == null && !rawAttached && event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
+        if (session == null && undoHideJob == null && !rawAttached &&
+            event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
         refreshTarget()
     }
 
@@ -427,6 +432,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (running.orukeetPreview) running.stopPreviewInput()
         processingJob = scope.launch {
             var rawText: String? = null
+            var committed = false
             try {
                 if (running.config.semanticEnabled) {
                     running.keepOriginal = CompletableDeferred()
@@ -490,9 +496,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val raw = transcript.takeUnless { it == finalText }
                 val applied = running.fieldWork.withLock { applyDraft(running, finalText, final = true, rawTranscript = raw) }
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=final_write result=$applied empty=${finalText.isBlank()}")
-                if (applied == DraftWrite.APPLIED) {
-                    setState(State.READY)
-                } else {
+                committed = applied == DraftWrite.APPLIED
+                if (!committed) {
                     restoreSessionDraft(running)
                     if (session === running && finalText.isNotBlank()) offerCopy(finalText)
                 }
@@ -519,12 +524,11 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val editing = running.cleanup.worker
                 if (session === running && editing !== cleanupDrain) editing?.join()
                 if (session === running) {
-                    try {
-                        if (state == State.READY) showUndo()
-                    } finally {
-                        session = null
-                    }
-                    if (state == State.PROCESSING) resetTargetState()
+                    session = null
+                    if (committed) {
+                        setState(State.READY)
+                        showUndo()
+                    } else resetTargetState()
                 }
             }
         }
@@ -786,7 +790,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun dictationField(): AccessibilityNodeInfo? {
         val activeWindows = windows
-        return if (keyboardVisible(activeWindows)) focusedEditable(activeWindows) else null
+        return if (state == State.PROCESSING || keyboardVisible(activeWindows)) focusedEditable(activeWindows) else null
     }
 
     private suspend fun restoreSessionDraft(running: DictationSession) = running.fieldWork.withLock {
@@ -1468,20 +1472,21 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         if (state == State.PLACING) setState(State.HIDDEN)
-        if (!hasKeyboard && session == null) {
+        val running = session
+        val recoveryTarget = undo?.after?.takeIf { undoHideJob != null }
+        if (!hasKeyboard && running == null && recoveryTarget == null) {
             hideUndo(clearSnapshot = true)
             setState(State.HIDDEN)
             return
         }
         applyBubblePreferences()
-        val node = if (hasKeyboard) focusedEditable(activeWindows) else null
+        // Stop already authorized writing to this field. Losing the keyboard only hides the controls.
+        val node = if (hasKeyboard || state == State.PROCESSING || recoveryTarget != null) focusedEditable(activeWindows) else null
         if (isMicrophonePlacementField(node)) {
             deactivateTarget()
             return
         }
-        val running = session
         val excluded = excludedPackages()
-        val recoveryTarget = undo?.after?.takeIf { rawAttached && state == State.READY }
         if (recoveryTarget != null) {
             val current = node?.takeIf { it.refresh() }?.toFacts(excluded)
             if (current == null || !FieldTargetPolicy.isFresh(recoveryTarget, current)) hideUndo(clearSnapshot = true)
@@ -1505,8 +1510,20 @@ class VoiceAccessibilityService : AccessibilityService() {
             detachOverlay()
             return
         }
+        if (!hasKeyboard) {
+            removeUndoView()
+            if (session == null) state = State.HIDDEN
+            detachOverlay()
+            return
+        }
+        val reattaching = !overlayAttached
         attachOverlay()
         if (state == State.HIDDEN) setState(State.READY)
+        if (reattaching && state == State.PROCESSING) {
+            showCancel()
+            if (session?.keepOriginal?.isCompleted == false) showRawBubble()
+        }
+        if (state == State.READY && undoHideJob != null) attachUndoView()
     }
 
     private fun subscribeToEditorEvents(
@@ -1516,7 +1533,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val selectionChanged = AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
         val requested = when {
             !enabled -> 0
-            session != null || rawAttached -> textChanged or selectionChanged
+            session != null || rawAttached || undoHideJob != null -> textChanged or selectionChanged
             editorKeyboardVisible -> textChanged
             else -> 0
         }
@@ -1640,18 +1657,23 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun showUndo() {
-        if (undo == null || !overlayAttached || !::undoBubble.isInitialized) return
+        if (undo == null || !::undoBubble.isInitialized) return
         hideUndo(clearSnapshot = false)
-        positionActionBubble(undoParams)
-        windowManager.addView(undoBubble, undoParams)
-        undoAttached = true
-        if (undo?.raw != null) showRawBubble()
+        attachUndoView()
         undoHideJob = scope.launch {
             delay(UNDO_TIMEOUT_MS)
             undoHideJob = null
             removeUndoView()
             undo = null
         }
+    }
+
+    private fun attachUndoView() {
+        if (!overlayAttached || undoAttached || undo == null) return
+        positionActionBubble(undoParams)
+        windowManager.addView(undoBubble, undoParams)
+        undoAttached = true
+        if (undo?.raw != null) showRawBubble()
     }
 
     private fun hideUndo(clearSnapshot: Boolean) {
