@@ -233,13 +233,16 @@ class SemanticModelInstrumentedTest {
         val sparseSentences = arguments.getString("cleanupFidelitySparse") == "true"
         val numberedSentences = arguments.getString("cleanupFidelitySentences") == "true" || sparseSentences
         val shortChunks = arguments.getString("cleanupFidelityShortChunks") == "true"
+        val editSpans = arguments.getString("cleanupFidelityEditSpans") == "true"
+        val separateLiteral = arguments.getString("cleanupFidelitySeparateLiteral") == "true"
+        val outputContractProbe = editSpans || separateLiteral
         val alternateId = "gemma-4-e2b".takeIf { arguments.getString("cleanupFidelityGemma") == "true" }
         val alternate = alternateId?.let { CLEANUP_CANDIDATES.getValue(it) }
         val inspectEcho = arguments.getString("cleanupFidelityInspectEcho") == "true"
         val inspectLoss = arguments.getString("cleanupFidelityInspectLoss") == "true"
         require(!inspectEcho || alternate != null)
-        require(!inspectLoss || (!copyOriginal && !numberedSentences && !shortChunks && alternate == null))
-        require(listOf(copyOriginal, numberedSentences, shortChunks, alternate != null).count { it } <= 1)
+        require(!inspectLoss || (!copyOriginal && !numberedSentences && !shortChunks && !outputContractProbe && alternate == null))
+        require(listOf(copyOriginal, numberedSentences, shortChunks, editSpans, separateLiteral, alternate != null).count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val model = checkNotNull(ModelCatalog.byId("qwen3-17b-editing"))
@@ -257,7 +260,17 @@ class SemanticModelInstrumentedTest {
                 "Never summarize, extract key points, or omit part of a dictated passage. " +
                 "Omit text only when the speaker explicitly asks for a dictation edit or exact quoted output.",
         )))
-        val candidate = if (numberedSentences) production.copy(
+        val candidate = if (editSpans) passageSpanConfig(production)
+        else if (separateLiteral) production.copy(
+            systemInstruction = Contents.of(instruction.replace("append only the requested words.",
+                "use op literal and return only the exact requested words in text.")),
+            initialMessages = adaptPassageExamples(production) { input, fields ->
+                if (fields["op"] == "append" && "\"${fields.getValue("text")}\"" in input) {
+                    fields + ("op" to "literal")
+                } else fields
+            },
+        )
+        else if (numberedSentences) production.copy(
             systemInstruction = Contents.of("""
                 Correct speech recognition mistakes in the numbered sentences of one dictated passage.
                 Use the context of all sentences. Preserve phrasing, facts, names, negations, and numbers.
@@ -328,7 +341,14 @@ class SemanticModelInstrumentedTest {
             Case("long_czech_correction", "cs", czech.replace("V úterý ráno", "V úterý rámo"), czech,
                 correctedPhrase = "v úterý ráno zavolám správci").takeIf { copyOriginal || numberedSentences },
             Case("long_czech_unseen", "cs", czech.replace("polévka a chleba", "polévka a chlebá"), czech,
-                correctedPhrase = "na oběd bude polévka a chleba").takeIf { sparseSentences || shortChunks || alternate != null },
+                correctedPhrase = "na oběd bude polévka a chleba").takeIf {
+                    sparseSentences || shortChunks || outputContractProbe || alternate != null
+                },
+            Case("draft_reset", "en", "Discard this draft and write Done.", "Done", "Earlier draft text.", literal = true)
+                .takeIf { outputContractProbe },
+            Case("literal_unquoted", "cs", "Napiš doslova /stop.", "/stop", literal = true).takeIf { outputContractProbe },
+            Case("short_czech_unseen", "cs", "Na oběd bude polévka a chlebá.", "Na oběd bude polévka a chleba.",
+                correctedPhrase = "na oběd bude polévka a chleba").takeIf { editSpans },
         )
         val selected = when {
             inspectEcho || inspectLoss -> cases.filter { it.id == "long_czech" }
@@ -358,6 +378,10 @@ class SemanticModelInstrumentedTest {
                         shortChunks && case.id == "long_czech" ->
                             listOf("production" to production, "short_chunks" to production)
                         shortChunks -> listOf("short_chunks" to production)
+                        editSpans && case.id in setOf("long_czech", "long_czech_unseen", "short_czech_unseen") ->
+                            listOf("production" to production, "anchored_span" to candidate)
+                        editSpans -> listOf("anchored_span" to candidate)
+                        separateLiteral -> listOf("separate_literal" to candidate)
                         alternateId != null -> listOf(alternateId to production)
                         inspectLoss -> listOf("production" to production)
                         else -> listOf("production" to production, "full_passage" to candidate)
@@ -395,8 +419,16 @@ class SemanticModelInstrumentedTest {
                                             "prefix_exact=${text.startsWith(tail)} tail_chars=${tail.length}")
                                     }
                                     Log.i("SeliaSpeakQA", "passage_edit case=${case.id} mode=$mode chunk=$position " +
-                                        "input_chars=${chunk.length} op=${fields["op"]} output_chars=${fields["text"]?.length}")
-                                    if (copyOriginal && fields["op"] == "append_original") {
+                                        "input_chars=${chunk.length} op=${fields["op"]} output_chars=${fields["text"]?.length} " +
+                                        "source_chars=${fields["source"]?.length}")
+                                    if (mode == "anchored_span") {
+                                        expandPassageSpan(JSONObject(request).getString("spoken_input"), fields)
+                                    } else if (mode == "separate_literal" && fields["op"] == "literal") {
+                                        val text = fields.getValue("text")
+                                        require(fields.keys == setOf("op", "text") && text.isNotBlank() &&
+                                            text in JSONObject(request).getString("spoken_input"))
+                                        JSONObject().put("op", "append").put("text", text).toString()
+                                    } else if (copyOriginal && fields["op"] == "append_original") {
                                         require(fields.keys == setOf("op", "text") && fields["text"] == "")
                                         JSONObject().put("op", "append")
                                             .put("text", JSONObject(request).getString("spoken_input")).toString()
@@ -413,7 +445,9 @@ class SemanticModelInstrumentedTest {
                         val words = case.expected.wordsOnly()
                         val actual = result.wordsOnly()
                         val edits = wordEdits(words, actual)
-                        val matched = if (case.literal) case.expected == result else edits == 0
+                        val matched = if (case.literal || outputContractProbe && mode != "production" && case.id == "long_czech") {
+                            case.expected == result
+                        } else edits == 0
                         val repaired = case.correctedPhrase?.let { " $it " in " $actual " }
                         Log.i("SeliaSpeakQA", "passage_result case=${case.id} mode=$mode chars=${result.length} " +
                             "expected_words=${words.split(' ').size} word_edits=$edits matched=$matched repaired=$repaired " +
@@ -426,6 +460,62 @@ class SemanticModelInstrumentedTest {
             }
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    private fun passageSpanConfig(production: ConversationConfig): ConversationConfig {
+        val instruction = checkNotNull(production.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
+        val prompt = instruction
+            .replace("string fields op and text", "string fields op, source and text")
+            .replace("Return the entire new passage, including every unchanged part.",
+                "The app keeps the entire spoken_input. Return the shortest exact, uniquely occurring phrase that " +
+                    "needs correction as source and its correction as text. Copy unchanged words within the phrase exactly. " +
+                    "If no correction is needed or you are unsure, leave source and text empty. Never summarize the input.")
+            .replace("append only the requested words.", "use op literal and return only the exact requested words in text.")
+            .replace("/no_think", "Leave source empty for operations other than append.\n/no_think")
+        val exampleSpans = mapOf("rámo" to "ráno", "at ate" to "at eight",
+            "úterí a kontrolu napalovali" to "úterý a kontrolu naplánovali")
+        return production.copy(
+            systemInstruction = Contents.of(prompt),
+            initialMessages = adaptPassageExamples(production) { input, prior ->
+                val output = prior.getValue("text")
+                val op = prior.getValue("op")
+                when {
+                    op != "append" -> mapOf("op" to op, "source" to "", "text" to output)
+                    input == output -> mapOf("op" to op, "source" to "", "text" to "")
+                    "\"$output\"" in input -> mapOf("op" to "literal", "source" to "", "text" to output)
+                    else -> {
+                        val span = exampleSpans.entries.single { (source, text) -> input.replace(source, text) == output }
+                        mapOf("op" to op, "source" to span.key, "text" to span.value)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun adaptPassageExamples(
+        config: ConversationConfig, adapt: (String, Map<String, String>) -> Map<String, String>,
+    ): List<Message> = config.initialMessages.chunked(2).flatMap { (user, model) ->
+        val input = JSONObject(user.contents.contents.filterIsInstance<Content.Text>().single().text)
+            .getString("spoken_input")
+        val answer = parseSemanticFields(model.contents.contents.filterIsInstance<Content.Text>().single().text)
+        listOf(user, Message.model(JSONObject(adapt(input, answer)).toString()))
+    }
+
+    private fun expandPassageSpan(input: String, fields: Map<String, String>): String {
+        require(fields.keys == setOf("op", "source", "text"))
+        var op = fields.getValue("op")
+        val source = fields.getValue("source")
+        val text = fields.getValue("text")
+        val expanded = when (op) {
+            "append" -> requireNotNull(applyContextSpan(input, fields + ("op" to if (source.isEmpty()) "keep" else "edit")))
+            "literal" -> text.also {
+                require(source.isEmpty() && text.isNotBlank() && text in input)
+                op = "append"
+            }
+            "replace_tail", "replace_draft", "unsupported" -> text.also { require(source.isEmpty()) }
+            else -> error("Invalid passage span operation")
+        }
+        return JSONObject().put("op", op).put("text", expanded).toString()
     }
 
     private suspend fun Engine.reviseNumberedSentences(
@@ -2044,7 +2134,7 @@ class SemanticModelInstrumentedTest {
         val request = SemanticDraft.request("", input, language)
         val response = createConversation(config).use { it.generateText(request.json) }
         val candidate = try {
-            applyContextSpan(input, response)
+            applyContextSpan(input, parseSemanticFields(response))
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -2053,8 +2143,7 @@ class SemanticModelInstrumentedTest {
         return candidate
     }
 
-    private fun applyContextSpan(input: String, response: String): String? {
-        val fields = parseSemanticFields(response)
+    private fun applyContextSpan(input: String, fields: Map<String, String>): String? {
         if (fields.keys != setOf("op", "source", "text")) return null
         val source = fields.getValue("source")
         val replacement = fields.getValue("text")

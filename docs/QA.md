@@ -6131,6 +6131,30 @@ the same Czech replay returned 963 characters with zero word edits in
 cleanup. Qwen's first-section truncation and Gemma's missed Czech word
 correction remain open.
 
+Two follow-up probes used Qwen3 1.7B on the offline, USB-powered Huawei
+with the production sampler, 1,000-byte sections and draft lookback. The
+exact-span variant kept the production prompts for prior-draft edits and
+adapted the same examples to an append with an optional replacement span.
+The host applied only an exact, uniquely matched source span.
+
+The paired clean Czech baseline made 102 word edits. The exact-span
+variant proposed a 431-character source with 14 characters of replacement
+text, and validation rejected the response. On the Czech typo variant it
+returned all 963 characters but left the typo unchanged. Both prompts
+also missed the same repair in the standalone Czech sentence. The
+exact-span variant passed both forms of literal `/stop`, reported dialogue,
+and an explicit draft reset. It missed the English correction and replaced
+the prior meeting sentence with only the updated weekday phrase. This
+assertion suite failed.
+
+The two-field variant changed only explicit literal instructions and
+the corresponding example operation. The same Czech passage produced
+84 of 963 characters and 141 word edits. Its typo variant had the same
+loss and missed the repair. The English homophone also remained, with
+one word edit against the reference. The prior-draft correction, reset,
+reported dialogue, and both forms of literal `/stop` matched. The
+assertion suite failed. Both variants remain test-only.
+
 ```powershell
 adb -s DEVICE shell am instrument -w -e cleanupFidelityProbe true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesFullPassageCleanupFidelity' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
@@ -6145,6 +6169,9 @@ To repeat the Gemma comparison, stage the pinned export as
 to select the original Czech case and report the exact echo check.
 Add `-e cleanupFidelityInspectLoss true` to the default Qwen command to
 inspect the first response to the synthetic Czech passage.
+Add `-e cleanupFidelityEditSpans true` for the exact-span comparison or
+`-e cleanupFidelitySeparateLiteral true` for the two-field comparison
+with a separate literal operation.
 These probes are available only in the instrumentation suite.
 
 #### Contextual cleanup through the floating microphone
