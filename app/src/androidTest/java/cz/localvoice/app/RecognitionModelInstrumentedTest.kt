@@ -1218,6 +1218,82 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun preparedOrukeetChecksAnEndingInAnUnsupportedLanguage() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("preparedOrukeetLanguageSwitch") == "true")
+        val preview = arguments.getString("preparedOrukeetPreview") == "true"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val fallback = requireNotNull(ModelCatalog.byId(arguments.getString("preparedOrukeetFallback", "whisper-base-int8")))
+        val config = SpeakConfig(activeModelId = orukeet.id, detectorModelId = detector.id, routingEnabled = true,
+            routes = mapOf("cs" to orukeet.id, "ja" to "nemotron-3-5-streaming-560ms-int8"),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val firstCzech = pinnedFixture(context, "prepared-language-switch/cs-first.wav",
+            "c953dd9fb2e0c9df67443c00e4d2f78c52b5d83f6c50a7233281ac00d1645985")
+        val secondCzech = pinnedFixture(context, "prepared-language-switch/cs-second.wav",
+            "f71d3f4b447bff41a2d2de89cb1672e5459230d7c3518928fd5316975405d071")
+        val japanese = pinnedFixture(context, "prepared-language-switch/ja-ending.wav",
+            "0a70bb710ca5143a71be4c162f5978890517491137f8a842a304eb71ce96dd43")
+        val pause = FloatArray(rate / 3)
+        val opening = firstCzech + pause + secondCzech + pause
+        for ((language, ending) in mapOf("ja" to japanese, "cs" to secondCzech)) {
+            val samples = publicFixturePcm16(opening + ending).normalizedPcm16()
+            val bounds = SpeechGate().speechRange(samples, rate)
+            val speech = CapturedSpeech(samples, bounds)
+            val range = speech.routingRange(detector)
+            val window = samples.copyOfRange(range.first, range.last + 1)
+            assertEquals(ROUTING_FINAL_SAMPLES, window.size)
+            val opened = mutableListOf<String>()
+            val recognition = DictationRecognition(context) { model, hint ->
+                opened += model.id
+                LocalRecognizer(context, model, hint)
+            }
+            val labels = mutableListOf<String?>()
+            var previewText: String? = null
+            DictationModelFiles(repository::acquireVerified).use { files ->
+                val prepared = recognition.nativeWork.withLock {
+                    files.verify(detector)
+                    recognition.prepareRoutedOrukeet(config, null, { window }, files::verify,
+                        detectLanguage = { audio ->
+                            SpeechLanguageDetector(context, detector).use { it.detect(audio) }.also(labels::add)
+                        },
+                        verifyCandidate = files::verify,
+                        previewPrepared = if (preview) { engine, audio ->
+                            previewText = engine.transcribe(audio).text
+                        } else null,
+                        finalAudio = { speech },
+                    )
+                }
+                Log.i("SeliaSpeakQA", "prepared_orukeet_switch ending=$language labels=$labels " +
+                    "selected=${prepared?.choice?.model?.id} opened_before_final=$opened preview=$preview")
+                val expected = if (language == "ja") RecognitionChoice(fallback, null) else RecognitionChoice(orukeet, "cs")
+                val previewModels = if (preview) listOf(orukeet.id) else emptyList()
+                assertEquals(previewModels, opened)
+                if (preview) {
+                    check(!previewText.isNullOrBlank())
+                    assertEquals(listOf("cs"), labels)
+                    assertEquals(null, prepared)
+                } else {
+                    assertEquals(listOf("cs", language), labels)
+                    assertEquals(expected, checkNotNull(prepared).choice)
+                }
+                val result = recognition.finish(config, prepared, false, samples, bounds, files::verify,
+                    detectLanguage = if (preview) null else { _ -> error("The prepared route already checked the final recording") },
+                    retireLiveCleanup = {})
+                assertEquals(expected, result.choice)
+                assertEquals(previewModels + expected.model.id, opened)
+                val transcript = checkNotNull(result.result).text
+                check(transcript.isNotBlank())
+                Log.i("SeliaSpeakQA", "prepared_orukeet_switch committed_model=${result.choice.model.id} " +
+                    "ending=$language japanese_characters=${transcript.count { it in '\u3040'..'\u30ff' }}")
+            }
+        }
+    }
+
+    @Test
     fun voxLinguaRoutesCzechAndEnglishAndReleasesTheNativeSlot() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("voxLinguaCheck") == "true")

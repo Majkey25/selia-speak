@@ -216,9 +216,11 @@ internal class DictationRecognition(
             if (config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
                 window.size == ROUTING_FINAL_SAMPLES && detected !in config.routes) return null
             val choice = selectModel(config, detected)
-            if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID) {
+            val checkEnding = window.size == ROUTING_FINAL_SAMPLES && laterLanguageFallback(config, choice) != null
+            // A detector may need the same native slot as Orukeet to resolve the final route.
+            if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID || checkEnding && previewPrepared == null) {
                 val speech = finalAudio().takeIf { it.matches(window) } ?: return null
-                val finalChoice = if (window.size == ROUTING_FINAL_SAMPLES) {
+                val finalChoice = if (checkEnding) {
                     val start = speech.bounds.routingStart
                     checkLaterLanguage(config, choice, null, speech, start until start + window.size, detectLanguage)
                 } else choice
@@ -234,7 +236,8 @@ internal class DictationRecognition(
                 } catch (_: Exception) {
                     // Publishing an optional preview cannot invalidate the prepared route.
                 }
-                finalAudio().takeIf { it.matches(window) }
+                // Release the provisional recognizer before Stop checks a possible language change.
+                if (checkEnding) null else finalAudio().takeIf { it.matches(window) }
             }.takeIf { it.result != null }
         } catch (error: CancellationException) {
             throw error
@@ -382,6 +385,18 @@ internal class DictationRecognition(
             propagateDetectorFailure, streamingPreview)
     }
 
+    private fun laterLanguageFallback(config: SpeakConfig, opening: RecognitionChoice): ModelSpec? {
+        val language = opening.language ?: return null
+        if (!config.livePreview || !config.routingFallbackOnLanguageChange) return null
+        val fallback = SpeakSettings.automaticFallbackModel(config) ?: return null
+        return fallback.takeIf {
+            language in it.languages && config.routes.keys.any { candidate ->
+                candidate != language && candidate in it.languages &&
+                    (opening.model.manualLanguage || candidate !in opening.model.languages)
+            }
+        }
+    }
+
     private suspend fun checkLaterLanguage(
         config: SpeakConfig,
         opening: RecognitionChoice,
@@ -393,12 +408,9 @@ internal class DictationRecognition(
         streamingPreview: SessionRecognition? = null,
     ): RecognitionChoice {
         val language = opening.language ?: return opening
-        if (!config.livePreview || !config.routingFallbackOnLanguageChange ||
-            (previewLanguage != null && language != previewLanguage)) return opening
-        val fallback = SpeakSettings.automaticFallbackModel(config) ?: return opening
-        if (language !in fallback.languages || config.routes.keys.none {
-                it != language && it in fallback.languages && (opening.model.manualLanguage || it !in opening.model.languages)
-            } || !ModelRepository(context).isInstalled(fallback)) return opening
+        if (previewLanguage != null && language != previewLanguage) return opening
+        val fallback = laterLanguageFallback(config, opening) ?: return opening
+        if (!ModelRepository(context).isInstalled(fallback)) return opening
         val (samples, bounds) = speech
         val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
         var start = maxOf(openingRange.last + 1, end - ROUTING_TAIL_SAMPLES)

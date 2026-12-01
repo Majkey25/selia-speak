@@ -125,7 +125,9 @@ class SpeakSettingsTest {
         val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
         val recognition = DictationRecognition(context)
 
-        suspend fun prepare(settings: SpeakConfig, ending: String, expectTail: Boolean): RecognitionChoice {
+        suspend fun prepare(
+            settings: SpeakConfig, ending: String, expectTail: Boolean, openingLanguage: String = "en",
+        ): RecognitionChoice {
             val checked = mutableListOf<Int>()
             val prepared = recognition.prepareRoutedOrukeet(settings, null, { opening },
                 verifyModel = { error("Preparation must leave the final decode to Stop") },
@@ -133,13 +135,13 @@ class SpeakSettingsTest {
                     checked += samples.size
                     if (checked.size == 1) {
                         assertTrue(opening.contentEquals(samples))
-                        "en"
+                        openingLanguage
                     } else {
                         assertTrue(tail.contentEquals(samples))
                         ending
                     }
                 },
-                verifyCandidate = { error("The opening selected a streaming model") },
+                verifyCandidate = { error("A possible switch must be checked before opening a batch model") },
                 finalAudio = { speech },
             )
             assertEquals(listOfNotNull(opening.size, tail.size.takeIf { expectTail }), checked)
@@ -153,6 +155,17 @@ class SpeakSettingsTest {
             prepare(config.copy(routingFallbackOnLanguageChange = false), "cs", expectTail = false))
         assertEquals(RecognitionChoice(english, "en"),
             prepare(config.copy(livePreview = false), "cs", expectTail = false))
+
+        val nemotron = "nemotron-3-5-streaming-560ms-int8"
+        val whisper = requireNotNull(ModelCatalog.byId("whisper-base-int8"))
+        markModelInstalled(nemotron)
+        markModelInstalled(whisper.id)
+        val withJapanese = config.copy(routes = mapOf("cs" to orukeet.id, "ja" to nemotron),
+            routingFallbackModelId = whisper.id)
+        assertEquals(RecognitionChoice(whisper, null),
+            prepare(withJapanese, "ja", expectTail = true, openingLanguage = "cs"))
+        assertEquals(RecognitionChoice(orukeet, "cs"),
+            prepare(withJapanese, "cs", expectTail = true, openingLanguage = "cs"))
     }
 
     @Test fun anUnassignedLanguageAtTheEndKeepsTheConfirmedOpeningRoute() = runBlocking<Unit> {
