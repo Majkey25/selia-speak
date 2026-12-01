@@ -2115,6 +2115,39 @@ The shared test APK SHA-256 was
 
 For this pair, use `-e overlappingLateLanguageChange true` in place of
 `-e shortLateLanguageChange true` in the [short language-change command](#short-language-changes-at-stop).
+
+#### Keeping a short language change after preview overflow
+
+Preview 44 lost the confirmed streaming route when the preview returned no
+text after an overflow. Stop skipped the overlapping ending check and kept
+Zipformer for a Czech ending. The fix keeps the confirmed route for language
+detection and decodes the complete recording after overflow.
+
+On the offline Huawei, the same test APK signaled overflow immediately after
+Zipformer produced a nonblank preview. It replayed two English clips followed
+by seconds 2.2 through 5.2 of the pinned Czech clip. The ordinary speech gate
+left 20,160 samples (1.26 seconds) after the ten-second final opening. Preview
+44 selected Zipformer. The fix classified the ending as Czech and selected
+automatic Orukeet. It retained both English passages and the Czech opening
+words `kácení bylo`. The English control stayed on Zipformer and matched all
+34 normalized words on both builds. The focused JVM case also failed before
+the fix and passed afterward.
+
+The paired debug APK SHA-256 values were
+`04c8dbcd63388df24977f0756e41e074bca2a7425a402a5dbc317b0f0d9269af` and
+`dc8b9408e4eb9f2af7d098ef8599ce7c04007e70be9c8620b5c0e034983c8a40`.
+The test ran native ASR and language detection with injected PCM and a
+simulated overflow. It did not saturate the physical microphone queue.
+
+A separate offline control on the fixed APK played the pinned English,
+Czech and English clips through the Huawei speaker and microphone at media
+volume 10 of 15. The app selected Zipformer, Parakeet TDT v3 and Zipformer.
+All 45 normalized words matched and Undo restored the text and caret after
+each recording. Both preference file hashes matched their starting values.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e overlappingRouteOverflow true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#keepsTheConfirmedOpeningLanguageAfterStreamingPreviewOverflow' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
 Omit `-e routedPcmReplay true` for the microphone path.
 
 #### CPU work during mixed-language Stop

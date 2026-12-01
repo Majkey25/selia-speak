@@ -261,13 +261,18 @@ class SpeakSettingsTest {
 
         suspend fun finish(
             endingLanguage: String, expectEndingCheck: Boolean, enabled: Boolean = true, previewLanguage: String? = "en",
+            overflow: Boolean = false, finalModel: ModelSpec = fallback,
         ): SessionRecognition {
             var calls = 0
             try {
-                val openingPreview = if (previewLanguage == null) recovered else preview
-                return recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled), openingPreview, false, audio, bounds,
+                val openingPreview = when {
+                    previewLanguage == null -> recovered
+                    overflow -> preview.copy(result = null)
+                    else -> preview
+                }
+                return recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled), openingPreview, overflow, audio, bounds,
                     verifyModel = { model ->
-                        assertEquals(fallback, model)
+                        assertEquals(finalModel, model)
                         throw selected
                     },
                     detectLanguage = { samples ->
@@ -292,6 +297,12 @@ class SpeakSettingsTest {
         assertEquals(recovered, finish("cs", expectEndingCheck = false, previewLanguage = null))
         val failure = assertFailsWith<IllegalStateException> { finish("cs", expectEndingCheck = true) }
         assertEquals(selected.message, failure.message)
+        for ((language, finalModel) in listOf("cs" to fallback, "en" to english)) {
+            val verified = assertFailsWith<IllegalStateException> {
+                finish(language, expectEndingCheck = true, overflow = true, finalModel = finalModel)
+            }
+            assertEquals(selected.message, verified.message)
+        }
     }
 
     @Test

@@ -852,6 +852,65 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun keepsTheConfirmedOpeningLanguageAfterStreamingPreviewOverflow() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("overlappingRouteOverflow") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val englishModel = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val config = SpeakConfig(activeModelId = englishModel.id, routingEnabled = true, detectorModelId = detector.id,
+            routes = mapOf("en" to englishModel.id, "cs" to orukeet.id), routingFallbackModelId = orukeet.id,
+            routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        // The source has more than two seconds of lead-in before the Czech sentence starts.
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+            .copyOfRange(22 * rate / 10, 52 * rate / 10)
+        val englishOpening = english + FloatArray(rate / 4) + english
+        val recognition = DictationRecognition(context)
+        val englishText = "$ENGLISH_REFERENCE $ENGLISH_REFERENCE".wordsOnly()
+        val routes = mutableListOf<Pair<String, String?>>()
+        DictationModelFiles(repository::acquireVerified).use { files ->
+            files.verify(detector)
+            for ((ending, fixture) in listOf(
+                "cs" to englishOpening + FloatArray(rate * 2 / 5) + czech,
+                "en" to english + FloatArray(rate) + english,
+            )) {
+                val samples = publicFixturePcm16(fixture).normalizedPcm16()
+                val bounds = SpeechGate().speechRange(samples, rate)
+                assertTrue("The ending check must overlap the final opening window",
+                    bounds.routingSamples - ROUTING_FINAL_SAMPLES < 2 * rate)
+                val prefix = SpeechGate.RoutedPrefix(samples.copyOf(3 * rate), 0)
+                val language = SpeechLanguageDetector(context, detector).use { it.detect(prefix.languageAudio()) }
+                val initial = recognition.selectModel(config, language)
+                assertEquals(RecognitionChoice(englishModel, "en"), initial)
+                val input = Channel<ShortArray>().apply { close() }
+                var published = false
+                val overflowed = recognition.nativeWork.withLock {
+                    recognition.recognizeStreamingPreview(initial, prefix, input, { published }, files::verify) {
+                        published = published || it.text.isNotBlank()
+                    }
+                }
+                assertTrue("Zipformer must publish text before overflow", published)
+                assertNull(overflowed.result)
+                val final = recognition.finish(config, overflowed, true, samples, bounds, files::verify,
+                    previewLanguage = language, retireLiveCleanup = {})
+                routes += final.choice.model.id to final.choice.language
+                val transcript = checkNotNull(final.result).text.wordsOnly()
+                Log.i("SeliaSpeakQA", "overlapping_route_overflow ending=$ending model=${final.choice.model.id} " +
+                    "language=${final.choice.language} samples_after_opening=${bounds.routingSamples - ROUTING_FINAL_SAMPLES}")
+                if (ending == "en") assertEquals(englishText, transcript)
+                if (final.choice == RecognitionChoice(orukeet, null)) {
+                    assertTrue(transcript.startsWith(englishText))
+                    assertTrue("The fallback must transcribe the Czech ending", " kácení bylo " in transcript)
+                }
+            }
+        }
+        assertEquals(listOf(orukeet.id to null, englishModel.id to "en"), routes)
+    }
+
+    @Test
     fun finalLanguageChangeReplacesTheEnglishPreviewAfterReleasingLiveCleanup() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("finalRouteChange") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

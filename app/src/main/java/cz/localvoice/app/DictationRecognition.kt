@@ -278,7 +278,7 @@ internal class DictationRecognition(
                 val routingStarted = if (measure) SystemClock.elapsedRealtime() else 0L
                 val route = if (routingRange != null) {
                     suspend fun resolve(detect: suspend (FloatArray) -> String?) =
-                        chooseFinalRoute(config, speech, routingRange, previewLanguage, detect, streamingPreview = reusable)
+                        chooseFinalRoute(config, speech, routingRange, previewLanguage, detect, streamingPreview = preview)
                     if (detectLanguage != null) resolve(detectLanguage) else {
                         val spec = requireNotNull(detectorSpec)
                         // Both final windows are independent inputs to the same detector.
