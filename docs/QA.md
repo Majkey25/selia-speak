@@ -6249,6 +6249,49 @@ Add `-e cleanupFidelityEditSpans true` for the exact-span comparison or
 with a separate literal operation.
 These probes are available only in the instrumentation suite.
 
+#### Choosing one accent correction without regenerating the passage
+
+The offline Huawei used the same loaded Qwen3 1.7B GPU engine for production
+and a bounded choice experiment, alternating their order by case. The app
+generated options by removing one Unicode combining mark from a unique word
+in each chunk. The model returned a single option ID, kept the text, or
+delegated an explicit editing request to the production prompt. The probe
+checked exact output and logged the selected replacement to identify which
+arm produced each edit.
+
+| Input | Production | Accent choices |
+| --- | --- | --- |
+| Clean Czech passage | 341 characters and 102 word edits, 52.13 s | All 963 characters matched exactly, 35.85 s |
+| `chlebá` in the same passage | 341 characters and 102 word edits, 51.50 s | 963 characters, missed repair and changed a valid word, 35.95 s |
+| `cěstě` in the same passage | Invalid response, 141.33 s | 963 characters, missed repair and changed a valid word, 35.97 s |
+
+Both typo trials chose **keep** for the chunk containing the error and
+changed `krátkou` to `kratkou` in the following chunk. The candidate kept
+the prior-draft correction, the quoted `/stop` request, and the explicit
+draft reset as spoken. It changed a correctly accented word in reported
+dialogue. Both arms missed the exact long quotation. Production matched
+four of eight cases exactly. Accent choices matched one of eight.
+
+The long passages offered 98 or 99 options in the first chunk. A second
+run reduced the input to one sentence per case and offered 3 to 11 choices.
+Neither typo was corrected. On the bread sentence the model also changed
+`polévka` to `polevka`. On the clean sentence it changed `může` to `můze`.
+Production preserved the clean sentence and missed both typos. The short
+candidate took 6.52 to 8.60 s per case. Production took 14.99 to 15.82 s.
+
+Both opt-in runs completed and failed their exact-output assertions. Keep
+this approach in instrumentation. Each case used one paired input on USB.
+The times exclude engine initialization (13.44 s for the full suite and
+12.84 s for the short suite) and cover supplied text through the native
+model. They do not measure microphone capture, editor updates, or discharge.
+
+Add `-e cleanupFidelityAccentChoices true` to the command above for the full
+suite. Also add `-e cleanupFidelityAccentLocal true` for the short suite.
+The test APK SHA-256 values were
+`fceef11fc0b613252d4d96f87bb2aaeb5e5d7a630e70ddfa8271b2d2730ac180`
+and `13c991ed79f169fdb523a97713199189c5acc3836d7e7212f99f74a504fe6160`,
+respectively.
+
 #### Contextual cleanup through the floating microphone
 
 The opt-in editor test replays the same synthetic Czech WAV twice through the

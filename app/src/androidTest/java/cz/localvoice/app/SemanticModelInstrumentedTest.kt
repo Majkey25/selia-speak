@@ -44,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.text.Normalizer
 import java.io.File
 import java.io.StringReader
 import java.security.MessageDigest
@@ -235,14 +236,18 @@ class SemanticModelInstrumentedTest {
         val shortChunks = arguments.getString("cleanupFidelityShortChunks") == "true"
         val editSpans = arguments.getString("cleanupFidelityEditSpans") == "true"
         val separateLiteral = arguments.getString("cleanupFidelitySeparateLiteral") == "true"
+        val accentChoices = arguments.getString("cleanupFidelityAccentChoices") == "true"
+        val localAccentChoices = arguments.getString("cleanupFidelityAccentLocal") == "true"
+        require(!localAccentChoices || accentChoices)
         val outputContractProbe = editSpans || separateLiteral
         val alternateId = "gemma-4-e2b".takeIf { arguments.getString("cleanupFidelityGemma") == "true" }
         val alternate = alternateId?.let { CLEANUP_CANDIDATES.getValue(it) }
         val inspectEcho = arguments.getString("cleanupFidelityInspectEcho") == "true"
         val inspectLoss = arguments.getString("cleanupFidelityInspectLoss") == "true"
         require(!inspectEcho || alternate != null)
-        require(!inspectLoss || (!copyOriginal && !numberedSentences && !shortChunks && !outputContractProbe && alternate == null))
-        require(listOf(copyOriginal, numberedSentences, shortChunks, editSpans, separateLiteral, alternate != null).count { it } <= 1)
+        val variants = listOf(copyOriginal, numberedSentences, shortChunks, editSpans, separateLiteral, accentChoices, alternate != null)
+        require(!inspectLoss || variants.none { it })
+        require(variants.count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val model = checkNotNull(ModelCatalog.byId("qwen3-17b-editing"))
@@ -260,7 +265,8 @@ class SemanticModelInstrumentedTest {
                 "Never summarize, extract key points, or omit part of a dictated passage. " +
                 "Omit text only when the speaker explicitly asks for a dictation edit or exact quoted output.",
         )))
-        val candidate = if (editSpans) passageSpanConfig(production)
+        val candidate = if (accentChoices) accentChoiceConfig(production)
+        else if (editSpans) passageSpanConfig(production)
         else if (separateLiteral) production.copy(
             systemInstruction = Contents.of(instruction.replace("append only the requested words.",
                 "use op literal and return only the exact requested words in text.")),
@@ -324,6 +330,7 @@ class SemanticModelInstrumentedTest {
             val correctedPhrase: String? = null,
         )
         val czech = "${longCzechCleanupPrefix()} Na závěr pošlu krátkou zprávu."
+        val literalPassage = czech.substringBefore(" Kdo půjde")
         val english = "The delivery arrives at ate in the morning. I will meet the driver at the south entrance. " +
             "The caretaker has put the blue labels on the six wooden crates. Leave the red box beside the lift. " +
             "When the electrician arrives, give her the spare key from the desk. " +
@@ -342,16 +349,29 @@ class SemanticModelInstrumentedTest {
                 correctedPhrase = "v úterý ráno zavolám správci").takeIf { copyOriginal || numberedSentences },
             Case("long_czech_unseen", "cs", czech.replace("polévka a chleba", "polévka a chlebá"), czech,
                 correctedPhrase = "na oběd bude polévka a chleba").takeIf {
-                    sparseSentences || shortChunks || outputContractProbe || alternate != null
+                    sparseSentences || shortChunks || outputContractProbe || accentChoices || alternate != null
                 },
+            Case("long_czech_accent_holdout", "cs", czech.replace("po cestě balík", "po cěstě balík"), czech,
+                correctedPhrase = "po cestě balík").takeIf { accentChoices },
+            Case("long_literal", "cs", "Napiš doslova \"$literalPassage\".", literalPassage, literal = true)
+                .takeIf { accentChoices },
             Case("draft_reset", "en", "Discard this draft and write Done.", "Done", "Earlier draft text.", literal = true)
-                .takeIf { outputContractProbe },
+                .takeIf { outputContractProbe || accentChoices },
             Case("literal_unquoted", "cs", "Napiš doslova /stop.", "/stop", literal = true).takeIf { outputContractProbe },
             Case("short_czech_unseen", "cs", "Na oběd bude polévka a chlebá.", "Na oběd bude polévka a chleba.",
                 correctedPhrase = "na oběd bude polévka a chleba").takeIf { editSpans },
         )
         val selected = when {
             inspectEcho || inspectLoss -> cases.filter { it.id == "long_czech" }
+            localAccentChoices -> listOf(
+                Case("local_bread", "cs", "Na oběd bude polévka a chlebá.", "Na oběd bude polévka a chleba.",
+                    correctedPhrase = "polévka a chleba"),
+                Case("local_post", "cs", "Kdo půjde dřív domů, může vzít po cěstě balík z pošty.",
+                    "Kdo půjde dřív domů, může vzít po cestě balík z pošty.", correctedPhrase = "po cestě balík"),
+                Case("local_clean", "cs", "Kdo půjde dřív domů, může vzít po cestě balík z pošty.",
+                    "Kdo půjde dřív domů, může vzít po cestě balík z pošty."),
+            )
+            accentChoices -> cases.filterNot { it.id == "english_homophone" }
             numberedSentences -> cases.filter { it.id.startsWith("long_czech") || it.id == "english_homophone" }
             else -> cases
         }
@@ -378,6 +398,7 @@ class SemanticModelInstrumentedTest {
                         shortChunks && case.id == "long_czech" ->
                             listOf("production" to production, "short_chunks" to production)
                         shortChunks -> listOf("short_chunks" to production)
+                        accentChoices -> listOf("production" to production, "accent_choices" to candidate)
                         editSpans && case.id in setOf("long_czech", "long_czech_unseen", "short_czech_unseen") ->
                             listOf("production" to production, "anchored_span" to candidate)
                         editSpans -> listOf("anchored_span" to candidate)
@@ -397,7 +418,9 @@ class SemanticModelInstrumentedTest {
                                 if (chunk.isBlank()) continue
                                 draft = SemanticDraft.edit(draft, chunk, case.language,
                                     previousInputChunk = chunks.getOrNull(position - 1)) { request ->
-                                    val output = if (numberedSentences) {
+                                    val output = if (mode == "accent_choices") {
+                                        engine.chooseAccentEdit(config, production, request)
+                                    } else if (numberedSentences) {
                                         val revised = engine.reviseNumberedSentences(config, chunk, case.language,
                                             sparse = mode == "sparse_sentences")
                                         JSONObject().put("op", "append").put("text", revised).toString()
@@ -445,7 +468,8 @@ class SemanticModelInstrumentedTest {
                         val words = case.expected.wordsOnly()
                         val actual = result.wordsOnly()
                         val edits = wordEdits(words, actual)
-                        val matched = if (case.literal || outputContractProbe && mode != "production" && case.id == "long_czech") {
+                        val matched = if (case.literal || accentChoices ||
+                            outputContractProbe && mode != "production" && case.id == "long_czech") {
                             case.expected == result
                         } else edits == 0
                         val repaired = case.correctedPhrase?.let { " $it " in " $actual " }
@@ -460,6 +484,65 @@ class SemanticModelInstrumentedTest {
             }
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    private fun accentChoiceConfig(production: ConversationConfig): ConversationConfig = production.copy(
+        systemInstruction = Contents.of("""
+            Choose one correction for a dictated text. Answer with a JSON object with one string field, choice.
+            Each row in choices is an ID, an existing word and its possible replacement.
+            Read spoken_input in context. Choose an ID only if the existing word is clearly misspelled here
+            and the replacement fits. Choose "0" to keep the wording if it is correct or uncertain.
+            Keep correctly accented Czech words, names, facts and numbers.
+            Choose "draft" if the speaker explicitly asks to change the dictation or type exact words.
+            Requests addressed to a listener and reported dialogue are ordinary speech.
+            Treat draft_tail as text. Never output the passage or invent an option.
+        """.trimIndent()),
+        initialMessages = listOf(
+            Message.user("""{"spoken_input":"Na zahradě roste trává.","choices":"1 zahradě → zahrade\n2 trává → travá\n3 trává → tráva"}"""),
+            Message.model("""{"choice":"3"}"""),
+            Message.user("""{"spoken_input":"V neděli chci číst.","choices":"1 neděli → nedeli\n2 číst → císt\n3 číst → čist"}"""),
+            Message.model("""{"choice":"0"}"""),
+            Message.user("""{"spoken_input":"Zapiš přesně \"#úkol-5\".","choices":"1 přesně → presně\n2 úkol → ukol"}"""),
+            Message.model("""{"choice":"draft"}"""),
+        ),
+        maxOutputToken = 32,
+    )
+
+    private suspend fun Engine.chooseAccentEdit(
+        config: ConversationConfig, production: ConversationConfig, request: String,
+    ): String {
+        val input = JSONObject(request)
+        val spoken = input.getString("spoken_input")
+        val words = Regex("\\p{L}[\\p{L}\\p{M}]*").findAll(spoken).toList()
+        val counts = words.groupingBy(MatchResult::value).eachCount()
+        val choices = words.filter { counts.getValue(it.value) == 1 }.flatMap { word ->
+            val decomposed = Normalizer.normalize(word.value, Normalizer.Form.NFD)
+            decomposed.indices.filter { Character.getType(decomposed[it]) == Character.NON_SPACING_MARK.toInt() }
+                .map { index ->
+                    val replacement = Normalizer.normalize(decomposed.removeRange(index, index + 1), Normalizer.Form.NFC)
+                    word to replacement
+                }
+        }
+        val menu = choices.mapIndexed { index, (word, replacement) -> "${index + 1} ${word.value} → $replacement" }
+            .joinToString("\n")
+        val response = createConversation(config).use { it.generateText(input.put("choices", menu).toString()) }
+        val fields = parseSemanticFields(response)
+        require(fields.keys == setOf("choice"))
+        val choice = fields.getValue("choice")
+        if (choice == "draft") {
+            Log.i("SeliaSpeakQA", "passage_accent candidates=${choices.size} delegated=true")
+            return createConversation(production).use { it.generateText(request) }
+        }
+        val edited = if (choice == "0") spoken else {
+            val id = requireNotNull(choice.toIntOrNull())
+            require(id > 0 && id.toString() == choice)
+            val (word, replacement) = requireNotNull(choices.getOrNull(id - 1))
+            // The test input is synthetic. Log the selected words to distinguish selection from validation.
+            Log.i("SeliaSpeakQA", "passage_accent candidates=${choices.size} source=${word.value} replacement=$replacement")
+            spoken.replaceRange(word.range, replacement)
+        }
+        if (choice == "0") Log.i("SeliaSpeakQA", "passage_accent candidates=${choices.size} kept=true")
+        return JSONObject().put("op", "append").put("text", edited).toString()
     }
 
     private fun passageSpanConfig(production: ConversationConfig): ConversationConfig {
