@@ -41,6 +41,7 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
     @Volatile private var previewsStopped = false
     @Volatile private var closed = false
     private var completed: Edit? = null
+    private var shortenedPreview: Pair<Request, ShortenedDictation>? = null
     private var inference: Inference? = null
     var worker: Deferred<String>? = null
 
@@ -96,6 +97,7 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
         closed = true
         latest = null
         completed = null
+        shortenedPreview = null
         pending.cancel()
         previewEnded.complete(Unit)
     }
@@ -123,6 +125,11 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
         for (request in pending) {
             currentCoroutineContext().ensureActive()
             if (!isCurrent(request)) continue
+            val review = shortenedPreview
+            if (review != null && review.first == request) {
+                if (closed) throw review.second
+                continue
+            }
             val cleaned = completed?.takeIf { it.input == request } ?: try {
                 prepareEngine?.let {
                     it()
@@ -145,6 +152,12 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
                     }
                 }
                 Edit(request, text)
+            } catch (shortened: ShortenedDictation) {
+                currentCoroutineContext().ensureActive()
+                if (closed && request === latest) throw shortened
+                // Retain the proposal without replacing the last safe preview.
+                if (request == latest) shortenedPreview = request to shortened
+                continue
             } catch (_: Superseded) {
                 currentCoroutineContext().ensureActive()
                 // Rapid revisions can arrive while a cancelled edit is draining. Let them

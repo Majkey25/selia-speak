@@ -34,6 +34,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -58,7 +59,8 @@ class SemanticModelInstrumentedTest {
         val args = InstrumentationRegistry.getArguments()
         val verifyAppendEcho = args.getString("retainedSpeechAppendEcho") == "true"
         val inspectTailLoss = args.getString("retainedSpeechTailLoss") == "true"
-        assumeTrue(args.getString("retainedSpeechProbe") == "true" || verifyAppendEcho || inspectTailLoss)
+        val reuseShortened = args.getString("retainedSpeechReuseShortened") == "true"
+        assumeTrue(args.getString("retainedSpeechProbe") == "true" || verifyAppendEcho || inspectTailLoss || reuseShortened)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val modelId = args.getString("semanticModel", "qwen3-06b-editing")
@@ -128,7 +130,7 @@ class SemanticModelInstrumentedTest {
                     assertEquals(trial.expected, edited)
                     return@engineRun
                 }
-                if (inspectTailLoss) {
+                if (inspectTailLoss || reuseShortened) {
                     require(modelId == "qwen3-17b-editing")
                     val tailLoss = trials.filter { it.name in setOf("cs_negation", "cs_location", "cs_natural_restart") } +
                         listOf(
@@ -149,16 +151,54 @@ class SemanticModelInstrumentedTest {
                         "cs_keep_prior" to controls.last().expected,
                     )
                     val mismatches = mutableListOf<String>()
-                    for (trial in tailLoss + controls) {
+                    val cases = if (reuseShortened) tailLoss.filter { it.name == "cs_location" } else tailLoss + controls
+                    for (trial in cases) {
                         var review = false
                         var calls = 0
-                        val edited = SemanticDraft.edit(trial.draft, trial.spoken, trial.language,
-                            previousInputChunk = "${trial.draft} ", onShorteningChanged = { review = it }) { request ->
-                            engine.createConversation(production).use { it.generateText(request) }.also {
-                                calls++
-                                Log.i("SeliaSpeakQA", "retained_tail_loss case=${trial.name} call=$calls response=$it")
+                        suspend fun edit(): String = withContext(Dispatchers.Default) {
+                            SemanticDraft.edit(trial.draft, trial.spoken, trial.language,
+                                previousInputChunk = "${trial.draft} ", onShorteningChanged = { review = it }) { request ->
+                                engine.createConversation(production).use { it.generateText(request) }.also {
+                                    calls++
+                                    Log.i("SeliaSpeakQA", "retained_tail_loss case=${trial.name} call=$calls response=$it")
+                                }
                             }
                         }
+                        val edited = if (reuseShortened) {
+                            withContext(Dispatchers.Main) {
+                                supervisorScope {
+                                    val cleanup = LiveTextCleanup()
+                                    val proposal = CompletableDeferred<String>()
+                                    val worker = async {
+                                        cleanup.run({ _, _, _ ->
+                                            val text = edit()
+                                            assertTrue(review)
+                                            proposal.complete(text)
+                                            throw ShortenedDictation(text)
+                                        }, { error("Shortening appeared in the preview") })
+                                    }
+                                    try {
+                                        cleanup.offer(trial.spoken, trial.language)
+                                        val expected = withTimeout(60_000) { proposal.await() }
+                                        assertEquals(null, cleanup.currentPreview())
+                                        val stop = SystemClock.elapsedRealtime()
+                                        cleanup.stopPreviews()
+                                        cleanup.finish(trial.spoken, trial.language)
+                                        val result = try {
+                                            error("Shortening should require review: ${worker.await()}")
+                                        } catch (shortened: ShortenedDictation) {
+                                            shortened.proposal
+                                        }
+                                        Log.i("SeliaSpeakQA", "retained_tail_reuse calls=$calls " +
+                                            "after_stop_ms=${SystemClock.elapsedRealtime() - stop}")
+                                        assertEquals(expected, result)
+                                        result
+                                    } finally {
+                                        worker.cancelAndJoin()
+                                    }
+                                }
+                            }
+                        } else edit()
                         Log.i("SeliaSpeakQA", "retained_tail_loss case=${trial.name} calls=$calls review=$review output=$edited")
                         val expected = expectedControls[trial.name]
                         if (review != (trial in tailLoss) || expected != null && edited != expected || calls != 1) {

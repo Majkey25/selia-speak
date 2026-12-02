@@ -466,6 +466,62 @@ class LiveTextCleanupTest {
         assertEquals(1, calls)
     }
 
+    @Test fun shortenedPreviewIsOfferedOnlyAtStopAndReusesTheCompletedEdit() = runBlocking<Unit> {
+        for (completedBeforeStop in listOf(true, false)) {
+            supervisorScope {
+                val cleanup = LiveTextCleanup()
+                val release = CompletableDeferred<Unit>()
+                val prefix = "přines modrou"
+                val continuation = " promiň zelenou složku"
+                val transcript = prefix + continuation
+                val proposal = "Přines zelenou složku."
+                val published = mutableListOf<String>()
+                var calls = 0
+                val worker = async(Dispatchers.Unconfined) {
+                    cleanup.run({ text, _, _ ->
+                        if (text == prefix) text.replaceFirstChar { it.uppercase() } else {
+                            calls++
+                            release.await()
+                            throw ShortenedDictation(proposal)
+                        }
+                    }, published::add)
+                }
+                cleanup.offer(prefix, "cs")
+                cleanup.offer(transcript, "cs")
+                assertEquals(1, calls)
+                if (completedBeforeStop) release.complete(Unit)
+                assertEquals(LiveTextCleanup.Preview("Přines modrou$continuation", transcript), cleanup.currentPreview())
+                cleanup.stopPreviews()
+                cleanup.finish(transcript, "cs")
+                release.complete(Unit)
+
+                assertEquals(proposal, assertFailsWith<ShortenedDictation> { worker.await() }.proposal)
+                assertEquals(1, calls)
+                assertEquals(listOf("Přines modrou"), published)
+            }
+        }
+    }
+
+    @Test fun changedFinalDoesNotReuseShortenedPreview() = runBlocking<Unit> {
+        for ((finalText, language) in listOf("more speech follows" to "en", "more speech" to "cs")) {
+            val cleanup = LiveTextCleanup()
+            val requests = mutableListOf<Pair<String, String>>()
+            val worker = async(Dispatchers.Unconfined) {
+                cleanup.run({ text, lang, _ ->
+                    requests += text to lang
+                    if (text == "more speech" && lang == "en") throw ShortenedDictation("shortened")
+                    text
+                }, {})
+            }
+            cleanup.offer("more speech", "en")
+            cleanup.stopPreviews()
+            cleanup.finish(finalText, language)
+
+            assertEquals(finalText, worker.await())
+            assertEquals(listOf("more speech" to "en", finalText to language), requests)
+        }
+    }
+
     @Test fun cancellationDuringInferenceNeverPublishesItsResult() = runBlocking<Unit> {
         val cleanup = LiveTextCleanup()
         val started = CompletableDeferred<Unit>()

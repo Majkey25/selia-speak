@@ -553,3 +553,23 @@ proposal after recognition. It observed the complete recognized text in
 the field, applied the shorter text only on tap, and restored the original
 text and selection with Undo. The model comparison supplied text directly.
 The editor replay used pinned PCM and USB power.
+
+### Reusing a shorter proposal when the final transcript matches
+
+Preview 61 keeps a proposal that needs review if live cleanup finishes it.
+When Stop supplies the same transcript and language, Selia offers that
+proposal without running the editor model again. The last safe preview
+stays available while dictating. Unit tests cover an edit that finishes
+before Stop or while Stop waits, and changes to either text or language.
+
+On the offline Huawei YAL-L21, both debug builds ran Qwen3 1.7B on the
+same Czech text and produced the same `replace_tail` proposal. The previous
+build ran two generations and waited 14.772 s from submitting the final
+text to receiving the proposal. The new build ran one generation and
+returned the cached proposal in 3 ms. This pair measures supplied text with
+the live cleanup worker on USB power. It excludes speech recognition and
+editor writes. Both builds kept the shorter proposal out of live preview.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e retainedSpeechReuseShortened true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesRetainedSpeechAfterSpokenCorrections' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
