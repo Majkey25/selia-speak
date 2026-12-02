@@ -763,6 +763,85 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesOrukeetWithSpeechBeforeTheTrim() = runBlocking<Unit>(Dispatchers.Default) {
+        val options = InstrumentationRegistry.getArguments()
+        val mode = options.getString("orukeetOnsetGuard")
+        assumeTrue(mode == "cue" || mode == "corpus")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cases = if (mode == "cue") {
+            val name = "correction-cs.wav"
+            listOf(BenchmarkCase("cs", name,
+                "Faktura je zaplacená. Schůzka bude v úterý. Oprava diktátu. Schůzka bude ve čtvrtek.".normalizedWords(),
+                pinnedFixture(context, name, "220a62b3f744e5d54b80c8f4f0768eb9915114bb6c40346588c1eba4eaccb94f")))
+        } else {
+            val directory = File(context.filesDir, "orukeet-onset-corpus")
+            assertEquals("b6bc0841a4cc7cfa1ec13922a616d32239c6695a2f89b66ec2c57743d5510f68",
+                sha256(File(directory, "cases.tsv")))
+            loadCases(directory, mapOf("cs" to 12, "en" to 12))
+        }
+        val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            cases.flatMap { case ->
+                val playback = if (mode == "cue") case.samples else {
+                    val gain = minOf(10f.pow(10f / 20f), 0.75f / case.samples.maxOf(::abs))
+                    FloatArray(case.samples.size) { case.samples[it] * gain }
+                }
+                val count = if (mode == "cue") 3 else 1
+                listOf(Triple(case, "digital", publicFixturePcm16(playback).normalizedPcm16())) +
+                    List(count) { index ->
+                        val samples = recordPublicFixture(context, playback)
+                        Log.i(TAG, "orukeet_onset_guard_capture fixture=${case.name} take=${index + 1} samples=${samples.size}")
+                        Triple(case, "mic_${index + 1}", samples)
+                    }
+            }
+        }
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val repository = ModelRepository(context)
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                inputs.forEachIndexed { index, (case, source, samples) ->
+                    val ordinary = gate.findSpeechRange(samples, rate)
+                    val bounds = checkNotNull(ordinary ?: recoverQuietSpeech(context, samples)) {
+                        "No detected speech in ${case.name} $source"
+                    }
+                    val span = bounds.audio
+                    val retained = orukeetDecodeSpan(CapturedSpeech(samples, bounds))
+                    val ranges = listOf("current" to span, "guard" to retained) +
+                        if (retained != span) listOf("zero_prefix" to retained) else emptyList()
+                    val order = if (index % 2 == 0) ranges else ranges.asReversed()
+                    for ((variant, range) in order) {
+                        val input = if (variant == "zero_prefix") samples.copyOf().apply {
+                            fill(0f, range.first, span.first)
+                        } else samples
+                        val cpu = Process.getElapsedCpuTime()
+                        val start = SystemClock.elapsedRealtimeNanos()
+                        val words = recognizer.transcribe(input, splitOrukeetAtPauses = true, span = range).text.normalizedWords()
+                        val wallMs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000.0
+                        val cpuMs = Process.getElapsedCpuTime() - cpu
+                        Log.i(TAG, "orukeet_onset_guard fixture=${case.name} language=${case.language} source=$source " +
+                            "variant=$variant start=${range.first} end=${range.last + 1} first=" +
+                            "${words.firstOrNull() == case.reference.first()} edits=${align(case.reference, words).total} " +
+                            "reference=${case.reference.size} decode_ms=${format(wallMs)} cpu_ms=$cpuMs")
+                    }
+                }
+            }
+        }
+        if (mode == "cue") {
+            val (case, source, samples) = inputs.first()
+            check(source == "digital")
+            val speech = CapturedSpeech(samples, gate.speechRange(samples, rate))
+            DictationModelFiles(repository::acquireVerified).use { files ->
+                val final = DictationRecognition(context).recognizeBatch(RecognitionChoice(model, "cs"), files::verify) {
+                    speech
+                }
+                assertEquals(case.reference, checkNotNull(final.result).text.normalizedWords())
+            }
+        }
+    }
+
+    @Test
     fun comparesNemotronCzechWithAndWithoutAnEnglishOpening() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("nemotronCzechCorpus") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

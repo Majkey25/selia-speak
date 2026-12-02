@@ -1783,8 +1783,10 @@ class FloatingDictationPowerInstrumentedTest {
                 "digital_keep_onset" to CapturedSpeech(digital, digitalBounds.copy(audio = 0..digitalBounds.audio.last)),
                 "digital_full" to CapturedSpeech(digital, digitalBounds.copy(audio = digital.indices)),
             )) {
+                // Replay the specified range without the final decoder's opening adjustment.
+                val control = input.copy(bounds = input.bounds.copy(ordinaryOnset = false))
                 val result = checkNotNull(recognition.recognizeBatch(RecognitionChoice(model, "cs"), models::verify) {
-                    input
+                    control
                 }.result).text.wordsOnly()
                 Log.i("SeliaSpeakQA", "routed_correction_onset input=$source " +
                     "first_word=${result.substringBefore(' ') == reference.substringBefore(' ')} " +

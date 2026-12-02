@@ -12,6 +12,7 @@ class SpeechGate(
         val routingSamples: Int,
         val routingStart: Int = audio.first,
         val routingEndLimit: Int = Int.MAX_VALUE,
+        val ordinaryOnset: Boolean = false,
     ) {
         fun trim(samples: FloatArray): FloatArray =
             if (audio.first == 0 && audio.last == samples.lastIndex) samples
@@ -74,7 +75,8 @@ class SpeechGate(
         val end = frames.lastActiveEnd + minOf(padding, remaining)
         // Extra tail audio can preserve a word but should not trigger another language check.
         val routingEnd = frames.lastActiveEnd + minOf(paddingSamples(sampleRate), remaining)
-        return Bounds(start until end, routingEnd - start)
+        return Bounds(start until end, routingEnd - start,
+            ordinaryOnset = minimumRms == DEFAULT_MINIMUM_RMS && startInclusive == 0)
     }
 
     internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int, val quietWindow: IntRange? = null) {

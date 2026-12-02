@@ -59,6 +59,9 @@ private const val VOX_MIN_ROUTING_TAIL_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 private const val VOX_OVERLAPPING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_ROUTING_PADDING_SAMPLES = 800 * AudioCapture.SAMPLE_RATE / 1_000
 private const val ORUKEET_HANDOFF_LEAD_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
+private const val ORUKEET_OPENING_MS = 80
+private const val ORUKEET_LOOKBACK_MS = 320
+private val orukeetOpeningGate = SpeechGate(minimumSpeechMs = ORUKEET_OPENING_MS)
 
 /** The session dispatcher owns these leases. Each open native engine takes its own lease. */
 internal class DictationModelFiles(
@@ -119,6 +122,19 @@ internal data class CapturedSpeech(val samples: FloatArray, val bounds: SpeechGa
         val end = minOf(bounds.routingStart + count + padding, samples.size, bounds.routingEndLimit)
         return first until end
     }
+}
+
+internal fun orukeetDecodeSpan(speech: CapturedSpeech, checkpoint: (() -> Unit)? = null): IntRange {
+    val bounds = speech.bounds
+    val cut = bounds.audio.first
+    val rate = AudioCapture.SAMPLE_RATE
+    if (!bounds.ordinaryOnset || cut != bounds.routingStart || cut < rate * ORUKEET_OPENING_MS / 1_000) {
+        return bounds.audio
+    }
+    // A short voiced interval may precede the sustained onset that admitted the recording.
+    val opening = orukeetOpeningGate.findSpeechRange(speech.samples, rate, endExclusive = cut, checkpoint = checkpoint,
+        startInclusive = (cut - rate * ORUKEET_LOOKBACK_MS / 1_000).coerceAtLeast(0)) ?: return bounds.audio
+    return opening.audio.first..bounds.audio.last
 }
 
 internal class DictationRecognition(
@@ -568,7 +584,7 @@ internal class DictationRecognition(
                 if (measure) Log.d("SeliaSpeakRouting", "final batch timing model=${choice.model.id} " +
                     "verify_ms=${verified - started} open_ms=${opened - verified} " +
                     "decode_ms=${SystemClock.elapsedRealtime() - decoding} " +
-                    "samples=${speech.bounds.audio.last - speech.bounds.audio.first + 1}")
+                    "gated_samples=${speech.bounds.audio.last - speech.bounds.audio.first + 1}")
             }
         }
     }
@@ -579,9 +595,13 @@ internal class DictationRecognition(
         speech: CapturedSpeech,
         splitAt: Int? = null,
     ): SessionRecognition {
-        coroutineContext.ensureActive()
+        val caller = coroutineContext
+        caller.ensureActive()
         if (BuildConfig.DEBUG) observeBatchAudioForTest?.invoke(choice, speech)
-        val result = transcribeRoutedAudio(speech.bounds.audio, splitAt) { range ->
+        val span = if (choice.model.id == ModelCatalog.ORUKEET_MODEL_ID && splitAt == null) {
+            orukeetDecodeSpan(speech, caller::ensureActive)
+        } else speech.bounds.audio
+        val result = transcribeRoutedAudio(span, splitAt) { range ->
             recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = range)
         }
         return SessionRecognition(choice, result)

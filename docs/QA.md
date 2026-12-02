@@ -9732,6 +9732,70 @@ word-edit counts under `SeliaSpeakQA`, without transcript text. This is a
 speaker-to-mic fixture check. Natural speech, code switching within one recording,
 and battery discharge are separate checks.
 
+#### Earlier speech before the ordinary trim
+
+The padded digital cue lost 160 ms of source audio at its ordinary start.
+That interval included five consecutive 20 ms frames above the ordinary
+energy threshold. A short drop in energy separated them from the run that
+admitted speech. A candidate checks up to 320 ms before the existing cut
+for an 80 ms speech run, using the same centered energy threshold. It applies
+the existing start padding to that run and keeps the original decode end.
+The probe leaves speech admission and language routing unchanged. It pairs
+the same PCM across variants and, where the start changes, also decodes the
+extended range with the added prefix zeroed to control for length and timing.
+
+The first Huawei pilot used the pinned cue WAV and three speaker-to-mic
+captures. With the digital WAV, extending from sample 10,560 to 7,040 fixed
+the first word and took the transcript from one word edit to zero. The end
+stayed at 131,840. All three live captures already started at sample zero
+and had zero edits. They did not exercise the candidate.
+
+A repeat with the matched-length zero prefix kept the first-word error.
+Keeping the recorded samples again recovered the word with zero edits.
+On the pinned 24-case FLEURS set, the same bounds rule triggered on two
+microphone captures. Both improved by word-edit count. The other 46 paired
+inputs had identical word-edit counts and first-word results. The total
+counts below are per source and language.
+
+| Source | Reference words | Ordinary trim edits | Retained opening edits | Correct first word, both variants |
+| --- | ---: | ---: | ---: | ---: |
+| Czech digital | 190 | 48 | 48 | 10/12 |
+| Czech microphone | 190 | 101 | 98 | 7/12 |
+| English digital | 260 | 45 | 45 | 12/12 |
+| English microphone | 260 | 70 | 68 | 10/12 |
+
+For `cs-9505050723297396822.wav`, the three variants had 24, 21, and 14
+edits. For `en-13070914954918539330.wav`, they had 14, 12, and 15. The last
+number is the matched-length zero prefix. The added samples are necessary
+for recovering the Czech cue word in its controlled comparison. Different
+decode alignment can also change the result, as the FLEURS controls show.
+
+The production change uses this rule only in Orukeet's final batch decode
+with an ordinary onset and no explicit language split. The retained range
+does not feed the detector or change when recording qualifies as speech.
+On the production-code build, two of three cue captures missed the first
+word under the ordinary trim. Both recovered it when the earlier recorded
+samples were retained, with zero word edits. Matched-length zero prefixes
+still missed it on both captures. The remaining capture already had zero
+edits. The exact-word assertion through the final batch entry point passed.
+The floating microphone test also passed with the correction and Undo in the
+same editor, followed by English on Zipformer. The ordinary-trim control
+decoded from that exact Czech recording still missed the first word. The
+Czech edit offer appeared 5,371 ms after Stop. The subsequent English text
+and Undo appeared after 2,813 ms.
+
+Use the prepared cue WAV above and the [pinned onset corpus](#orukeet-onset-on-identical-recordings).
+The `cue` run also sends its digital fixture through the ordinary batch
+entry point and asserts the exact expected words.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetOnsetGuard cue -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesOrukeetWithSpeechBeforeTheTrim' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Replace `cue` with `corpus` for the 24-case comparison. The tests use
+USB power, public or synthetic inputs, and offline inference. They do not
+measure unplugged battery use or establish general first-word accuracy.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing

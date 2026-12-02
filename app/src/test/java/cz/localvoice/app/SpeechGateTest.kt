@@ -23,6 +23,33 @@ private fun FloatArray.fillTone(start: Int, endExclusive: Int, amplitude: Float)
 class SpeechGateTest {
     private val gate = SpeechGate()
 
+    @Test fun orukeetRetainsNearbySpeechWithoutChangingTheRoutingWindowOrDecodeEnd() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(24_000).apply {
+            fillTone(8_960, 10_560, 0.02f)
+            fillTone(12_480, 20_160, 0.02f)
+        }
+        val bounds = gate.speechRange(samples, rate)
+        val capture = CapturedSpeech(samples, bounds)
+        assertEquals(10_560 until 22_080, bounds.audio)
+        assertEquals(7_040 until 22_080, orukeetDecodeSpan(capture))
+        assertEquals(bounds.audio, capture.routingRange(null))
+        assertEquals(bounds.audio, orukeetDecodeSpan(capture.copy(bounds = bounds.copy(ordinaryOnset = false))))
+        val withIndependentOpening = bounds.copy(audio = 8_960 until 22_080)
+        assertEquals(withIndependentOpening.audio, orukeetDecodeSpan(capture.copy(bounds = withIndependentOpening)))
+    }
+
+    @Test fun orukeetDoesNotRetainAClickOrAnIsolatedEarlierBurst() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(24_000).apply {
+            fillTone(3_200, 4_800, 0.02f)
+            fillTone(10_240, 10_560, 0.02f)
+            fillTone(12_480, 20_160, 0.02f)
+        }
+        val bounds = gate.speechRange(samples, rate)
+        assertEquals(bounds.audio, orukeetDecodeSpan(CapturedSpeech(samples, bounds)))
+    }
+
     @Test
     fun quietSpeechOutsideTheEnergyRangeStartsTheRoutingWindow() {
         val earlierNoise = SpeechGate.Bounds(0 until 16_000, 16_000)
