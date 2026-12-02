@@ -101,6 +101,52 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun blankCleanupProposalsRequireReviewUnlessTheyExplicitlyClearTheDraft() = runBlocking<Unit> {
+        val previous = "Keep the invoice."
+        val spoken = "Bring the red folder."
+        data class Case(val draft: String, val op: String, val text: String, val expected: String)
+        val cases = listOf(
+            Case("", "append", "", ""),
+            Case(previous, "append", " ", "$previous "),
+            Case(previous, "replace_tail", "", ""),
+            Case("", "replace_draft", " ", " "),
+        )
+        for (case in cases) {
+            var requiresReview = false
+            val edited = SemanticDraft.edit(case.draft, spoken, "en", onShorteningChanged = { requiresReview = it }) {
+                JSONObject().put("op", case.op).put("text", case.text).toString()
+            }
+            assertEquals(case.expected, edited)
+            assertTrue(requiresReview, case.toString())
+        }
+
+        var requiresReview = true
+        val cleared = SemanticDraft.edit(previous, "Discard the draft.", "en", onShorteningChanged = { requiresReview = it }) {
+            """{"op":"replace_draft","text":""}"""
+        }
+        assertEquals("", cleared)
+        assertFalse(requiresReview)
+    }
+
+    @Test
+    fun replacingAnEmptyDraftCannotDismissAnEarlierOmission() = runBlocking<Unit> {
+        val firstPassage = "The invoice is already paid."
+        val secondPassage = "Bring the red folder."
+        var requiresReview = false
+        val draft = SemanticDraft.edit("", firstPassage, "en", onShorteningChanged = { requiresReview = it }) {
+            """{"op":"append","text":""}"""
+        }
+        assertTrue(requiresReview)
+
+        val proposal = SemanticDraft.edit(draft, secondPassage, "en", previousInputChunk = firstPassage,
+            onShorteningChanged = { requiresReview = it }) {
+            JSONObject().put("op", "replace_draft").put("text", secondPassage).toString()
+        }
+        assertEquals(secondPassage, proposal)
+        assertTrue(requiresReview)
+    }
+
+    @Test
     fun replacingEarlierTextWithOnlyNewSpeechRequiresReview() = runBlocking<Unit> {
         val prior = "Termín platby jsme ověřili."
         val spoken = "Těch 900 korun neposílej, promiň, účet je zablokovaný."

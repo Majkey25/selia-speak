@@ -445,10 +445,16 @@ object SemanticDraft {
             val edited = fields.getValue("text")
             if (op != "append") {
                 return apply(editRequest, fields).also {
-                    if (op == "replace_draft") onShorteningChanged(false)
+                    if (op == "replace_draft") {
+                        if (edited.isNotEmpty() && edited.isBlank()) onShorteningChanged(true)
+                        // Only a confirmed replacement can dismiss an earlier omission.
+                        else if (previousDraft.isNotBlank()) onShorteningChanged(false)
+                    }
                     if (op == "replace_tail") {
                         val tail = previousDraft.substring(editRequest.tailStart)
-                        if (tail.isNotBlank() && copiesNewSpeech(spokenInput, edited)) onShorteningChanged(true)
+                        if (edited.isBlank() || tail.isNotBlank() && copiesNewSpeech(spokenInput, edited)) {
+                            onShorteningChanged(true)
+                        }
                     }
                 }
             }
@@ -456,7 +462,9 @@ object SemanticDraft {
                 return apply(editRequest, fields + ("text" to spokenInput.trim()), separateAppend = !contiguousChunk)
             }
             val spokenLength = spokenInput.trim().length
-            if (spokenLength >= MIN_LENGTH_FOR_SHORTENING_CHECK && edited.trim().length * 2 < spokenLength) {
+            if (edited.isBlank() ||
+                spokenLength >= MIN_LENGTH_FOR_SHORTENING_CHECK && edited.trim().length * 2 < spokenLength
+            ) {
                 onShorteningChanged(true)
             }
             return apply(editRequest, fields, separateAppend = !contiguousChunk)
@@ -486,7 +494,6 @@ object SemanticDraft {
     }
 
     private fun copiesNewSpeech(spoken: String, proposal: String): Boolean {
-        if (proposal.isBlank()) return false
         if (spoken.trim() == proposal.trim()) return true
         val source = transcriptWord.findAll(spoken).map { it.value }.toList()
         val kept = transcriptWord.findAll(proposal).map { it.value }.toList()

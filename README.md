@@ -167,10 +167,11 @@ beside **Undo** for eight seconds. **Use original transcript** restores
 the recognized wording if it fits the same unchanged field. Otherwise,
 **Copy original** copies the recognized speech and leaves the field intact.
 **Undo** can still restore the field as it was before dictation.
-Selia keeps the full recognized transcript when cleanup removes most of a
-long passage or proposes replacing earlier dictation using only words from
-the new passage. **Use shorter edit** applies the proposal while the field
-still matches.
+Selia keeps the full recognized transcript when cleanup returns an empty
+edit for dictated words, removes most of a long passage, or proposes replacing
+earlier dictation using only words from the new passage. When a shorter
+proposal contains text, **Use shorter edit** applies it while the field still
+matches. An explicit request to discard the entire dictation can still clear it.
 Copy requires an explicit action and shares text with the system clipboard.
 
 [Privacy, terms, and deletion](https://majkey25.github.io/selia-speak/).
