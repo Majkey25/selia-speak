@@ -9665,6 +9665,73 @@ Omit `correctionCueMicrophone` for PCM replay. The first setup attempt left
 the service binding without a microphone overlay. Installing both debug APKs
 with the service off and enabling it after the editor opened restored the binding.
 
+### Czech correction followed by English in the same editor
+
+On the offline Huawei YAL-L21, the built-in speaker played a synthetic Czech
+cue and then the pinned English fixture into the hardware microphone at media
+volume 10/15. VoxLingua routed the two separate recordings to Orukeet (`cs`)
+and Zipformer (`en`) with both automatic fallback options off. The test
+replaced the selection `selected` in `Before selected After` each time.
+It checked the final model and language for each recording.
+
+The Czech transcript contained all the expected words before confirmation.
+**Use shorter edit** removed the obsolete Tuesday sentence and the cue.
+The rest of the field matched the original insertion character for character,
+including the invoice sentence, the Thursday restatement, and the text on
+both sides. The English control matched all 17 reference words and had no
+correction offer. Undo restored the exact field and selection `7..15` after
+both recordings. Stop to the observed Czech offer was 5,633 ms. Stop to the
+English insertion with Undo was 2,909 ms. The test ran against Preview 66
+source in a debug build with the phone on USB and contextual cleanup off.
+The first attempt expired its five-second route-log wait. The passing test
+waits for the editor commit before checking the final routing log.
+
+Two complete runs passed. The second showed the offer at 5,504 ms and
+the English insertion at 3,000 ms. Two other microphone runs selected
+Czech Orukeet and failed the exact reference before confirming the edit.
+The initial transcript in the first of those runs omitted `Faktura`.
+
+The optional `routedCorrectionOnsetAudit` repeats decoding on the same captured
+samples. On the second failure, the production range produced one word edit
+and missed the first word. The full capture recovered the word with zero edits.
+The audit also decoded the padded digital playback buffer with ordinary trim,
+with just the original start restored, and with both ends restored. Ranges
+below use exclusive ends at 16 kHz.
+
+| Input | Samples used | First word correct | Word edits |
+| --- | ---: | --- | ---: |
+| Microphone, production trim | 15,040 to 136,320 | No | 1 |
+| Microphone, full | 0 to 145,280 | Yes | 0 |
+| Digital, ordinary trim | 10,560 to 131,840 | No | 1 |
+| Digital, original start | 0 to 131,840 | Yes | 0 |
+| Digital, full | 0 to 141,533 | No | 1 |
+
+This establishes sensitivity to the start boundary for this fixture. Restoring
+both boundaries is not a general remedy. The earlier paired onset corpus also
+recorded regressions for a uniform shift, so production bounds are unchanged.
+
+Stage the pinned `files/parakeet-en.wav` and `files/correction-cs.wav`. For
+the Czech file, use the local Microsoft Jakub (`cs-CZ`) voice with the default
+Windows `SpeechSynthesizer.SynthesizeTextToStreamAsync` settings. Synthesize
+each sentence separately, including its period. The sentences are `Faktura je
+zaplacená. Schůzka bude v úterý. Oprava diktátu. Schůzka bude ve čtvrtek.`
+Retain each sentence from the first to the last sample with absolute value
+above 16, inclusive. Join them with 9,600 zero samples between neighbors and
+write mono 16 kHz PCM16 WAV. The 7.846 s fixture's SHA-256 is
+`220a62b3f744e5d54b80c8f4f0768eb9915114bb6c40346588c1eba4eaccb94f`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedCorrectionCzechSha256 220a62b3f744e5d54b80c8f4f0768eb9915114bb6c40346588c1eba4eaccb94f -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#offersACzechCorrectionThenSwitchesToEnglishInTheSameEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Install the three models and enable the accessibility service after
+`routed_correction_cue stage=waiting_for_service`. If the service remains in
+Android's binding state, reinstall both debug APKs with the service off before
+retrying. Add `-e routedCorrectionOnsetAudit true` to log sample ranges and
+word-edit counts under `SeliaSpeakQA`, without transcript text. This is a
+speaker-to-mic fixture check. Natural speech, code switching within one recording,
+and battery discharge are separate checks.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing

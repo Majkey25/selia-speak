@@ -1648,6 +1648,152 @@ class FloatingDictationPowerInstrumentedTest {
         checkTranscriptAlternative(shortened = false, correctionCue = mode != "disabled", cueWithCleanup = mode == "withCleanup")
     }
 
+    @Test
+    fun offersACzechCorrectionThenSwitchesToEnglishInTheSameEditor() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        val czechSha = args.getString("routedCorrectionCzechSha256")
+        assumeTrue("Routed Czech cue is opt-in", czechSha != null)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val czech = pinnedFixture(context, "correction-cs.wav", checkNotNull(czechSha))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val captured = if (args.getString("routedCorrectionOnsetAudit") == "true") {
+            check(DictationRecognition.observeBatchAudioForTest == null)
+            CompletableDeferred<CapturedSpeech>()
+        } else null
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to "zipformer-en-streaming")
+        val (originalConfig, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                activeModelId = ModelCatalog.ORUKEET_MODEL_ID, language = null, enabled = true, livePreview = true,
+                routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = routes,
+                routingAutomaticFallback = false, routingFallbackOnLanguageChange = false, routingFallbackModelId = null,
+                semanticEnabled = false, correctionCue = "Oprava diktátu",
+            ))
+            stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val useCorrection = context.getString(R.string.use_shortened_edit)
+        val czechWords = "faktura je zaplacená schůzka bude v úterý oprava diktátu schůzka bude ve čtvrtek"
+        val original = "Before selected After"
+        val intent = Intent(context, OverlayPowerEditorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(OverlayPowerEditorActivity.MAX_TEXT_LENGTH, 200)
+        fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
+            field.textSelectionStart == 7 && field.textSelectionEnd == 15
+        fun matches(field: AccessibilityNodeInfo, expected: String): Boolean {
+            val text = field.text.toString()
+            val end = text.lastIndexOf(" After")
+            return text.wordsOnly() == "before $expected after" && end >= 0 &&
+                field.textSelectionStart == end && field.textSelectionEnd == end
+        }
+        suspend fun record(samples: FloatArray): Pair<Long, Long> {
+            val button = automation.awaitControl(start, editorMatches = ::restored)
+            val logSince = System.currentTimeMillis()
+            automation.tap(button)
+            automation.awaitControl(stop)
+            withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { playPublicFixture(samples) }
+            val stopControl = automation.awaitControl(stop)
+            val stopped = SystemClock.elapsedRealtime()
+            automation.tap(stopControl)
+            return stopped to logSince
+        }
+        try {
+            if (captured != null) {
+                DictationRecognition.observeBatchAudioForTest = { choice, speech ->
+                    if (choice.model.id == ModelCatalog.ORUKEET_MODEL_ID && choice.language == "cs") captured.complete(speech)
+                }
+            }
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(intent)
+            Log.i("SeliaSpeakQA", "routed_correction_cue stage=waiting_for_service")
+            automation.awaitControl(start, 120_000L)
+            check(checkNotNull(automation.windows.focusedTestEditor(context.packageName)).performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, original)
+                }))
+            automation.awaitControl(start, editorMatches = { it.text.toString() == original })
+            check(checkNotNull(automation.windows.focusedTestEditor(context.packageName)).performAction(
+                AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 7)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 15)
+                }))
+            val (czechStop, czechLog) = record(czech)
+            automation.awaitControl(undo)
+            automation.awaitRoutingLog(czechLog, "final model=${routes.getValue("cs")} language=cs")
+            val raw = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+            val czechMatches = matches(raw, czechWords)
+            check(captured == null || captured.isCompleted) { "No Czech batch audio was observed" }
+            if (!czechMatches && captured != null) auditCzechCueOnset(context, captured.await(), czech, czechWords)
+            check(czechMatches) { "Unexpected Czech fixture words or caret" }
+            val rawText = raw.text.toString()
+            val oldSentenceStart = rawText.indexOf("Schůzka bude v úterý", ignoreCase = true)
+            val restatementStart = rawText.indexOf("Schůzka bude ve čtvrtek", ignoreCase = true)
+            check(oldSentenceStart > 7 && restatementStart > oldSentenceStart)
+            val correctedText = rawText.removeRange(oldSentenceStart, restatementStart)
+            val correction = automation.awaitControl(useCorrection, 5_000L)
+            val czechMs = SystemClock.elapsedRealtime() - czechStop
+            automation.tap(correction)
+            automation.tap(automation.awaitControl(undo, editorMatches = {
+                it.text.toString() == correctedText && matches(it, "faktura je zaplacená schůzka bude ve čtvrtek")
+            }))
+            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            Log.i("SeliaSpeakQA", "routed_correction_cue stage=cs stop_ms=$czechMs undo_restored=true")
+
+            val (englishStop, englishLog) = record(english)
+            val englishUndo = automation.awaitControl(undo, without = useCorrection,
+                editorMatches = { matches(it, LOOPBACK_ENGLISH_REFERENCE) })
+            val englishMs = SystemClock.elapsedRealtime() - englishStop
+            automation.awaitRoutingLog(englishLog, "final model=${routes.getValue("en")} language=en")
+            automation.tap(englishUndo)
+            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            Log.i("SeliaSpeakQA", "routed_correction_cue stage=en stop_ms=$englishMs undo_restored=true")
+            check(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings)
+            if (captured != null) auditCzechCueOnset(context, captured.await(), czech, czechWords)
+        } finally {
+            if (captured != null) DictationRecognition.observeBatchAudioForTest = null
+            context.startActivity(Intent(intent).putExtra(OverlayPowerEditorActivity.CLOSE, true))
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (prefs.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, originalConfig).commit())
+                }
+            }
+        }
+    }
+
+    private suspend fun auditCzechCueOnset(context: Context, speech: CapturedSpeech, fixture: FloatArray, reference: String) {
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val digital = publicFixturePcm16(fixture).normalizedPcm16()
+        val digitalBounds = SpeechGate().speechRange(digital, AudioCapture.SAMPLE_RATE)
+        val recognition = DictationRecognition(context)
+        DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
+            for ((source, input) in listOf(
+                "mic_trimmed" to speech,
+                "mic_full" to speech.copy(bounds = speech.bounds.copy(audio = speech.samples.indices)),
+                "digital_trimmed" to CapturedSpeech(digital, digitalBounds),
+                "digital_keep_onset" to CapturedSpeech(digital, digitalBounds.copy(audio = 0..digitalBounds.audio.last)),
+                "digital_full" to CapturedSpeech(digital, digitalBounds.copy(audio = digital.indices)),
+            )) {
+                val result = checkNotNull(recognition.recognizeBatch(RecognitionChoice(model, "cs"), models::verify) {
+                    input
+                }.result).text.wordsOnly()
+                Log.i("SeliaSpeakQA", "routed_correction_onset input=$source " +
+                    "first_word=${result.substringBefore(' ') == reference.substringBefore(' ')} " +
+                    "edits=${wordEdits(reference, result)} audio_start=${input.bounds.audio.first} " +
+                    "audio_end=${input.bounds.audio.last + 1} samples=${input.samples.size}")
+            }
+        }
+    }
+
     private suspend fun checkTranscriptAlternative(
         shortened: Boolean, correctionCue: Boolean? = null, cueWithCleanup: Boolean = false,
     ) {
