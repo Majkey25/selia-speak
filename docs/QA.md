@@ -9622,6 +9622,49 @@ with warm file caches over USB. Microphone capture, keyboard behavior and
 battery discharge remain unverified for this runtime. Preview 31 uses
 LiteRT-LM.
 
+## Spoken correction cue
+
+The optional cue uses the recognizer's sentence boundaries. A complete cue
+sentence between a previous sentence and a restatement produces an alternative.
+The app writes the recognized transcript and accepts the alternative only on
+tap, through the same editor and selection checks as **Use shorter edit**.
+The cue branch skips text generation. Quoted cue text, repeated cue
+sentences, and a cue without the preceding sentence or restatement keep the
+transcript. JVM tests configured for API 28 cover English and Czech text,
+sentence boundaries, quotation, missing context, saving and clearing the cue.
+
+On the offline Huawei YAL-L21, Orukeet decoded the synthetic English fixture
+into a native editor with the previous selection `selected` between `Before`
+and `After`. The editor showed the whole recognized dictation, including the
+first invoice sentence, the obsolete time, the cue, and the replacement.
+Tapping **Use shorter edit** left the invoice sentence and the corrected
+review time at six. Undo restored the field and the noncollapsed selection.
+The offer appeared 1,349 ms after Stop with pinned PCM and cleanup off. With
+cleanup on and speaker playback through the hardware microphone at media
+volume 10/15, the two runs showed the offer after 1,507 ms and 1,486 ms. The
+second run used the final Unicode word boundary check. The device was on USB
+power and ran debug builds. These timings include recognition and insertion.
+The separate speaker control with the cue and cleanup off committed the
+complete recognized text in 1,439 ms, offered only Undo, and restored the
+same selection. The dashboard check saved the phrase, reopened it with the
+saved value, then cleared it and verified the original settings digest.
+
+Stage `files/correction-en.wav`, a 16 kHz, mono, PCM16 fixture with SHA-256
+`924a88f531f640d1645557430e82d5517d88386d11e95ec6e6c4517f93e52eca`.
+The fixture uses the offline Microsoft David Desktop voice and 600 ms of
+silence between the four sentences: `The invoice is paid. The review starts
+at five. Dictation correction. The review starts at six.`
+
+```powershell
+adb -s DEVICE shell am instrument -w -e correctionCueOverlay withCleanup -e correctionCueMicrophone true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#offersLastSentenceCorrectionOnlyWithTheConfiguredCue' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Enable the accessibility service after `oversize_original stage=waiting_for_service`
+appears. Use `enabled` or `disabled` to run a control with the editing model off.
+Omit `correctionCueMicrophone` for PCM replay. The first setup attempt left
+the service binding without a microphone overlay. Installing both debug APKs
+with the service off and enabling it after the editor opened restored the binding.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing

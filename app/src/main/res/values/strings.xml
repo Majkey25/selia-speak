@@ -105,6 +105,13 @@
     <string name="semantic_title">Text cleanup (experimental)</string>
     <string name="semantic_help">The local editing model fixes clear recognition errors using the sentence context, adds punctuation, and applies spoken corrections. Edits can appear while you speak when the speech model, editing model and device support it. Otherwise you see the edited text after Stop.</string>
     <string name="semantic_mode">Cleaned text is final only after you finish recording.</string>
+    <string name="correction_cue">Spoken correction cue</string>
+    <string name="correction_cue_off">Spoken correction cue (off)</string>
+    <string name="correction_cue_phrase">Cue phrase</string>
+    <string name="correction_cue_example">Dictation correction</string>
+    <string name="correction_cue_help">Say your cue as a separate sentence, then repeat the full corrected sentence. After Stop, tap Use shorter edit to replace the preceding sentence. Leave the cue blank to turn it off.</string>
+    <string name="correction_cue_invalid">Enter words or numbers separated by spaces, up to %1$d characters.</string>
+    <string name="correction_cue_save">Save</string>
     <string name="semantic_large_stream_after_stop">On this device, Qwen3 1.7B edits recordings made with Orukeet, Nemotron or Parakeet Unified after you stop. The live preview shows the raw transcript.</string>
     <string name="semantic_small_limit">This smaller model can keep text you asked to discard. Use Qwen3 1.7B for spoken corrections.</string>
     <string name="install_semantic">Choose cleanup model</string>

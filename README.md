@@ -139,6 +139,19 @@ you discard a thought and dictate a replacement. It does not rewrite older field
 Choose the active cleanup model separately from the speech model. Several can be
 installed; only the selected cleanup model runs. This feature remains experimental
 and off by default. Review the result.
+
+**Spoken correction cue** is a separate setting in Text cleanup. Enter a
+phrase such as `Dictation correction`. Dictate a sentence, pause, say the
+cue as a sentence of its own, and repeat the complete corrected sentence.
+After Stop the full transcript appears. Tap **Use shorter edit** to replace
+the sentence before the cue while preserving the rest. **Undo** restores the
+field and selection from before dictation. The cue applies to the current
+recording and uses the recognizer's sentence boundaries. When the recognizer
+hears the exact phrase, automatic cleanup keeps the recognized text intact.
+A quoted, repeated, or incomplete cue offers no replacement. This option
+works with contextual cleanup off and uses no editing model. Clear the phrase
+to turn it off.
+
 Recording is bounded to 15 minutes and the transcript to 50,000 UTF-16 code units.
 If recording is interrupted, Selia shows a notice and can transcribe the
 speech already captured.

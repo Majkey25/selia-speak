@@ -398,7 +398,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 var verification: Result<Unit>? = null
                 try {
                     running.cleanup.run(
-                        edit = { text, language, checkpoint ->
+                        edit = edit@{ text, language, checkpoint ->
+                            if (SpokenCorrectionCue.occursIn(text, running.config.correctionCue)) return@edit text
                             val editStarted = if (measure) SystemClock.elapsedRealtime() else 0L
                             engine.editSession(text, language, checkpoint).also {
                                 if (measure) Log.i("SeliaSpeakQA", "live_cleanup_edit " +
@@ -489,7 +490,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                     ?: throw IllegalArgumentException("No speech text")
                 rawText = transcript
                 val language = result.language ?: recognition.choice.language.orEmpty()
-                if (running.config.semanticEnabled && running.config.livePreview && !running.previewWritesBlocked &&
+                val cueSpoken = SpokenCorrectionCue.occursIn(transcript, running.config.correctionCue)
+                if (!cueSpoken && running.config.semanticEnabled && running.config.livePreview && !running.previewWritesBlocked &&
                     !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
                     // Finish the preview with the loaded formatter before starting final cleanup.
                     val keepOriginal = checkNotNull(running.keepOriginal)
@@ -526,7 +528,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                         return@launch
                     }
                 }
-                val finalText = if (running.config.semanticEnabled) {
+                val finalText = if (cueSpoken) {
+                    cancelCleanupForOriginal(running)
+                    if (running.keepOriginal?.isCompleted != true) {
+                        running.shortenedEdit = SpokenCorrectionCue.proposal(transcript, running.config.correctionCue)
+                    }
+                    transcript
+                } else if (running.config.semanticEnabled) {
                     running.formatterPreparation?.cancel()
                     running.formatting?.close()
                     finishCleanup(running, transcript, language, measure)
@@ -728,7 +736,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 preview = cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: formatted ?: transcript
                 original = transcript
             }
-            val applied = applyDraft(running, preview, lengthFallback = original.takeUnless { it == preview })
+            val displayed = if (SpokenCorrectionCue.occursIn(original, running.config.correctionCue)) original else preview
+            val applied = applyDraft(running, displayed, lengthFallback = original.takeUnless { it == displayed })
             if (session !== running || state != State.LISTENING) return
             if (applied == DraftWrite.REFUSED || applied == DraftWrite.PREVIEW_SETTLED_LATE) {
                 val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())

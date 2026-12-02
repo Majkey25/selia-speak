@@ -691,6 +691,7 @@ class MainActivity : ComponentActivity() {
     private fun TextCleanup() {
         val installed = ModelCatalog.semanticModels.firstOrNull { it.id == config.semanticModelId && it.id in installedIds }
         var details by remember { mutableStateOf(false) }
+        var cueInput by rememberSaveable { mutableStateOf<String?>(null) }
         Heading(getString(R.string.semantic_title), icon = R.drawable.ic_edit)
         if (installed != null) Text(installed.name, style = MaterialTheme.typography.titleMedium)
         if (config.semanticEnabled && config.semanticModelId == "qwen3-06b-editing") {
@@ -714,6 +715,36 @@ class MainActivity : ComponentActivity() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Secondary(getString(R.string.install_semantic), R.drawable.ic_models) { openModels(ModelRole.SEMANTIC) }
+        Secondary(getString(if (config.correctionCue == null) R.string.correction_cue_off else R.string.correction_cue),
+            R.drawable.ic_edit, !settingsBusy) { cueInput = config.correctionCue.orEmpty() }
+        cueInput?.let { input ->
+            val cue = input.trim()
+            val valid = cue.isEmpty() || SpokenCorrectionCue.isValid(cue)
+            AlertDialog(
+                onDismissRequest = { cueInput = null },
+                modifier = Modifier.dialogEntrance(),
+                title = { Text(getString(R.string.correction_cue)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(getString(R.string.correction_cue_help))
+                        OutlinedTextField(input, { cueInput = it.take(SpokenCorrectionCue.MAX_LENGTH + 1) },
+                            Modifier.fillMaxWidth(), singleLine = true, isError = !valid,
+                            label = { Text(getString(R.string.correction_cue_phrase)) },
+                            placeholder = { Text(getString(R.string.correction_cue_example)) },
+                            supportingText = if (valid) null else {
+                                { Text(getString(R.string.correction_cue_invalid, SpokenCorrectionCue.MAX_LENGTH)) }
+                            })
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = valid && !settingsBusy, onClick = {
+                        cueInput = null
+                        persist { SpeakSettings.setCorrectionCue(this, cue) }
+                    }) { Text(getString(R.string.correction_cue_save)) }
+                },
+                dismissButton = { TextButton(onClick = { cueInput = null }) { Text(getString(R.string.cancel)) } },
+            )
+        }
         Column {
             TextButton(onClick = { details = !details }) {
                 IconLabel(getString(if (details) R.string.hide_cleanup_details else R.string.show_cleanup_details),

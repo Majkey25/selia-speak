@@ -20,6 +20,7 @@ data class SpeakConfig(
     val routingAutomaticFallback: Boolean = false,
     val routingFallbackModelId: String? = null,
     val routingFallbackOnLanguageChange: Boolean = false,
+    val correctionCue: String? = null,
 ) {
     internal fun hasStreamingRoute(isInstalled: (ModelSpec) -> Boolean): Boolean =
         routes.values.any { id -> ModelCatalog.byId(id)?.let { it.streaming && isInstalled(it) } == true }
@@ -99,6 +100,7 @@ object SpeakSettings {
                     "live_preview" -> config.copy(livePreview = reader.booleanSetting())
                     "semantic_editing" -> config.copy(semanticEnabled = reader.booleanSetting())
                     "semantic_model" -> config.copy(semanticModelId = requireNotNull(reader.nullableSetting()))
+                    "correction_cue" -> config.copy(correctionCue = reader.nullableSetting())
                     "routing_enabled" -> config.copy(routingEnabled = reader.booleanSetting())
                     "routing_automatic_fallback" -> config.copy(routingAutomaticFallback = reader.booleanSetting())
                     "routing_fallback_on_language_change" -> config.copy(routingFallbackOnLanguageChange = reader.booleanSetting())
@@ -121,7 +123,7 @@ object SpeakSettings {
             }
             reader.endObject()
             require(seen - setOf("semantic_model", "routing_automatic_fallback", "routing_fallback_model",
-                "routing_fallback_on_language_change") ==
+                "routing_fallback_on_language_change", "correction_cue") ==
                 setOf("version", "active_model", "language", "enabled", "live_preview",
                 "semantic_editing", "routing_enabled", "detector_model", "routes"))
             require(reader.peek() == JsonToken.END_DOCUMENT)
@@ -225,6 +227,9 @@ object SpeakSettings {
     internal fun setTextCleanupEnabled(context: Context, enabled: Boolean): SpeakConfig =
         editStoredConfig(context) { it.copy(semanticEnabled = enabled) }
 
+    internal fun setCorrectionCue(context: Context, cue: String): SpeakConfig =
+        editStoredConfig(context) { it.copy(correctionCue = cue.trim().ifEmpty { null }) }
+
     internal fun setDictationLanguage(context: Context, displayedModelId: String, language: String?): SpeakConfig =
         editStoredConfig(context) { saved ->
             if (saved.routingEnabled || saved.activeModelId != displayedModelId) throw DictationSettingsChangedException()
@@ -303,6 +308,7 @@ object SpeakSettings {
         if (config.routingAutomaticFallback) json.put("routing_automatic_fallback", true)
         if (config.routingFallbackOnLanguageChange) json.put("routing_fallback_on_language_change", true)
         config.routingFallbackModelId?.let { json.put("routing_fallback_model", it) }
+        config.correctionCue?.let { json.put("correction_cue", it) }
         check(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(CONFIGURATION_KEY, json.toString()).commit()) {
             "Dictation settings could not be saved. Try again."
         }
@@ -421,6 +427,7 @@ object SpeakSettings {
 
     private fun validateMetadata(config: SpeakConfig) {
         semanticModel(config)
+        require(config.correctionCue?.let(SpokenCorrectionCue::isValid) != false) { "Invalid spoken correction cue" }
         require(config.routingFallbackModelId == null || automaticFallbackModel(config) != null) {
             "Choose a fallback speech model that supports automatic language selection"
         }

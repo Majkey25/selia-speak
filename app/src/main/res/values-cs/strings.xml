@@ -105,6 +105,13 @@
     <string name="semantic_title">Úprava textu (experimentální)</string>
     <string name="semantic_help">Lokální model podle kontextu věty opravuje zjevné chyby přepisu, doplňuje interpunkci a zpracovává vyslovené opravy. Pokud to model přepisu, model úprav a telefon zvládnou, úpravy uvidíte už během mluvení. Jinak se zobrazí po zastavení.</string>
     <string name="semantic_mode">Upravený text je konečný až po dokončení nahrávání.</string>
+    <string name="correction_cue">Hlasový opravný povel</string>
+    <string name="correction_cue_off">Hlasový opravný povel (vypnuto)</string>
+    <string name="correction_cue_phrase">Opravná fráze</string>
+    <string name="correction_cue_example">Oprava diktátu</string>
+    <string name="correction_cue_help">Povel vyslovte jako samostatnou větu a pak zopakujte celou opravenou větu. Po zastavení klepněte na Použít zkrácenou úpravu. Tím nahradíte větu před povelem. Prázdná fráze povel vypne.</string>
+    <string name="correction_cue_invalid">Zadejte slova nebo čísla oddělená mezerami, nejvýše %1$d znaků.</string>
+    <string name="correction_cue_save">Uložit</string>
     <string name="semantic_large_stream_after_stop">Na tomto zařízení upravuje Qwen3 1.7B nahrávky pořízené s modelem Orukeet, Nemotron nebo Parakeet Unified až po zastavení. Průběžný náhled zobrazuje původní přepis.</string>
     <string name="semantic_small_limit">Tento menší model může ponechat text, který chcete zahodit. Pro hlasové opravy použijte Qwen3 1.7B.</string>
     <string name="install_semantic">Vybrat model pro úpravu textu</string>

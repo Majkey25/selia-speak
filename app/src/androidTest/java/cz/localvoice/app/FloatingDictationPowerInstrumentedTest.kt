@@ -1641,14 +1641,26 @@ class FloatingDictationPowerInstrumentedTest {
         checkTranscriptAlternative(shortened = true)
     }
 
-    private suspend fun checkTranscriptAlternative(shortened: Boolean) {
+    @Test
+    fun offersLastSentenceCorrectionOnlyWithTheConfiguredCue() = runBlocking<Unit>(Dispatchers.Default) {
+        val mode = InstrumentationRegistry.getArguments().getString("correctionCueOverlay")
+        assumeTrue(mode in setOf("enabled", "disabled", "withCleanup"))
+        checkTranscriptAlternative(shortened = false, correctionCue = mode != "disabled", cueWithCleanup = mode == "withCleanup")
+    }
+
+    private suspend fun checkTranscriptAlternative(
+        shortened: Boolean, correctionCue: Boolean? = null, cueWithCleanup: Boolean = false,
+    ) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val info = automation.serviceInfo
         val flags = info.flags
-        val fixture = pinnedFixture(context, "raw-english-restart.wav",
+        val fixture = if (correctionCue != null) pinnedFixture(context, "correction-en.wav",
+            "924a88f531f640d1645557430e82d5517d88386d11e95ec6e6c4517f93e52eca")
+        else pinnedFixture(context, "raw-english-restart.wav",
             "c628b25a5ddf337480328f513d91b06a669382a2e09e91950bd7b8d243a6abab")
+        val acoustic = correctionCue != null && InstrumentationRegistry.getArguments().getString("correctionCueMicrophone") == "true"
         val pcm = publicFixturePcm16(fixture + FloatArray(AudioCapture.SAMPLE_RATE))
         val complete = CompletableDeferred<Unit>()
         var offset = 0
@@ -1664,7 +1676,9 @@ class FloatingDictationPowerInstrumentedTest {
             val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
             SpeakSettings.save(context, SpeakSettings.load(context).copy(
                 activeModelId = ModelCatalog.ORUKEET_MODEL_ID, language = null, enabled = true, livePreview = true,
-                routingEnabled = false, semanticEnabled = true, semanticModelId = ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID,
+                routingEnabled = false, semanticEnabled = correctionCue == null || cueWithCleanup,
+                semanticModelId = ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID,
+                correctionCue = "Dictation correction".takeIf { correctionCue == true },
             ))
             stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
         }
@@ -1673,7 +1687,7 @@ class FloatingDictationPowerInstrumentedTest {
         val undo = context.getString(R.string.undo_last_insertion)
         val copyOriginal = context.getString(R.string.copy_original_transcript)
         val original = "Before selected After"
-        val editorLimit = if (shortened) 200 else 40
+        val editorLimit = if (shortened || correctionCue != null) 200 else 40
         val intent = Intent(context, OverlayPowerEditorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(OverlayPowerEditorActivity.MAX_TEXT_LENGTH, editorLimit)
@@ -1698,14 +1712,39 @@ class FloatingDictationPowerInstrumentedTest {
                         putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 15)
                     }))
                 val ready = automation.awaitControl(start, editorMatches = ::restored)
-                check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+                if (!acoustic) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
                 automation.tap(ready)
                 automation.awaitControl(stop)
-                withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { complete.await() }
+                withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) {
+                    if (acoustic) playPublicFixture(fixture) else complete.await()
+                }
                 if (shortened) {
                     check(VoiceAccessibilityService.shortenedFinalCleanupForTest.compareAndSet(null, "cancel the appointment"))
                 }
-                automation.tap(automation.awaitControl(stop))
+                val stopControl = automation.awaitControl(stop)
+                val stoppedAt = SystemClock.elapsedRealtime()
+                automation.tap(stopControl)
+                if (correctionCue != null) {
+                    val useCorrection = context.getString(R.string.use_shortened_edit)
+                    val originalWords = "before the invoice is paid the review starts at five dictation correction the review starts at six after"
+                    val committed = automation.awaitControl(if (correctionCue) useCorrection else undo,
+                        without = useCorrection.takeUnless { correctionCue }, editorMatches = {
+                            it.text.toString().wordsOnly() == originalWords && it.textSelectionStart == it.textSelectionEnd
+                        })
+                    val stopMs = SystemClock.elapsedRealtime() - stoppedAt
+                    val undoAction = if (correctionCue) {
+                        automation.tap(committed)
+                        automation.awaitControl(undo, editorMatches = {
+                            it.text.toString().wordsOnly() == "before the invoice is paid the review starts at six after" &&
+                                it.textSelectionStart == it.textSelectionEnd
+                        })
+                    } else committed
+                    automation.tap(undoAction)
+                    automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                    Log.i("SeliaSpeakQA", "correction_cue enabled=$correctionCue cleanup=$cueWithCleanup " +
+                        "acoustic=$acoustic stop_ms=$stopMs undo_restored=true")
+                    return
+                }
                 val expected = "before cancel the appointment after"
                 if (shortened) {
                     val action = automation.awaitControl(context.getString(R.string.use_shortened_edit), 60_000L,

@@ -27,6 +27,47 @@ class SpeakSettingsTest {
         context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    @Test fun correctionCuePersistsIndependentlyOfContextualCleanup() {
+        val original = SpeakConfig(livePreview = false)
+        SpeakSettings.save(context, original)
+        assertNull(SpeakSettings.load(context).correctionCue)
+
+        SpeakSettings.setCorrectionCue(context, " Oprava diktátu ")
+        val configured = original.copy(correctionCue = "Oprava diktátu")
+        assertEquals(configured, SpeakSettings.load(context))
+        assertFailsWith<IllegalArgumentException> { SpeakSettings.setCorrectionCue(context, "Oprava. Jiná věta") }
+        assertEquals(configured, SpeakSettings.load(context))
+
+        SpeakSettings.setCorrectionCue(context, "")
+        assertEquals(original, SpeakSettings.load(context))
+    }
+
+    @Test fun correctionCueProposesOnlyThePrecedingSentence() {
+        val cue = "Oprava diktátu"
+        val original = "Objednávka má číslo 17.\nSchůzka bude v úterý. OPRAVA DIKTÁTU. Schůzka bude ve čtvrtek. Zápis pošlu."
+        assertEquals("Objednávka má číslo 17.\nSchůzka bude ve čtvrtek. Zápis pošlu.",
+            SpokenCorrectionCue.proposal(original, cue))
+        assertEquals("I'll check later. Please send six.", SpokenCorrectionCue.proposal(
+            "I'll check later. Please send two. Dictation correction. Please send six.", "Dictation correction"))
+    }
+
+    @Test fun correctionCueIgnoresQuotationsAndIncompleteOrRepeatedCommands() {
+        val cue = "Oprava diktátu"
+        val inputs = listOf(
+            "Ještě neplať 1 250 Kč. Promiň. Účet je zablokovaný.",
+            "Petr řekl: „Pošli dvě kopie. Oprava diktátu. Pošli jednu kopii.“",
+            "Napiš /stop a slova oprava diktátu. Vstup stojí 1 250 Kč.",
+            "Oprava diktátu. Pošli jednu kopii.",
+            "Pošli dvě kopie. Oprava diktátu.",
+            "Pošli dvě kopie. Oprava diktátu. Pošli jednu kopii. Oprava diktátu. Pošli tři kopie.",
+        )
+        inputs.forEach { assertNull(SpokenCorrectionCue.proposal(it, cue), it) }
+        assertNull(SpokenCorrectionCue.proposal("Pošli dvě kopie. Oprava diktátu. Pošli jednu kopii.", null))
+        assertTrue(SpokenCorrectionCue.occursIn("Citoval jsem „OPRAVA DIKTÁTU“.", cue))
+        assertFalse(SpokenCorrectionCue.occursIn("This is incorrect.", "correct"))
+        assertFalse(SpokenCorrectionCue.occursIn("Je to cafe\u0301.", "cafe"))
+    }
+
     @Test fun recoveredPreviewDoesNotBypassTheFinalLanguageCheckOnShortSpeech() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
