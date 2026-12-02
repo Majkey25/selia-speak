@@ -70,6 +70,7 @@ kotlin {
 dependencies {
     implementation(files(sherpaAar))
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.0")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.13.0")
@@ -84,6 +85,8 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("org.json:json:20260719")
     testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:5.4.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.4.0")
 
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")

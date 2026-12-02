@@ -64,7 +64,7 @@ class AudioCapture internal constructor(
     private val audioSource: Int = MediaRecorder.AudioSource.VOICE_RECOGNITION,
     private val minBufferSize: () -> Int,
 ) {
-    constructor(maxDurationSeconds: Int = 900) : this(maxDurationSeconds, minBufferSize = {
+    constructor(maxDurationSeconds: Int = DEFAULT_LIMIT_SECONDS) : this(maxDurationSeconds, minBufferSize = {
         AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL, ENCODING)
     })
 
@@ -72,7 +72,7 @@ class AudioCapture internal constructor(
     private var active: CaptureSession? = null
 
     init {
-        require(maxDurationSeconds in 1..900) { "Recording limit must be between 1 and 900 seconds" }
+        require(maxDurationSeconds in 1..DEFAULT_LIMIT_SECONDS) { "Recording limit must be between 1 and $DEFAULT_LIMIT_SECONDS seconds" }
     }
 
     val isRunning: Boolean get() = synchronized(audioLock) { active?.running?.get() == true }
@@ -87,8 +87,10 @@ class AudioCapture internal constructor(
         onPcm16: ((ShortArray) -> Unit)?,
         shouldDeliverSamples: () -> Boolean = { true },
         replayPcm16ForTest: ((ShortArray) -> Unit)? = null,
+        durationLimitSeconds: Int = maxDurationSeconds,
         onLimit: () -> Unit,
     ) = synchronized(audioLock) {
+        require(durationLimitSeconds in 1..maxDurationSeconds)
         check(active == null) { "The previous recording is still active or stopping" }
         scope.ensureActive()
         check(
@@ -123,7 +125,7 @@ class AudioCapture internal constructor(
                         if (captured.running.get()) finishCapture(captured, "Microphone audio could not be read", scope, onLimit)
                         break
                     }
-                    val accepted = min(read, AudioCapture.SAMPLE_RATE * maxDurationSeconds - samples)
+                    val accepted = min(read, AudioCapture.SAMPLE_RATE * durationLimitSeconds - samples)
                     try {
                         val chunk = buffer.copyOf(accepted)
                         if (BuildConfig.DEBUG) replayPcm16ForTest?.invoke(chunk)
@@ -142,7 +144,7 @@ class AudioCapture internal constructor(
                         break
                     }
                     samples += accepted
-                    if (samples >= AudioCapture.SAMPLE_RATE * maxDurationSeconds) {
+                    if (samples >= AudioCapture.SAMPLE_RATE * durationLimitSeconds) {
                         finishCapture(captured, null, scope, onLimit)
                     }
                 }
@@ -269,6 +271,7 @@ class AudioCapture internal constructor(
 
     companion object {
         const val SAMPLE_RATE = 16_000
+        internal const val DEFAULT_LIMIT_SECONDS = 900
         private val microphoneInUse = AtomicBoolean(false)
         private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
         private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
@@ -380,6 +383,11 @@ object SemanticDraft {
     private const val CHUNK_BYTES = 1_000
     private const val MIN_LENGTH_FOR_SHORTENING_CHECK = 160
 
+    internal fun substantiallyShortened(original: String, edited: String): Boolean {
+        val sourceLength = original.trim().length
+        return edited.isBlank() || sourceLength >= MIN_LENGTH_FOR_SHORTENING_CHECK && edited.trim().length * 2 < sourceLength
+    }
+
     fun request(previousDraft: String, spokenInput: String, language: String): SemanticDraftRequest {
         require(previousDraft.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS) { "Dictation text exceeds the supported limit" }
         require(spokenInput.isNotBlank() && spokenInput.toByteArray(Charsets.UTF_8).size <= CHUNK_BYTES) {
@@ -461,10 +469,7 @@ object SemanticDraft {
             if (dropsOnlyRepeatedSentences(spokenInput, edited)) {
                 return apply(editRequest, fields + ("text" to spokenInput.trim()), separateAppend = !contiguousChunk)
             }
-            val spokenLength = spokenInput.trim().length
-            if (edited.isBlank() ||
-                spokenLength >= MIN_LENGTH_FOR_SHORTENING_CHECK && edited.trim().length * 2 < spokenLength
-            ) {
+            if (substantiallyShortened(spokenInput, edited)) {
                 onShorteningChanged(true)
             }
             return apply(editRequest, fields, separateAppend = !contiguousChunk)

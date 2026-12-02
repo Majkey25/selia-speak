@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_settings">Cloudoví poskytovatelé</string>
+    <string name="cloud_transcription">Cloudový přepis</string>
+    <string name="cloud_cleanup">Cloudová úprava textu</string>
+    <string name="cloud_help">Ve výchozím nastavení probíhá diktování v telefonu. Pro nahrávku a přepis můžete zvlášť zvolit, komu se po zastavení odešlou. Text, který už je v poli, se neposílá. Samotné uložení klíče API cloud nezapne.</string>
+    <string name="cloud_enabled">Zapnuto</string>
+    <string name="cloud_disabled">Vypnuto</string>
+    <string name="cloud_turn_off">Vypnout</string>
+    <string name="cloud_audio_consent">Po zastavení odeslat mou nahrávku tomuto poskytovateli.</string>
+    <string name="cloud_text_consent">Po zastavení odeslat můj přepis tomuto poskytovateli k úpravě.</string>
+    <string name="cloud_configure">Nastavit poskytovatele</string>
+    <string name="cloud_remove">Odebrat nastavení a klíč</string>
+    <string name="cloud_remove_confirm">Odebrat nastavení poskytovatele a klíč API pro položku %1$s?</string>
+    <string name="cloud_provider">Poskytovatel: %1$s</string>
+    <string name="cloud_custom">Vlastní server</string>
+    <string name="cloud_url">Základní adresa HTTPS</string>
+    <string name="cloud_model">ID modelu</string>
+    <string name="cloud_key">Klíč API</string>
+    <string name="cloud_key_replace">Nahradit uložený klíč API</string>
+    <string name="cloud_save">Uložit</string>
+    <string name="cloud_storage_error">K nastavení poskytovatele se nepodařilo získat přístup. Zkontrolujte údaje a zkuste to znovu.</string>
+</resources>

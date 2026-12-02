@@ -1,0 +1,198 @@
+package cz.localvoice.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val CloudTask.title get() = if (this == CloudTask.TRANSCRIPTION) R.string.cloud_transcription else R.string.cloud_cleanup
+private val CloudTask.consent get() = if (this == CloudTask.TRANSCRIPTION) R.string.cloud_audio_consent else R.string.cloud_text_consent
+private data class CloudEntry(val profile: CloudProfile?, val hasKey: Boolean, val active: Boolean)
+
+@Composable
+internal fun CloudSettingsScreen(cloudRevision: Int) {
+    val context = LocalContext.current
+    val store = remember(context) { CloudSettings(context) }
+    val scope = rememberCoroutineScope()
+    var version by remember { mutableIntStateOf(0) }
+    var rows by remember { mutableStateOf<Map<CloudTask, CloudEntry>>(emptyMap()) }
+    var editing by remember { mutableStateOf<Pair<CloudTask, CloudEntry>?>(null) }
+    var removing by remember { mutableStateOf<Pair<CloudTask, String>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    LaunchedEffect(store, version, cloudRevision) {
+        try {
+            rows = withContext(Dispatchers.IO) {
+                CloudTask.entries.associateWith { CloudEntry(store.profile(it), store.hasKey(it), store.active(it) != null) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = true
+        }
+    }
+    fun applyChange(change: () -> Unit) {
+        if (busy) return
+        busy = true
+        error = false
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { change() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = true
+            } finally {
+                editing = null
+                removing = null
+                version++
+                busy = false
+            }
+        }
+    }
+    Text(stringResource(R.string.cloud_help))
+    for (task in CloudTask.entries) {
+        val entry = rows[task] ?: continue
+        HorizontalDivider()
+        Text(stringResource(task.title), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled))
+        entry.profile?.let { profile ->
+            Text(profile.baseUrl)
+            Text(profile.model)
+            if (entry.active) TextButton(onClick = { applyChange { store.save(task, profile.copy(enabled = false), null, profile.revision) } }, enabled = !busy) {
+                Text(stringResource(R.string.cloud_turn_off))
+            }
+        }
+        OutlinedButton(onClick = { error = false; editing = task to entry }, enabled = !busy) {
+            Text(stringResource(R.string.cloud_configure))
+        }
+        if (entry.profile != null || entry.hasKey) TextButton(onClick = { error = false; removing = task to entry.profile?.revision.orEmpty() }, enabled = !busy) {
+            Text(stringResource(R.string.cloud_remove))
+        }
+    }
+    if (error && editing == null && removing == null) Text(stringResource(R.string.cloud_storage_error), color = MaterialTheme.colorScheme.error)
+    editing?.let { (task, entry) ->
+        CloudProfileDialog(task, entry, busy, onDismiss = { if (!busy) editing = null }) { profile, key ->
+            applyChange { store.save(task, profile, key, entry.profile?.revision.orEmpty()) }
+        }
+    }
+    removing?.let { (task, revision) ->
+        AlertDialog(onDismissRequest = { if (!busy) removing = null },
+            title = { Text(stringResource(R.string.cloud_remove)) },
+            text = { Text(stringResource(R.string.cloud_remove_confirm, stringResource(task.title))) },
+            confirmButton = { TextButton(onClick = { applyChange { store.remove(task, revision) } }, enabled = !busy) { Text(stringResource(R.string.cloud_remove)) } },
+            dismissButton = { TextButton(onClick = { removing = null }, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
+    }
+}
+
+@Composable
+private fun CloudProfileDialog(
+    task: CloudTask, entry: CloudEntry, busy: Boolean,
+    onDismiss: () -> Unit, onSave: (CloudProfile, String?) -> Unit,
+) {
+    val providers = remember(task) { cloudProviders.filter { if (task == CloudTask.TRANSCRIPTION) it.supportsTranscription else it.supportsCleanup } }
+    val saved = entry.profile
+    var provider by remember { mutableStateOf(providers.firstOrNull { it.id == saved?.providerId } ?: providers.first()) }
+    var url by remember { mutableStateOf(saved?.baseUrl ?: provider.baseUrl) }
+    var model by remember { mutableStateOf(saved?.model.orEmpty()) }
+    var key by remember { mutableStateOf("") }
+    var enabled by remember { mutableStateOf(entry.active) }
+    var menu by remember { mutableStateOf(false) }
+    val profile = remember(provider, url, model, enabled, task) {
+        try {
+            CloudProfile(provider.id, url.trim(), model.trim(), enabled).validated(task)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+    val retainsKey = entry.hasKey && saved != null && saved.providerId == provider.id && saved.baseUrl == profile?.baseUrl
+    val canEnable = profile != null && (key.isNotBlank() || retainsKey)
+    AlertDialog(onDismissRequest = onDismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text(stringResource(task.title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column {
+                    OutlinedButton(onClick = { menu = true }, enabled = !busy) {
+                        Text(stringResource(R.string.cloud_provider, if (provider.id == "custom") stringResource(R.string.cloud_custom) else provider.label))
+                    }
+                    DropdownMenu(menu, { menu = false }) {
+                        providers.forEach { option ->
+                            DropdownMenuItem(text = { Text(if (option.id == "custom") stringResource(R.string.cloud_custom) else option.label) },
+                                onClick = {
+                                    if (option != provider) {
+                                        provider = option
+                                        url = option.baseUrl
+                                        key = ""
+                                        model = ""
+                                        enabled = false
+                                    }
+                                    menu = false
+                                })
+                        }
+                    }
+                }
+                if (provider.id == "custom") OutlinedTextField(url, {
+                    if (url != it) { enabled = false; key = ""; url = it }
+                }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    label = { Text(stringResource(R.string.cloud_url)) })
+                else Text(url)
+                OutlinedTextField(model, { if (model != it) { enabled = false; model = it } }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                    label = { Text(stringResource(R.string.cloud_model)) })
+                // Prevent the text field's own editor state from entering the activity's saved-state bundle.
+                CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+                    OutlinedTextField(key, { if (key != it) { enabled = false; key = it } }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        label = { Text(stringResource(if (retainsKey) R.string.cloud_key_replace else R.string.cloud_key)) })
+                }
+                Row(Modifier.fillMaxWidth().toggleable(enabled, enabled = !busy && (enabled || canEnable), role = Role.Switch,
+                    onValueChange = { enabled = it }), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(task.consent), Modifier.weight(1f))
+                    Switch(enabled, null, enabled = !busy && (enabled || canEnable))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeUnless(String::isBlank)) } },
+            enabled = !busy && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
+}

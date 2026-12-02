@@ -1,5 +1,29 @@
 # Selia Speak verification
 
+## Optional cloud consent, 2 December 2026
+
+The JVM transport tests use a local HTTPS server and synthetic credentials.
+They check the exact WAV sample range and cleanup payload, no follow-up after
+redirect or retry responses, strict bounded response parsing, and cancellation
+before transmission or while a response is pending.
+
+On the Huawei YAL-L21, both optional settings initially showed Off. The
+instrumented tests used Android Keystore and verified profile persistence, task
+isolation and revocation. A separate editor test replayed the pinned English
+PCM through the floating microphone flow. It checked cloud transcription alone,
+both tasks together, and local Zipformer followed by cloud cleanup. Each case
+required zero requests before Stop, the expected task endpoints and cleanup
+input, and Undo restoring the original text and selection. Its injected HTTP
+responses avoided external requests and real credentials.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cloudOverlay true -e class 'cz.localvoice.app.CloudSettingsInstrumentedTest,cz.localvoice.app.CloudServiceInstrumentedTest' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The editor test requires accessibility and microphone permissions, no existing
+cloud profiles, and the pinned `files/parakeet-en.wav`. The cleanup-only case
+also requires the installed Zipformer English model.
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision

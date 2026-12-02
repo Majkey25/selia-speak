@@ -107,6 +107,17 @@ class VoiceAccessibilityService : AccessibilityService() {
     private var subscribedEditorEvents: Int? = null
     private var editorKeyboardVisible = false
     private val dictationRecognition = DictationRecognition(this)
+    private val cloudSettings by lazy { CloudSettings(this) }
+    private val cloudDictation by lazy { CloudDictation(this) }
+    private val cloudListener: (CloudTask) -> Unit = { task ->
+        scope.launch {
+            val running = session
+            if (running != null && running.profile(task) != null && running.profile(task) != cloudSettings.active(task)) {
+                cancelSession()
+                resetTargetState()
+            }
+        }
+    }
     private val semanticWork = Mutex()
     private var state = State.HIDDEN
     private var configuration: SpeakConfig? = null
@@ -144,6 +155,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         subscribedEditorEvents = null
         settingsStores().forEach { it.registerOnSharedPreferenceChangeListener(settingsListener) }
+        CloudSettings.registerListener(cloudListener)
         configuration = runCatching { SpeakSettings.load(this) }.getOrNull()
         createOverlay()
         ServiceConnection.update(true)
@@ -192,6 +204,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         ServiceConnection.update(false)
         dismissCopy()
         settingsStores().forEach { it.unregisterOnSharedPreferenceChangeListener(settingsListener) }
+        CloudSettings.unregisterListener(cloudListener)
         cancelSession()
         detachOverlay()
         hideUndo(clearSnapshot = true)
@@ -306,8 +319,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         val selected = ModelCatalog.byId(config.activeModelId)
+        val transcription = cloudSettings.active(CloudTask.TRANSCRIPTION)
+        val cleanup = cloudSettings.active(CloudTask.CLEANUP)
         val repository = ModelRepository(this)
-        if (selected == null || config.requiresDefaultModelFiles && !repository.isInstalled(selected)) {
+        if (transcription == null && (selected == null || config.requiresDefaultModelFiles && !repository.isInstalled(selected))) {
             toast(getString(R.string.dictation_model_required))
             startActivity(
                 Intent(this, MainActivity::class.java)
@@ -322,12 +337,12 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         val original = FieldSnapshot.from(facts)
-        val livePreviewRequested = config.livePreview && !facts.copyOnly && original.selectedText.isEmpty()
+        val livePreviewRequested = transcription == null && config.livePreview && !facts.copyOnly && original.selectedText.isEmpty()
         val previewNeeded = livePreviewRequested &&
-            (if (config.routingEnabled) config.hasLivePreviewRoute(repository::isInstalled) else selected.streaming)
-        val directOrukeet = !config.routingEnabled && selected.id == ModelCatalog.ORUKEET_MODEL_ID
+            (if (config.routingEnabled) config.hasLivePreviewRoute(repository::isInstalled) else selected?.streaming == true)
+        val directOrukeet = transcription == null && !config.routingEnabled && selected?.id == ModelCatalog.ORUKEET_MODEL_ID
         val orukeetPreview = livePreviewRequested && directOrukeet
-        val routedOrukeet = config.routingEnabled && original.selectedText.isEmpty() &&
+        val routedOrukeet = transcription == null && config.routingEnabled && original.selectedText.isEmpty() &&
             (ModelCatalog.ORUKEET_MODEL_ID in config.routes.values ||
                 livePreviewRequested && config.routingAutomaticFallback &&
                     SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
@@ -336,9 +351,9 @@ class VoiceAccessibilityService : AccessibilityService() {
         } else null
         val running = DictationSession(
             config, FieldDraft(original), DictationModelFiles(repository::acquireVerified),
-            batchAudio, orukeetPreview, if (repository.isInstalled(ModelCatalog.formatter)) {
+            batchAudio, orukeetPreview, if (transcription == null && repository.isInstalled(ModelCatalog.formatter)) {
                 SessionTextFormatting(this, repository)
-            } else null,
+            } else null, transcription, cleanup,
         )
         if (BuildConfig.DEBUG && livePreviewRequested) {
             running.formatterInputForTest = nextFormatterInputForTest.getAndSet(null)
@@ -346,7 +361,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         session = running
         hideUndo(clearSnapshot = true)
         try {
-            if ((previewNeeded || orukeetPreview) && config.semanticEnabled) startLiveCleanup(running)
+            if ((previewNeeded || orukeetPreview) && config.semanticEnabled && cleanup == null) startLiveCleanup(running)
             if (previewNeeded || routedOrukeet) {
                 running.recognition = scope.async(Dispatchers.Default) {
                     if (previewNeeded) dictationRecognition.nativeWork.withLock {
@@ -355,20 +370,21 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
                 running.recognition?.invokeOnCompletion { error ->
                     if (error != null && error !is CancellationException) scope.launch {
-                        if (session === running && state == State.LISTENING) stopAndProcess()
+                        finishCaptureAutomatically(running)
                     }
                 }
             } else if (batchAudio != null) {
                 running.recognition = scope.async(Dispatchers.Default) {
-                    recognizeDirectOrukeet(running, selected, batchAudio, orukeetPreview)
+                    recognizeDirectOrukeet(running, checkNotNull(selected), batchAudio, orukeetPreview)
                 }
             }
             capture.start(this, scope, onPcm16 = if (previewNeeded || batchAudio != null) running::offerSamples else null,
                 shouldDeliverSamples = running::needsPreviewSamples,
                 replayPcm16ForTest = if (BuildConfig.DEBUG) nextReplayPcm16ForTest.getAndSet(null) else null,
-                onLimit = { if (session === running) stopAndProcess() })
+                durationLimitSeconds = if (transcription != null) CloudDictation.MAX_AUDIO_SECONDS else AudioCapture.DEFAULT_LIMIT_SECONDS,
+                onLimit = { finishCaptureAutomatically(running) })
             setState(State.LISTENING)
-            if ((previewNeeded || orukeetPreview) && !config.semanticEnabled &&
+            if ((previewNeeded || orukeetPreview) && !running.localCleanup &&
                 running.formatting != null && supportsFormatting(config.language)) {
                 running.formatterPreparation = scope.launch { running.formatting.prepare() }
             }
@@ -431,8 +447,19 @@ class VoiceAccessibilityService : AccessibilityService() {
         running.cleanup.worker = worker
         worker.invokeOnCompletion { error ->
             if (error != null && error !is CancellationException) scope.launch {
-                if (session === running && state == State.LISTENING) stopAndProcess()
+                finishCaptureAutomatically(running)
             }
+        }
+    }
+
+    private fun finishCaptureAutomatically(running: DictationSession) {
+        if (session !== running || state != State.LISTENING) return
+        if (!running.usesCloud) {
+            stopAndProcess()
+        } else if (running.stoppedCapture == null) {
+            running.stoppedCapture = scope.async { capture.stopDictation() }
+            running.input.close()
+            toast(getString(R.string.cloud_recording_stopped))
         }
     }
 
@@ -450,14 +477,14 @@ class VoiceAccessibilityService : AccessibilityService() {
             var rawText: String? = null
             var committed = false
             try {
-                if (running.config.semanticEnabled) {
+                if (running.cleanupEnabled) {
                     running.keepOriginal = CompletableDeferred()
                     showRawBubble()
                 }
                 val stopped: AudioCapture.StoppedDictation
                 val reusePreview: Boolean
                 val range = try {
-                    stopped = capture.stopDictation()
+                    stopped = running.stoppedCapture?.await() ?: capture.stopDictation()
                     val samples = stopped.samples
                     running.input.close()
                     val ordinary = withContext(Dispatchers.Default) {
@@ -481,17 +508,26 @@ class VoiceAccessibilityService : AccessibilityService() {
                     return@launch
                 }
                 if (stopped.interrupted) toast(getString(R.string.dictation_capture_interrupted))
-                val recognition = finishRecognition(running, stopped.samples, range, reusePreview)
-                val result = checkNotNull(recognition.result)
-                if (BuildConfig.DEBUG && running.config.routingEnabled) {
-                    Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
+                val result = if (running.transcription != null) {
+                    requireCloudSession(running)
+                    val text = running.transport(cloudDictation).transcribe(running.transcription, stopped.samples, range.audio, null)
+                    requireCloudSession(running)
+                    RecognitionResult(text, null)
+                } else {
+                    val recognition = finishRecognition(running, stopped.samples, range, reusePreview)
+                    if (BuildConfig.DEBUG && running.config.routingEnabled) {
+                        Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
+                    }
+                    val recognized = checkNotNull(recognition.result)
+                    recognized.copy(language = recognized.language ?: recognition.choice.language)
                 }
                 val transcript = result.text.trim().takeIf(String::isNotEmpty)
                     ?: throw IllegalArgumentException("No speech text")
                 rawText = transcript
-                val language = result.language ?: recognition.choice.language.orEmpty()
+                val language = result.language.orEmpty()
                 val cueSpoken = SpokenCorrectionCue.occursIn(transcript, running.config.correctionCue)
-                if (!cueSpoken && running.config.semanticEnabled && running.config.livePreview && !running.previewWritesBlocked &&
+                if (!cueSpoken && running.transcription == null && running.cloudCleanup == null &&
+                    running.config.semanticEnabled && running.config.livePreview && !running.previewWritesBlocked &&
                     !running.draft.original.facts.copyOnly && running.draft.original.selectedText.isEmpty()) {
                     // Finish the preview with the loaded formatter before starting final cleanup.
                     val keepOriginal = checkNotNull(running.keepOriginal)
@@ -534,19 +570,20 @@ class VoiceAccessibilityService : AccessibilityService() {
                         running.shortenedEdit = SpokenCorrectionCue.proposal(transcript, running.config.correctionCue)
                     }
                     transcript
-                } else if (running.config.semanticEnabled) {
+                } else if (running.cleanupEnabled) {
                     running.formatterPreparation?.cancel()
                     running.formatting?.close()
                     finishCleanup(running, transcript, language, measure)
                 } else formatTranscript(running, transcript, language, finished = true)
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
+                if (running.usesCloud) requireCloudSession(running)
                 val raw = transcript.takeUnless { it == finalText }
                 val shortened = running.shortenedEdit?.takeIf { it.isNotBlank() && it != finalText }
                 val applied = running.fieldWork.withLock {
                     applyDraft(running, finalText, final = true, alternative = shortened ?: raw,
                         alternativeIsShortened = shortened != null,
-                        lengthFallback = raw.takeUnless { running.config.semanticEnabled })
+                        lengthFallback = raw.takeUnless { running.cleanupEnabled })
                 }
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=final_write result=$applied empty=${finalText.isBlank()}")
                 committed = applied == DraftWrite.APPLIED
@@ -554,7 +591,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     restoreSessionDraft(running)
                     if (session === running && finalText.isNotBlank()) {
                         offerCopy(shortened ?: finalText, originalTranscript =
-                            if (shortened != null) transcript else raw.takeIf { running.config.semanticEnabled })
+                            if (shortened != null) transcript else raw.takeIf { running.cleanupEnabled })
                     }
                 }
             } catch (error: CancellationException) {
@@ -564,7 +601,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=dictation_failed error=${error.javaClass.simpleName} " +
                     "original_available=${rawText != null}")
                 restoreSessionDraft(running)
-                reportDictationFailure(error, rawText != null && running.config.semanticEnabled)
+                reportDictationFailure(error, rawText != null && running.cleanupEnabled)
                 rawText?.let(::offerCopy)
             } finally {
                 if (running.keepOriginal != null && session === running) hideRawBubble()
@@ -613,6 +650,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                 shortenedFinalCleanupForTest.getAndSet(null)?.let { throw ShortenedDictation(it) }
             }
             val editing = running.cleanup.finishOrStart(transcript, language) {
+                if (running.cloudCleanup != null) return@finishOrStart scope.async {
+                    requireCloudSession(running)
+                    val edited = running.transport(cloudDictation).clean(running.cloudCleanup, transcript, language)
+                    requireCloudSession(running)
+                    if (SemanticDraft.substantiallyShortened(transcript, edited)) throw ShortenedDictation(edited)
+                    edited
+                }
                 scope.async(Dispatchers.Default) {
                     semanticWork.withLock {
                         val model = SpeakSettings.semanticModel(running.config)
@@ -676,10 +720,23 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun requireCloudSession(running: DictationSession) {
+        val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
+        if (session === running && state == State.PROCESSING && current != null && running.accepts(current) &&
+            UserSettings.accessibilityDisclosureAccepted(this) && SpeakSettings.load(this) == running.config &&
+            CloudTask.entries.all { running.profile(it) == null || running.profile(it) == cloudSettings.active(it) }) return
+        if (session === running) {
+            cancelSession()
+            resetTargetState()
+        }
+        throw CancellationException("Dictation changed")
+    }
+
     private fun reportDictationFailure(error: Exception, cleanupFailed: Boolean = false) = toast(when (error) {
         is ModelIntegrityException -> getString(R.string.dictation_model_invalid)
         is LanguageDetectorException -> getString(R.string.dictation_detector_failed)
         is MissingLanguageRouteException -> routeFailureMessage(error)
+        is CloudRequestException -> getString(if (cleanupFailed) R.string.cloud_cleanup_failed else R.string.cloud_transcription_failed)
         else -> getString(if (cleanupFailed) R.string.dictation_semantic_failed else R.string.dictation_failed)
     })
 
@@ -886,8 +943,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     internal fun observeWrite(
         write: PendingFieldWrite, node: AccessibilityNodeInfo, excluded: Set<String>, immediate: Boolean,
     ): WriteStatus {
-        if (!node.refresh()) return WriteStatus.REJECTED
-        val current = node.toFacts(excluded) ?: return WriteStatus.REJECTED
+        val current = node.takeIf { it.refresh() }?.toFacts(excluded) ?: return WriteStatus.REJECTED
         if (FieldTargetPolicy.isFresh(write.destination, current)) return WriteStatus.APPLIED
         if (FieldTargetPolicy.isFresh(write.draft.expected, current)) return WriteStatus.WAITING
         if (write.selectionRequested || (!immediate && !FieldTargetPolicy.isFresh(write.textAtEnd, current)) ||
@@ -952,7 +1008,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 liveCleanup?.join()
                 running.cleanupVerificationJob?.join()
                 if (running.batchAudio != null) running.recognition?.join()
-                if (running.config.semanticEnabled) processing?.join()
+                running.stoppedCapture?.join()
+                if (running.cleanupEnabled || running.usesCloud) processing?.join()
             }
         }
     }
@@ -1069,7 +1126,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             if (running.overflow) return@coroutineScope null
             dictationRecognition.recognizeBatch(RecognitionChoice(model, null), { verifyModel(running, it) }) { recognizer ->
-                if (running.config.semanticEnabled && !(BuildConfig.DEBUG && deferCleanupVerificationForTest.get())) {
+                if (running.localCleanup && !(BuildConfig.DEBUG && deferCleanupVerificationForTest.get())) {
                     withContext(Dispatchers.Main.immediate) {
                         if (session === running && state == State.LISTENING) {
                             // The session owns this job so the recognizer can return the raw draft independently.
@@ -1225,7 +1282,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     shortChoice != null
                 }
             }
-            var routedPrefix = if (running.config.routingEnabled) {
+            var routedPrefix = if (!running.config.routingEnabled) null else {
                 val checkQuiet: (suspend (FloatArray) -> SpeechGate.Bounds?)? =
                     if (BuildConfig.DEBUG && quietRoutePreviewForTest.get() && previewNeeded) {
                         { audio ->
@@ -1262,7 +1319,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (!running.overflow) throw error
                     return null
                 }
-            } else null
+            }
             if (running.overflow) return null
             var prefix = routedPrefix?.takeUnless { it.quiet }?.languageAudio()
             if (!previewNeeded) {
@@ -2299,7 +2356,19 @@ class VoiceAccessibilityService : AccessibilityService() {
         val batchAudio: CompletableDeferred<CapturedSpeech>?,
         var orukeetPreview: Boolean,
         val formatting: SessionTextFormatting?,
+        val transcription: CloudProfile?,
+        val cloudCleanup: CloudProfile?,
     ) {
+        val cleanupEnabled get() = config.semanticEnabled || cloudCleanup != null
+        val localCleanup get() = config.semanticEnabled && cloudCleanup == null
+        val usesCloud get() = transcription != null || cloudCleanup != null
+        var stoppedCapture: Deferred<AudioCapture.StoppedDictation>? = null
+        private val testTransport = if (BuildConfig.DEBUG && usesCloud) nextCloudTransportForTest.getAndSet(null) else null
+        fun transport(default: CloudDictation) = testTransport ?: default
+        fun profile(task: CloudTask) = when (task) {
+            CloudTask.TRANSCRIPTION -> transcription
+            CloudTask.CLEANUP -> cloudCleanup
+        }
         val fieldWork = Mutex()
         var pendingWrite: PendingFieldWrite? = null
         var previewWritesBlocked = false
@@ -2336,6 +2405,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     companion object {
         internal val nextReplayPcm16ForTest = AtomicReference<((ShortArray) -> Unit)?>(null)
+        internal val nextCloudTransportForTest = AtomicReference<CloudDictation?>(null)
         internal val nextFormatterInputForTest = AtomicReference<((String, Boolean) -> String)?>(null)
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)

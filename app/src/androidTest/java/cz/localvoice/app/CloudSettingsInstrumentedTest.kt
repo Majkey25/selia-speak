@@ -1,0 +1,77 @@
+package cz.localvoice.app
+
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class CloudSettingsInstrumentedTest {
+    @Test
+    fun credentialsAreEncryptedAndBoundToTaskDestinationAndRevision() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(target.cacheDir, "cloud-test-${UUID.randomUUID()}")
+        val context = object : ContextWrapper(target) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        val audio = CloudTask.TRANSCRIPTION
+        val text = CloudTask.CLEANUP
+        val store = CloudSettings(context)
+        val reader = CloudSettings(context)
+        val profile = CloudProfile("custom", "https://example.test/v1", "model", true)
+        val key = "test-key-${UUID.randomUUID()}"
+        try {
+            assertNull(reader.active(audio))
+            assertThrows(IllegalArgumentException::class.java) { store.save(audio, profile, null) }
+            assertThrows(IllegalArgumentException::class.java) { store.save(audio, profile, "secret\r\nX-Test: value") }
+            store.save(audio, profile, key)
+            val first = requireNotNull(reader.active(audio))
+            var cancelled = false
+            val cancel = { cancelled = true }
+            assertEquals(key, reader.authorizedKey(audio, first, cancel))
+            var completedCallCancelled = false
+            val completed = { completedCallCancelled = true }
+            reader.authorizedKey(audio, first, completed)
+            reader.finishRequest(audio, completed)
+            assertFalse(reader.hasKey(text))
+            val encrypted = directory.listFiles()!!.single().readBytes()
+            assertFalse(String(encrypted, Charsets.ISO_8859_1).contains(key))
+            val changed = first.copy(baseUrl = "https://another.test")
+            assertThrows(IllegalArgumentException::class.java) { store.save(audio, changed, null) }
+            assertFalse(cancelled)
+            store.save(audio, first.copy(model = "other-model"), null)
+            assertTrue(cancelled)
+            assertFalse(completedCallCancelled)
+            reader.finishRequest(audio, cancel)
+            assertThrows(CloudRequestException::class.java) {
+                store.save(audio, first, null, expectedRevision = first.revision)
+            }
+            assertThrows(CloudRequestException::class.java) { store.remove(audio, first.revision) }
+            assertThrows(CloudRequestException::class.java) { reader.authorizedKey(audio, first) }
+            assertEquals(key, reader.authorizedKey(audio, requireNotNull(reader.active(audio))))
+            store.save(text, profile, "other-secret")
+            val textProfile = requireNotNull(reader.active(text))
+            File(directory, "cloud-CLEANUP.bin").writeBytes(encrypted)
+            assertThrows(CloudRequestException::class.java) { reader.authorizedKey(text, textProfile) }
+            assertNull(CloudSettings(context).profile(text))
+            store.save(audio, changed.copy(enabled = false), null)
+            assertNull(reader.active(audio))
+            assertFalse(reader.hasKey(audio))
+            val official = requireNotNull(cloudProviders.find { it.id == "openai" })
+            store.save(audio, profile.copy(baseUrl = official.baseUrl), key)
+            assertThrows(IllegalArgumentException::class.java) {
+                store.save(audio, profile.copy(providerId = official.id, baseUrl = official.baseUrl), null)
+            }
+            store.remove(audio)
+            assertNull(reader.profile(audio))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+}

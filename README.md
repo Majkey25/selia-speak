@@ -159,9 +159,25 @@ Hardware memory, latency, battery use, and language accuracy require device chec
 
 ## Privacy and safe insertion
 
-No account, advertising, analytics, API key, or cloud transcription. Downloads
-contact Hugging Face and GitHub and verify pinned byte counts and SHA-256 hashes. Dictation
-audio stays in RAM; transcript history is off. Recording requires an explicit gesture.
+Selia Speak requires no account and includes no advertising or analytics. By
+default, speech recognition and optional text editing run on your phone.
+Downloads contact Hugging Face and GitHub and verify pinned byte counts and
+SHA-256 hashes. Recording starts only when you request it. Audio and temporary
+transcripts are processed in memory.
+
+**Cloud providers** offers two independent, optional settings on the dashboard.
+Cloud transcription sends the captured audio for the current dictation when you
+tap Stop, up to 10 minutes per recording. Cloud cleanup sends the current
+transcript after Stop, with the cleanup instructions. Each request includes the
+selected model ID and uses the API key to authenticate. Each option shows the
+destination and what will be sent. Choose a preset or enter an HTTPS endpoint
+implementing the OpenAI-compatible API for that task. Enter your chosen model
+ID and your own API key. Saving a key keeps the selection inactive unless you explicitly
+enable the task. Selia protects the key with Android Keystore and excludes it
+from backup. Surrounding text in the editor stays on the phone. The provider
+you enable may charge for processing and handles submitted data under its own
+terms. Disable a task to stop future requests, or remove its profile and key.
+This does not recall data that the provider already received.
 
 Accessibility identifies the active field and inserts requested text. Fields
 reported as passwords, numeric or phone inputs are blocked. Compose editors that
@@ -201,6 +217,12 @@ the repository's Gradle wrapper:
 APK: `app/build/outputs/apk/debug/app-debug.apk`. Debug signing is for local
 testing; it is not a Google Play production signing configuration.
 
+Run the same Astral ty check as CI from the repository root:
+
+```powershell
+uvx --python 3.12 --with tokenizers==0.23.3 ty@1.0.0 check
+```
+
 For a Google Play upload on Windows, build a release bundle and sign it:
 
 ```powershell
@@ -230,10 +252,7 @@ See [QA](docs/QA.md) for evidence and gaps.
 
 ## License and origin
 
-Original Selia Speak material is source-visible proprietary. Official binaries
-may be used without charge under [LICENSE](LICENSE); additional source or
-commercial rights require written permission. This is not an open-source license.
-
-Based on [Local Voice at 51181a9](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2).
-That previously published material retains its MIT grant. Dependencies, models,
-and contributors retain their rights. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Selia Speak is open source under the [MIT License](LICENSE). It is based on
+[Local Voice at 51181a9](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2),
+also under MIT. Dependencies and models retain their applicable licenses and
+attribution. See [third-party notices](THIRD_PARTY_NOTICES.md).

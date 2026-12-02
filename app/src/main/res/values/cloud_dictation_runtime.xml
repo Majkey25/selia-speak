@@ -1,0 +1,5 @@
+<resources>
+    <string name="cloud_recording_stopped">Recording stopped. Tap Finish to send the dictation, or cancel to discard it.</string>
+    <string name="cloud_transcription_failed">Cloud transcription failed. Check your connection and provider settings.</string>
+    <string name="cloud_cleanup_failed">Cloud text cleanup failed. You can copy the original transcript.</string>
+</resources>

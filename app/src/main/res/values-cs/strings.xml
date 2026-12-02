@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Selia Speak</string>
     <string name="introduction_title">Mluvte. Klávesnici si nechte.</string>
-    <string name="introduction_body">Diktujte do právě otevřené aplikace. Rozpoznávání řeči běží přímo v telefonu.</string>
+    <string name="introduction_body">Diktujte do právě otevřené aplikace. Ve výchozím nastavení probíhá rozpoznávání řeči přímo v telefonu.</string>
     <string name="introduction_steps">Vyberte jazyk a model. Jednou ho stáhněte. Klepnutím na plovoucí mikrofon spusťte nahrávání a dalším klepnutím ho dokončete.</string>
     <string name="continue_setup">Začít</string>
     <string name="setup_title">Nastavte plovoucí mikrofon</string>
@@ -205,13 +205,13 @@
     <string name="search_languages">Hledat jazyk</string>
     <string name="privacy_terms">Soukromí, podmínky a odstranění dat</string>
     <string name="accessibility_name">Plovoucí mikrofon Selia Speak</string>
-    <string name="accessibility_description">Lokální diktování s bezpečným vložením do aktivního textového pole.</string>
+    <string name="accessibility_description">Diktujte do aktivního textového pole s klávesnicí, na kterou jste zvyklí.</string>
     <string name="accessibility_disclosure_title">Než povolíte plovoucí mikrofon</string>
     <string name="accessibility_disclosure_field_access">Selia Speak čte aktivní textové pole a jeho výběr, aby mohl diktovaný text bezpečně vrátit na stejné místo.</string>
     <string name="accessibility_disclosure_recording">Mikrofon poslouchá pouze po klepnutí nebo podržení plovoucího tlačítka.</string>
     <string name="accessibility_disclosure_insertion">Selia Speak vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
     <string name="accessibility_disclosure_secure_fields">Pole označená aplikací jako hesla, čísla nebo telefonní čísla jsou blokována. Některé aplikace typ pole neuvádějí.</string>
-    <string name="accessibility_disclosure_network">Zvuk i diktovaný text se zpracovávají v tomto telefonu. Internet slouží ke stažení ověřených souborů modelů.</string>
+    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Pokud zapnete cloudový přepis, po zastavení dostane vybraný poskytovatel nahrávku. Pokud zapnete cloudovou úpravu, její poskytovatel dostane diktovaný přepis. Text, který už je v poli, zůstává v telefonu. Aplikace využívá internet také ke stahování modelů.</string>
     <string name="accessibility_disclosure_consent">Rozumím tomuto použití přístupu pro usnadnění a souhlasím s ním.</string>
     <string name="accessibility_disclosure_continue">Souhlasit a otevřít nastavení</string>
     <string name="accessibility_disclosure_open">Zkontrolovat přístup plovoucího mikrofonu</string>
@@ -249,7 +249,7 @@
     <string name="copy_result">Kopírovat</string>
     <string name="copy_edited_result">Kopírovat úpravu</string>
     <string name="copy_original_transcript">Kopírovat původní</string>
-    <string name="dictation_processing">Lokální model stále zpracovává přepis.</string>
+    <string name="dictation_processing">Diktát se ještě zpracovává.</string>
     <string name="dictation_model_required">Nejdříve vyberte a nainstalujte model.</string>
     <string name="dictation_microphone_required">Povolte mikrofon v Selia Speak.</string>
     <string name="dictation_microphone_failed">Mikrofon nelze spustit. Zkontrolujte oprávnění a zkuste to znovu.</string>
@@ -260,7 +260,7 @@
     <string name="dictation_cleanup_original_offer">Úprava textu selhala. Klepněte na Použít původní přepis a přepis se vloží.</string>
     <string name="dictation_model_invalid">Model se nepodařilo ověřit. Nainstalujte ho znovu v Selia Speak.</string>
     <string name="dictation_detector_failed">Jazyk se nepodařilo rozpoznat. Zkuste v pokročilém nastavení jiný detektor.</string>
-    <string name="dictation_start">Spustit lokální diktování</string>
+    <string name="dictation_start">Spustit diktování</string>
     <string name="dictation_finish">Dokončit nahrávání</string>
     <string name="dictation_local_processing">Zpracovávání v telefonu</string>
     <string name="dictation_undo_blocked">Pole se změnilo, proto bylo vrácení zablokováno.</string>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_settings">Cloud providers</string>
+    <string name="cloud_transcription">Cloud transcription</string>
+    <string name="cloud_cleanup">Cloud text cleanup</string>
+    <string name="cloud_help">Dictation runs on this phone by default. Choose separately who may receive your recording or transcript after you stop. The text already in the field is never included. Saving an API key alone leaves cloud processing off.</string>
+    <string name="cloud_enabled">On</string>
+    <string name="cloud_disabled">Off</string>
+    <string name="cloud_turn_off">Turn off</string>
+    <string name="cloud_audio_consent">Send my recorded audio to this provider after I stop.</string>
+    <string name="cloud_text_consent">Send my dictated transcript to this provider for editing after I stop.</string>
+    <string name="cloud_configure">Configure provider</string>
+    <string name="cloud_remove">Remove settings and key</string>
+    <string name="cloud_remove_confirm">Remove the provider settings and API key for %1$s?</string>
+    <string name="cloud_provider">Provider: %1$s</string>
+    <string name="cloud_custom">Custom endpoint</string>
+    <string name="cloud_url">HTTPS base URL</string>
+    <string name="cloud_model">Model ID</string>
+    <string name="cloud_key">API key</string>
+    <string name="cloud_key_replace">Replace saved API key</string>
+    <string name="cloud_save">Save</string>
+    <string name="cloud_storage_error">Could not access the provider settings. Check the settings and try again.</string>
+</resources>

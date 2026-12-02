@@ -120,6 +120,10 @@ class MainActivity : ComponentActivity() {
     private var accessibilityEnabled by mutableStateOf(false)
     private var disclosureAccepted by mutableStateOf(false)
     private var settingsBusy by mutableStateOf(true)
+    private var cloudProfiles by mutableStateOf<Map<CloudTask, CloudProfile>>(emptyMap())
+    private var cloudRevision by mutableIntStateOf(0)
+    private var cloudRead: Job? = null
+    private val cloudListener: (CloudTask) -> Unit = { runOnUiThread { refreshCloudProfiles() } }
     private var message by mutableStateOf<String?>(null)
     private var downloads by mutableStateOf<Map<String, DownloadProgress>>(emptyMap())
     private val downloadJobs = mutableMapOf<String, Job>()
@@ -191,6 +195,9 @@ class MainActivity : ComponentActivity() {
                     Screen.WELCOME -> Introduction()
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
+                    Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_settings, back = true) {
+                        CloudSettingsScreen(cloudRevision)
+                    }
                     Screen.PERMISSIONS -> Page(getString(R.string.permissions), R.drawable.ic_shield, back = true) { Permissions() }
                     Screen.PRACTICE -> Practice()
                     Screen.DEVELOPER_OPTIONS -> DeveloperOptions()
@@ -214,6 +221,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         testModeObserver = UserSettings.observeTestMode(this, ::updateTestMode)
+        CloudSettings.registerListener(cloudListener)
+        refreshCloudProfiles()
     }
 
     override fun onResume() {
@@ -229,6 +238,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         testModeObserver?.close()
         testModeObserver = null
+        CloudSettings.unregisterListener(cloudListener)
         super.onStop()
     }
 
@@ -263,6 +273,17 @@ class MainActivity : ComponentActivity() {
                 message = getString(R.string.settings_error)
             } finally {
                 settingsBusy = false
+            }
+        }
+    }
+
+    private fun refreshCloudProfiles() {
+        cloudRevision++
+        cloudRead?.cancel()
+        cloudRead = lifecycleScope.launch {
+            cloudProfiles = withContext(Dispatchers.IO) {
+                val store = CloudSettings(this@MainActivity)
+                CloudTask.entries.mapNotNull { task -> store.active(task)?.let { task to it } }.toMap()
             }
         }
     }
@@ -553,11 +574,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun dictationStep(): NextStep {
         val serviceConnected by ServiceConnection.connected.collectAsState()
-        val missingRouteModel = if (config.routingEnabled) config.routes.values.firstOrNull { it !in installedIds }
+        val localSpeech = CloudTask.TRANSCRIPTION !in cloudProfiles
+        val missingRouteModel = if (localSpeech && config.routingEnabled) config.routes.values.firstOrNull { it !in installedIds }
             else null
         val permissions: () -> Unit = { screen = Screen.PERMISSIONS }
         return when {
-            config.activeModelId == null || config.requiresDefaultModelFiles && config.activeModelId !in installedIds ->
+            localSpeech && (config.activeModelId == null || config.requiresDefaultModelFiles && config.activeModelId !in installedIds) ->
                 NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
                 R.string.choose_model, R.drawable.ic_models) { openModels() }
             !microphoneGranted -> NextStep(R.string.status_microphone, R.string.status_microphone_detail,
@@ -566,7 +588,7 @@ class MainActivity : ComponentActivity() {
                 R.string.status_accessibility_detail, R.string.review_permissions, R.drawable.ic_shield, permissions)
             !serviceConnected -> NextStep(R.string.status_service_disconnected,
                 R.string.status_service_disconnected_detail, R.string.review_permissions, R.drawable.ic_shield, permissions)
-            config.routingEnabled && config.detectorModelId !in installedIds ->
+            localSpeech && config.routingEnabled && config.detectorModelId !in installedIds ->
                 NextStep(R.string.status_detector_missing, R.string.status_model_restore_detail,
                     R.string.choose_detector, R.drawable.ic_language) {
                     openModels(ModelRole.LANGUAGE_DETECTOR)
@@ -576,7 +598,7 @@ class MainActivity : ComponentActivity() {
                     R.string.choose_model, R.drawable.ic_models) {
                     openModels(speechQuery = ModelCatalog.byId(missingRouteModel)?.name.orEmpty())
                 }
-            config.semanticEnabled && config.semanticModelId !in installedIds ->
+            CloudTask.CLEANUP !in cloudProfiles && config.semanticEnabled && config.semanticModelId !in installedIds ->
                 NextStep(R.string.status_cleanup_missing, R.string.status_model_restore_detail,
                     R.string.install_semantic, R.drawable.ic_edit) {
                     openModels(ModelRole.SEMANTIC)
@@ -593,7 +615,8 @@ class MainActivity : ComponentActivity() {
         val active = ModelCatalog.byId(config.activeModelId)
         val step = dictationStep()
         val ready = step.title == R.string.status_ready
-        val modelReady = if (config.routingEnabled) {
+        val cloudSpeech = cloudProfiles[CloudTask.TRANSCRIPTION]
+        val modelReady = cloudSpeech != null || if (config.routingEnabled) {
             (!config.requiresDefaultModelFiles || config.activeModelId in installedIds) &&
                 config.detectorModelId in installedIds && config.routes.values.all { it in installedIds }
         } else config.activeModelId in installedIds
@@ -611,7 +634,8 @@ class MainActivity : ComponentActivity() {
                 Text(getString(step.detail))
                 // The checklist shows how far setup is. It is hidden once the three requirements are met.
                 if (!(modelReady && microphoneGranted && floatingReady)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val modelLabel = if (config.routingEnabled) R.string.routing_title else R.string.active_model
+                    val modelLabel = if (cloudSpeech != null) R.string.cloud_transcription
+                        else if (config.routingEnabled) R.string.routing_title else R.string.active_model
                     Status(getString(modelLabel), R.drawable.ic_models, modelReady, R.string.check_done, R.string.check_needed)
                     Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted,
                         R.string.check_done, R.string.check_needed)
@@ -631,7 +655,11 @@ class MainActivity : ComponentActivity() {
                 Text(getString(R.string.microphone_idle), color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
             }
-            Section {
+            if (cloudSpeech != null) Section {
+                Heading(getString(R.string.cloud_transcription), icon = R.drawable.ic_waveform)
+                Text(cloudSpeech.model, style = MaterialTheme.typography.titleLarge)
+                Text(cloudSpeech.baseUrl)
+            } else Section {
                 val modelTitle = if (config.routingEnabled) R.string.default_speech_model else R.string.active_model
                 Heading(getString(modelTitle), icon = R.drawable.ic_models)
                 Text(active?.name ?: getString(R.string.no_model), style = MaterialTheme.typography.titleLarge)
@@ -661,7 +689,13 @@ class MainActivity : ComponentActivity() {
                     Secondary(getString(changeModel), R.drawable.ic_models) { openModels() }
                 }
             }
-            Section { TextCleanup() }
+            val cloudCleanup = cloudProfiles[CloudTask.CLEANUP]
+            if (cloudCleanup != null) Section {
+                Heading(getString(R.string.cloud_cleanup), icon = R.drawable.ic_edit)
+                Text(cloudCleanup.model, style = MaterialTheme.typography.titleLarge)
+                Text(cloudCleanup.baseUrl)
+            } else Section { TextCleanup() }
+            Secondary(getString(R.string.cloud_settings), R.drawable.ic_settings) { screen = Screen.CLOUD }
             Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
             Secondary(getString(R.string.appearance_title), R.drawable.ic_settings) { screen = Screen.APPEARANCE }
             Column {
@@ -1816,7 +1850,7 @@ class MainActivity : ComponentActivity() {
         val fromModelTrial: Boolean = false, val onPick: (String?) -> Unit,
     )
     private class NextStep(val title: Int, val detail: Int, val action: Int, @param:DrawableRes val icon: Int, val run: () -> Unit)
-    private enum class Screen { WELCOME, DASHBOARD, MODELS, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
+    private enum class Screen { WELCOME, DASHBOARD, MODELS, CLOUD, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
     private enum class ModelSort { SIZE, ERROR, SPEED }
 
     private sealed interface ModelTrialState {

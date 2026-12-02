@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Selia Speak</string>
     <string name="introduction_title">Speak. Keep your keyboard.</string>
-    <string name="introduction_body">Dictate into the app you are using. Speech recognition runs on your phone.</string>
+    <string name="introduction_body">Dictate into the app you are using. Speech recognition runs on your phone by default.</string>
     <string name="introduction_steps">Choose a language and model. Download it once. Tap the floating microphone to start, then tap again to finish.</string>
     <string name="continue_setup">Get started</string>
     <string name="setup_title">Set up the floating microphone</string>
@@ -205,13 +205,13 @@
     <string name="search_languages">Search languages</string>
     <string name="privacy_terms">Privacy, terms and data deletion</string>
     <string name="accessibility_name">Selia Speak floating microphone</string>
-    <string name="accessibility_description">Local dictation with safe insertion into the active text field.</string>
+    <string name="accessibility_description">Dictate into the active text field with your usual keyboard.</string>
     <string name="accessibility_disclosure_title">Before enabling the floating microphone</string>
     <string name="accessibility_disclosure_field_access">Selia Speak reads the active text field and its selection to return your dictated text to the same place safely.</string>
     <string name="accessibility_disclosure_recording">The microphone listens only after you tap or hold the floating button.</string>
     <string name="accessibility_disclosure_insertion">Selia Speak inserts or updates the text you dictate in the verified field. It does not send messages or submit forms.</string>
     <string name="accessibility_disclosure_secure_fields">Fields marked by the app as passwords, numbers or phone input are blocked. Some apps do not report an input type.</string>
-    <string name="accessibility_disclosure_network">Audio and dictated text are processed on this phone. Internet is used to download verified model files.</string>
+    <string name="accessibility_disclosure_network">Dictation runs on this phone by default. If you enable cloud transcription, your chosen provider receives the recording after you stop. If you enable cloud cleanup, its provider receives the dictated transcript. Existing text in the field stays on this phone. The app also uses the internet to download models.</string>
     <string name="accessibility_disclosure_consent">I understand and agree to this use of accessibility access.</string>
     <string name="accessibility_disclosure_continue">Agree and open settings</string>
     <string name="accessibility_disclosure_open">Review floating microphone access</string>
@@ -249,7 +249,7 @@
     <string name="copy_result">Copy</string>
     <string name="copy_edited_result">Copy edited</string>
     <string name="copy_original_transcript">Copy original</string>
-    <string name="dictation_processing">The local model is still processing.</string>
+    <string name="dictation_processing">Your dictation is still being processed.</string>
     <string name="dictation_model_required">Choose and install a model first.</string>
     <string name="dictation_microphone_required">Allow microphone access in Selia Speak.</string>
     <string name="dictation_microphone_failed">The microphone could not start. Check permission and try again.</string>
@@ -260,7 +260,7 @@
     <string name="dictation_cleanup_original_offer">Text cleanup failed. Tap Use original transcript to insert it.</string>
     <string name="dictation_model_invalid">The model could not be verified. Reinstall it in Selia Speak.</string>
     <string name="dictation_detector_failed">Language detection failed. Try another detector in Advanced settings.</string>
-    <string name="dictation_start">Start local dictation</string>
+    <string name="dictation_start">Start dictation</string>
     <string name="dictation_finish">Finish recording</string>
     <string name="dictation_local_processing">Processing locally</string>
     <string name="dictation_undo_blocked">The field changed, so undo was blocked.</string>

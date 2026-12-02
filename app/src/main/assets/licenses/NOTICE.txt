@@ -2,7 +2,7 @@ Selia Speak third-party notices
 
 This APK includes APACHE-2.0.txt and WHISPER-MIT.txt alongside this file.
 
-Inherited Local Voice code, Copyright (c) 2026 Majkey25, MIT License.
+Selia Speak and inherited Local Voice code, Copyright (c) 2026 Majkey25, MIT License.
 See LOCAL-VOICE-MIT.txt for the copyright and permission notice.
 
 sherpa-onnx 1.13.6, k2-fsa contributors, Apache License 2.0.
@@ -40,6 +40,9 @@ https://huggingface.co/litert-community/Qwen3-0.6B
 AndroidX and Kotlin components retain their upstream Apache 2.0 notices.
 https://source.android.com/docs/setup/about/licenses
 https://github.com/JetBrains/kotlin
+
+OkHttp, Square contributors, Apache License 2.0.
+https://github.com/square/okhttp
 
 Speech recognition, language detection and semantic editing models are downloaded separately.
 

@@ -8,6 +8,16 @@ permissions:
   contents: read
 
 jobs:
+  python-types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          version: "0.13.5"
+      - name: Check Python types
+        run: uvx --python 3.12 --with tokenizers==0.23.3 ty@1.0.0 check
+
   verify:
     runs-on: ubuntu-latest
     steps:

@@ -240,8 +240,8 @@ object SpeakSettings {
         editStoredConfig(context) { saved ->
             val active = ModelCatalog.byId(saved.activeModelId)
             val updated = saved.copy(routingEnabled = enabled)
-            val dictationEnabled = saved.enabled && active != null &&
-                (!updated.requiresDefaultModelFiles || ModelRepository(context).isInstalled(active))
+            val dictationEnabled = saved.enabled && (CloudSettings(context).active(CloudTask.TRANSCRIPTION) != null ||
+                active != null && (!updated.requiresDefaultModelFiles || ModelRepository(context).isInstalled(active)))
             updated.copy(enabled = dictationEnabled)
         }
 
@@ -261,8 +261,9 @@ object SpeakSettings {
         saved.copy(
             activeModelId = saved.activeModelId.takeUnless { active },
             language = saved.language.takeUnless { active },
-            enabled = saved.enabled && !active && (routing && !saved.usesDefaultRoutingFallback ||
-                ModelCatalog.byId(saved.activeModelId)?.let { ModelRepository(context).isInstalled(it) } == true),
+            enabled = saved.enabled && (CloudSettings(context).active(CloudTask.TRANSCRIPTION) != null ||
+                !active && (routing && !saved.usesDefaultRoutingFallback ||
+                    ModelCatalog.byId(saved.activeModelId)?.let { ModelRepository(context).isInstalled(it) } == true)),
             routingEnabled = routing,
             detectorModelId = saved.detectorModelId.takeUnless { it == modelId },
             routes = saved.routes.filterValues { it != modelId },
@@ -319,9 +320,11 @@ object SpeakSettings {
         // Turning off only this fallback must work even after an assigned model becomes unavailable.
         if (saved.routingFallbackOnLanguageChange && config == saved.copy(routingFallbackOnLanguageChange = false)) return
         val repository = ModelRepository(context)
-        val checkRoutingAvailability = config.routingEnabled && (config.enabled || !saved.routingEnabled)
+        val localRecognition = config.enabled && CloudSettings(context).active(CloudTask.TRANSCRIPTION) == null
+        val checkRoutingAvailability = config.routingEnabled && (localRecognition || !saved.routingEnabled)
         val active = ModelCatalog.byId(config.activeModelId)
-        val checkDefaultAvailability = config.requiresDefaultModelFiles && (config.enabled || checkRoutingAvailability)
+        require(!localRecognition || active != null) { "Select a model before starting dictation" }
+        val checkDefaultAvailability = config.requiresDefaultModelFiles && (localRecognition || checkRoutingAvailability)
         if (active != null && (checkDefaultAvailability || active.id != saved.activeModelId)) {
             check(repository.isInstalled(active)) { "Install the selected model first" }
         }
@@ -356,7 +359,7 @@ object SpeakSettings {
                 "Choose a fallback model with two installed routes and an installed streaming route"
             }
         }
-        val checkCleanupAvailability = (config.enabled && !saved.enabled) || !saved.semanticEnabled ||
+        val checkCleanupAvailability = (config.enabled && !saved.enabled && CloudSettings(context).active(CloudTask.CLEANUP) == null) || !saved.semanticEnabled ||
             config.semanticModelId != saved.semanticModelId
         if (config.semanticEnabled && checkCleanupAvailability) check(repository.isInstalled(semanticModel(config))) {
             "Install the local editing model first"
@@ -436,7 +439,6 @@ object SpeakSettings {
                 require(it.role == ModelRole.ASR) { "Choose a speech recognition model" }
             }
         }
-        require(!config.enabled || active != null) { "Select a model before starting dictation" }
         require(config.language == null || config.language in ModelCatalog.languages) { "Unsupported dictation language" }
         if (active != null && !config.routingEnabled) {
             require(config.language == null || active.manualLanguage) { "This model chooses its language automatically" }
