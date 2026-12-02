@@ -110,6 +110,7 @@ class SpeechModelBenchmarkInstrumentedTest {
     fun comparesFinalLanguageWindowsAfterRoutingRefusal() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("finalLanguageWindowProbe") == "true")
+        val compareInterior = arguments.getString("finalLanguageInteriorProbe") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val controlDirectory = File(context.filesDir, "routing-unconfigured")
@@ -128,8 +129,13 @@ class SpeechModelBenchmarkInstrumentedTest {
             val bounds = gate.findSpeechRange(pcm, rate) ?: recoverQuietSpeech(context, pcm)
             bounds?.let { CapturedSpeech(pcm, it) }
         }
+        if (compareInterior) {
+            assertEquals("Every fixture must pass the speech gate in this comparison", emptyList<String>(),
+                inputs.filterValues { it == null }.keys.map { it.name })
+        }
         val configured = setOf("cs", "en")
-        for (detectorId in listOf(ModelCatalog.VOXLINGUA_MODEL_ID, "whisper-base-lid")) {
+        val detectors = listOf(ModelCatalog.VOXLINGUA_MODEL_ID, "whisper-base-lid")
+        for (detectorId in if (compareInterior) detectors + "whisper-small-lid" else detectors) {
             val spec = checkNotNull(ModelCatalog.byId(detectorId))
             checkNotNull(repository.acquireVerified(spec)).use {
                 SpeechLanguageDetector(context, spec).use { detector ->
@@ -149,12 +155,29 @@ class SpeechModelBenchmarkInstrumentedTest {
                         }
                         val opening = speech.routingRange(spec)
                         val label = measure("opening", opening)
-                        if (label in configured || spec.family != ModelFamily.VOXLINGUA) continue
+                        if (spec.family != ModelFamily.VOXLINGUA) continue
                         val start = speech.bounds.routingStart
-                        val end = minOf(start + speech.bounds.routingSamples, speech.bounds.routingEndLimit)
-                        for (seconds in listOf(4, 6, 8)) {
-                            if (end - start <= seconds * rate) continue
-                            measure("suffix$seconds", (end - seconds * rate) until end)
+                        val end = minOf(start + speech.bounds.routingSamples, speech.bounds.routingEndLimit, speech.samples.size)
+                        val suffix = (end - 4 * rate) until end
+                        val productionRetries = label !in configured &&
+                            speech.bounds.routingSamples > ROUTING_FINAL_SAMPLES && end > opening.last + 1
+                        var baseline = label
+                        if (label !in configured) {
+                            for (seconds in listOf(4, 6, 8)) {
+                                if (end - start <= seconds * rate) continue
+                                val retry = measure("suffix$seconds", (end - seconds * rate) until end)
+                                if (seconds == 4 && productionRetries && retry in configured) baseline = retry
+                            }
+                        }
+                        if (compareInterior) {
+                            val from = start + (end - start - 4 * rate) / 2
+                            val middle = from until from + 4 * rate
+                            val checked = baseline !in configured && end - start >= 4 * rate &&
+                                middle != opening && (!productionRetries || middle != suffix)
+                            val candidate = if (checked) measure("middle4", middle).takeIf { it in configured } ?: baseline
+                            else baseline
+                            Log.i(TAG, "final_policy $fields baseline=$baseline candidate=$candidate " +
+                                "suffix_checked=$productionRetries middle_checked=$checked")
                         }
                     }
                 }

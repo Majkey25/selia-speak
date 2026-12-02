@@ -5271,6 +5271,47 @@ and fallback. Run the existing overlay command with
 `routedCzechReplayModel=parakeet-tdt-v3-int8` for the ending audit.
 Unplugged discharge remains unmeasured.
 
+#### A middle window after a refused route
+
+The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak
+and Slovenian comparison on USB. Every input passed the speech gate.
+The baseline models the strict final choice, including the four-second
+suffix check only when the production route would run it. After a
+refusal, the candidate checks a distinct four-second window centered
+inside the admitted routing span. It considers the highest-scoring
+language across all 107 VoxLingua labels.
+
+| Policy or detector | Correct Czech / 12 | Correct English / 12 | Slovak or Slovenian assigned to Czech or English / 24 | Loaded opening, median |
+| --- | ---: | ---: | ---: | ---: |
+| VoxLingua, current final policy | 11 | 12 | 0 | 308 ms |
+| VoxLingua, plus middle window after refusal | 11 | 12 | 0 | 308 ms |
+| Whisper Base | 8 | 12 | 1 | 644 ms |
+| Whisper Small | 10 | 12 | 1 | 1,848 ms |
+
+The middle check ran on 22 inputs and changed zero decisions. It took a
+median of 124 ms and at most 128 ms. The problematic Czech clip
+`cs-4844243567685415206.wav` still scored Slovenian in the middle.
+The production suffix retry had recovered the other missing Czech
+opening, `cs-9505050723297396822.wav`. These timings exclude native
+session setup and editor work.
+
+Whisper Small correctly identified the first clip in the direct test.
+In a separate strict routed editor run on the same recorded inputs,
+it selected Czech and Orukeet at Stop. The transcript had 7 edits in
+16 words and arrived after 6.881 s. The English control kept Zipformer,
+with 1 edit in 12 words and 6.474 s after Stop. Neither clip had text
+visible before Stop. Undo restored the text and caret for both. In the
+48-clip test, Whisper Small also assigned one real Slovak clip to Czech.
+The comparison supports retaining the current routing policy.
+
+Run the [pinned detector benchmark](#retrying-a-refused-route-and-testing-automatic-fallback)
+with `-e finalLanguageInteriorProbe true` to repeat the comparison.
+Use the paired editor command there with fallback off and
+`-e routedDetector whisper-small-lid` to repeat the editor test.
+The app and test APK SHA-256 values were respectively
+`13e6d290a332c4d011984592df5d9189b09d872f35570b752c25d0ad7b8dc4ac` and
+`fc10b8b574d12834e9ff86d692ea38974d8b576ce61b4a2952045aca0e9b6faa`.
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
