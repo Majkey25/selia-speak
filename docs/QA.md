@@ -5149,6 +5149,32 @@ Two JVM assertions for the separator failed before the fix and passed
 after it. This establishes the spacing fix; the recording still has
 recognition errors.
 
+#### Full acoustic corpus with explicit local fallback
+
+Source `d81b2fc` completed all 24 pinned recordings on the offline Huawei
+with the same speaker volume and editor. The configuration used VoxLingua,
+English Zipformer, Czech Orukeet and the opt-in automatic Orukeet fallback.
+Text cleanup was off. The phone was connected to USB.
+
+| Reference language | Assigned route | Local fallback | Insert and Undo | Visible text at Stop | Word edits | Median Stop to insert |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | 12/12 | 0 | 12/12 | 11/12 | 103/260 | 0.983 s |
+| Czech | 10/12 | 2 | 12/12 | 8/12 | 98/190 | 2.106 s |
+
+The two Czech fallback cases used Orukeet in automatic language mode.
+`cs-4844243567685415206.wav` had 14 edits in 16 words and
+`cs-9505050723297396822.wav` had 21 in 24. Undo restored the exact editor
+text and caret in all 24 cases. These are new microphone captures. They
+show successful insertion with fallback enabled and 201 word edits over
+450 reference words. They do not measure the effect of fallback on the
+same captured samples or show that fallback corrected the detected language.
+
+Use the corpus command above with `-e routedCorpusFallback true` for this
+configuration. The initial attempt reached no recordings because Huawei left
+the service unbound. Reinstalling the same debug and test packages with the
+service off, then enabling it after `stage=waiting_for_service`, allowed the
+test to start.
+
 #### Retrying a refused route and testing automatic fallback
 
 The Preview 33 source build reproduced the refused Czech recording with
