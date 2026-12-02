@@ -239,6 +239,29 @@ instead of the twelve needed to format the initial draft. In two runs, initial
 formatting took 888 to 903 ms and the extension took about 51 ms. These timings
 measure text formatting with the model loaded, using USB power.
 
+Preview 58 also reuses the last window's classifications when its token IDs
+are unchanged. It formats the current text again, so capitalization edits
+and terminal punctuation still take effect. On the offline Huawei, with
+the same loaded model and 12 repetitions per case, median final-formatting
+time fell from 29.90 to 0.34 ms for the unchanged Czech sentence and from
+53.55 to 0.61 ms for the unchanged English passage. A capitalization-only
+edit took 29.92 versus 0.34 ms and preserved `BRNĚ`. Replacing the word
+with `olomouci` took 32.58 versus 32.65 ms. Both builds matched their
+fresh-formatting reference text for every repeat. These are warmed formatter
+calls on USB power. Contextual editing and time from Stop to insertion
+were outside the benchmark.
+
+On the same phone, paced Czech PCM replay into an external editor passed live
+formatting, Stop, Undo and Cancel. A separate replay with contextual editing
+enabled showed the formatted text 292 ms after Stop while the edit was
+pending. **Use original transcript** restored the recognized wording, and
+Undo restored the original editor text and caret. This check bypassed the
+microphone signal and did not wait for a contextual edit.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e formatterFinalization true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#measuresFormatterFinalization' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 To exercise the production editor path across the old limit, run the replay
 command above with `-e longFormatterOverlay true`. The test repeats the Czech
 audio to produce a long draft, checks live formatting and Stop, undoes the

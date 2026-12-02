@@ -107,6 +107,50 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun measuresFormatterFinalization() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("formatterFinalization") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = ModelRepository(context).directory(ModelCatalog.formatter)
+        for (component in ModelCatalog.formatter.files) {
+            val file = directory.resolve(component.name)
+            assertEquals(component.size, file.length())
+            assertEquals(component.sha256, sha256(file))
+        }
+        val short = "jana žije v brně ale pracuje v praze"
+        val long = "anna lives in bristol but works in london. she wakes up every morning before six and takes " +
+            "the train across the city. tomorrow she will meet her colleagues at the office. " +
+            "they are taking a map so they can plan all the stops. please call anna after the meeting"
+        val trials = listOf(
+            Triple("unchanged", short, short),
+            Triple("capitalization", short, short.replace("brně", "BRNĚ")),
+            Triple("changed_word", short, short.replace("brně", "olomouci")),
+            Triple("long_unchanged", long, long),
+        )
+        DictationFormatter.load(directory.toPath()).use { formatter ->
+            val references = trials.associate { (name, _, final) ->
+                formatter.apply("reset", false) {}
+                name to formatter.apply(final, true) {}
+            }
+            assertEquals("Jana žije v Brně, ale pracuje v Praze.", references.getValue("unchanged"))
+            assertEquals("Jana žije v BRNĚ, ale pracuje v Praze.", references.getValue("capitalization"))
+            repeat(13) { trial ->
+                for ((name, preview, final) in trials) {
+                    formatter.apply("reset", false) {}
+                    val provisional = formatter.apply(preview, false) {}
+                    if (name == "unchanged") assertEquals("Jana žije v Brně, ale pracuje v Praze", provisional)
+                    val cpu = Process.getElapsedCpuTime()
+                    val before = SystemClock.elapsedRealtimeNanos()
+                    val result = formatter.apply(final, true) {}
+                    val elapsed = (SystemClock.elapsedRealtimeNanos() - before) / 1_000
+                    val cpuMs = Process.getElapsedCpuTime() - cpu
+                    assertEquals(name, references.getValue(name), result)
+                    if (trial > 0) Log.i(TAG, "formatter_final case=$name trial=$trial elapsed_us=$elapsed cpu_ms=$cpuMs")
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesFinalLanguageWindowsAfterRoutingRefusal() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("finalLanguageWindowProbe") == "true")

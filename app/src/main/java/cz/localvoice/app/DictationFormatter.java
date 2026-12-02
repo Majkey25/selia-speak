@@ -34,6 +34,8 @@ public final class DictationFormatter implements AutoCloseable {
     private final String[] labels;
     private final List<FormattedPrefix> prefixes = new ArrayList<>();
     private String previousInput = "";
+    private int[] lastIds;
+    private int[] lastClasses;
     private long session;
 
     private static final class FormattedPrefix {
@@ -289,7 +291,17 @@ public final class DictationFormatter implements AutoCloseable {
             // A word that fills a window has no right context for a punctuation decision.
             if (next == cursor) next = end;
             int[] ids = tokens.stream().mapToInt(token -> token.id).toArray();
-            String formatted = formatRange(window, finished && last, tokens, classify(session, ids),
+            int[] classes;
+            if (last && Arrays.equals(lastIds, ids)) {
+                classes = lastClasses;
+            } else {
+                classes = classify(session, ids);
+                if (last) {
+                    lastIds = ids;
+                    lastClasses = classes;
+                }
+            }
+            String formatted = formatRange(window, finished && last, tokens, classes,
                     cursor - begin, next - begin);
             result.append(formatted);
             // Reuse only windows with confirmed following text, including the character at the boundary.
@@ -317,6 +329,8 @@ public final class DictationFormatter implements AutoCloseable {
     @Override public synchronized void close() {
         previousInput = "";
         prefixes.clear();
+        lastIds = null;
+        lastClasses = null;
         if (session == 0) return;
         close(session);
         session = 0;
