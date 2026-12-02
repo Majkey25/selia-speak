@@ -7203,6 +7203,65 @@ the installed models. In a separate Huawei regression check, both builds
 rejected an invalid Czech model ID at validation. The old build left
 the seeded report in place, and the updated build removed it.
 
+#### Matching model-file checks across power stages
+
+Earlier direct and routed stages could use different verification work.
+The 60-second in-process cache could make a direct stage hash the speech
+model and the next routed stage reuse its verified result, even with the
+order reversed in the second round. The historical CPU rows describe the
+observed workloads.
+
+A paired run now clears the speech, detector and optional formatter entries
+from that cache before each measured dictation. It leaves the system file
+cache in its normal state. The repository records the path taken by the
+first verification of each model. Each measured dictation must have a
+matching `event=full_model_verification for_stage=...` row in the report.
+The two English stages in each round must also agree on whether the optional
+formatter was verified. The test checks the actual final model and language
+in every routed stage, including the English-only comparison.
+
+Both temporary configurations disable fallback. In a first Preview 46 USB
+run, switching back from the routed stage restored a saved language-change
+fallback into the direct configuration and stopped the run after five stages.
+The benchmark now keeps fallback disabled for both arms and restores the
+original configuration afterward.
+
+Run `460a6354-09c7-4e58-901d-7040d51b7719` then completed all 14 stages
+on the offline Huawei with the pinned speaker clips. The six dictation
+stages confirmed full model-file verification, passed the transcript and
+Undo checks, and used the assigned model in each routed recording. Horizon
+was absent. Process CPU per 20-second stage was as follows.
+
+| Workload | Round 1 | Round 2 |
+| --- | ---: | ---: |
+| Paused with the keyboard visible | 110 ms | 99 ms |
+| Ready with the keyboard visible | 110 ms | 97 ms |
+| Direct English, Zipformer | 3,851 ms | 3,666 ms |
+| Routed English, Zipformer | 4,089 ms | 3,745 ms |
+| Routed Czech, Parakeet TDT v3 | 8,476 ms | 8,285 ms |
+
+The paired English stages took 563 and 606 ms from Stop to the editor
+in direct mode, and 955 and 868 ms with routing. The debug app APK
+SHA-256 was `15e6b8d3f39e6e5ba8b0e1aee72843cb917955fe8979a6f514ed022fde6cdfde`.
+The test APK SHA-256 was
+`18e2d25454ae9fbee9f18765088a6bf30d9cddf5537da2084dd8c31b9d3d3932`.
+
+USB supplied power throughout. The summed current integral was +9.326 µAh
+and the charge counter changes summed to −10,000 µAh. The energy counter
+was unsupported. These readings give no usable estimate of unplugged
+consumption.
+
+The final test APK also completed both orders of the eight-stage
+English-only comparison on the same offline Huawei
+(`c020ebfd-d0c2-417d-8937-4e074a7f13c9`). All four dictations confirmed
+full file verification and passed the transcript and Undo checks. Both
+routed clips selected English Zipformer. Direct stages used 3,917 and
+3,607 ms of process CPU, and routed stages used 4,018 and 3,903 ms.
+Stop to editor took 568 and 501 ms directly and 826 and 814 ms with
+routing. Horizon was absent in this run as well. Android reported
+USB power and `NOT_CHARGING` throughout. The test APK SHA-256 was
+`b8f68b77e2613ea2252e95180582fc232a9cd94c757a6dec7dd5f91f17dbb059`.
+
 ### Automatic fallback for an unmatched language
 
 On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech

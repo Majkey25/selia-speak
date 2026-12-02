@@ -523,6 +523,11 @@ internal class DictationPowerMeter(
             "recording_ms=$recordingMs recording_cpu_ms=$recordingCpuMs stop_ms=$stopMs stop_cpu_ms=$stopCpuMs")
     }
 
+    fun recordFullModelVerification(modelIds: Set<String>) {
+        logMeasurement("run_id=$runId event=full_model_verification for_stage=$emittedStages " +
+            "models=${modelIds.sorted().joinToString(",")}")
+    }
+
     private fun logRun(event: String) =
         logMeasurement("run_id=$runId event=$event battery_only=$batteryOnly stages=$emittedStages")
 

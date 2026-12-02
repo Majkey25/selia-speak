@@ -208,6 +208,11 @@ class ModelRepository internal constructor(
 
     private fun key(spec: ModelSpec): String = directory(spec).absolutePath
 
+    internal fun forgetRecentVerificationForTest(spec: ModelSpec) {
+        check(BuildConfig.DEBUG)
+        synchronized(mutationLock) { recentVerifications.remove(key(spec)) }
+    }
+
     private fun stored(spec: ModelSpec): Boolean {
         val marker = File(directory(spec), "ready")
         val expected = stamp(spec)
@@ -228,9 +233,13 @@ class ModelRepository internal constructor(
             val versions = if (installed && reuseRecent) fileVersions(spec) else null
             val recent = recentVerifications[path]
             if (versions != null && recent?.stamp == stamp && recent.files == versions &&
-                SystemClock.elapsedRealtimeNanos() - recent.verifiedAt < VERIFICATION_LIFETIME_NANOS) return true
+                SystemClock.elapsedRealtimeNanos() - recent.verifiedAt < VERIFICATION_LIFETIME_NANOS) {
+                if (BuildConfig.DEBUG) observeVerificationForTest?.invoke(spec, true)
+                return true
+            }
             installed to versions
         }
+        if (BuildConfig.DEBUG && installed) observeVerificationForTest?.invoke(spec, false)
         val valid = installed && spec.files.all { matches(file(spec, it.name), it) }
         synchronized(mutationLock) {
             if (!valid) {
@@ -419,6 +428,7 @@ class ModelRepository internal constructor(
         internal val libraryChanges = libraryRevision.asStateFlow()
         private val users = mutableMapOf<String, Int>()
         private val recentVerifications = linkedMapOf<String, RecentVerification>()
+        @Volatile internal var observeVerificationForTest: ((ModelSpec, Boolean) -> Unit)? = null
 
         private fun readFileVersion(file: File): FileVersion? = try {
             val stat = Os.lstat(file.path)

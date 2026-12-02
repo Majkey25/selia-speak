@@ -51,6 +51,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.pow
 
@@ -398,10 +399,11 @@ class FloatingDictationPowerInstrumentedTest {
         val key = SpeakSettings.CONFIGURATION_KEY
         val original = preferences.getString(key, null)
         val current = SpeakSettings.load(context)
+        val repository = ModelRepository(context)
         val requestedModelId = arguments.getString("powerOverlayModel")
         val model = ModelCatalog.byId(requestedModelId ?: current.activeModelId)
         check(model != null && model.role == ModelRole.ASR && "en" in model.languages &&
-            ModelRepository(context).isInstalled(model)) {
+            repository.isInstalled(model)) {
             "Select an installed speech model that supports English or pass its ID with powerOverlayModel"
         }
         val requestedConfig = if (requestedModelId == null) current else current.copy(
@@ -417,7 +419,7 @@ class FloatingDictationPowerInstrumentedTest {
             require(spec.role == ModelRole.LANGUAGE_DETECTOR && "en" in spec.languages) {
                 "Select a language detector that supports English"
             }
-            check(ModelRepository(context).isInstalled(spec)) { "Install the selected language detector" }
+            check(repository.isInstalled(spec)) { "Install the selected language detector" }
             spec
         }
         val czechModel = requestedCzechId?.let { id ->
@@ -428,15 +430,18 @@ class FloatingDictationPowerInstrumentedTest {
             require(spec.role == ModelRole.ASR && "cs" in spec.languages && spec.id != model.id) {
                 "Select a distinct speech model that supports Czech"
             }
-            check(ModelRepository(context).isInstalled(spec)) { "Install the selected Czech speech model" }
+            check(repository.isInstalled(spec)) { "Install the selected Czech speech model" }
             spec
         }
-        val config = if (detector == null) requestedConfig
-        else requestedConfig.copy(language = "en".takeIf { model.manualLanguage })
+        val config = requestedConfig.copy(
+            language = if (detector == null) requestedConfig.language else "en".takeIf { model.manualLanguage },
+            routingAutomaticFallback = false,
+            routingFallbackModelId = null,
+            routingFallbackOnLanguageChange = false,
+        )
         val routedConfig = detector?.let {
             val routes = if (czechModel == null) mapOf("en" to model.id) else mapOf("en" to model.id, "cs" to czechModel.id)
-            config.copy(routingEnabled = true, detectorModelId = it.id, routes = routes,
-                routingAutomaticFallback = false, routingFallbackModelId = null, routingFallbackOnLanguageChange = false)
+            config.copy(routingEnabled = true, detectorModelId = it.id, routes = routes)
         }
         check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -564,13 +569,48 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                 }
                 repeat(2) { round ->
+                    var englishFormatterVerified: Boolean? = null
                     for ((phase, phaseConfig, work) in if (round == 0) phases else phases.asReversed()) {
                         applyConfiguration(phaseConfig)
                         awaitPhaseEditor(phaseConfig, without = undoLabel)
                         check(SpeakSettings.load(context) == phaseConfig) { "Dictation settings changed before $phase" }
                         val stageStarted = System.currentTimeMillis()
-                        meter.measure(round, phase, work)
-                        if (czechModel != null && phaseConfig.routingEnabled) {
+                        val speech = when (work) {
+                            dictateEnglish -> model
+                            dictateCzech -> czechModel
+                            else -> null
+                        }
+                        val checks = if (speech != null && routedConfig != null) {
+                            listOfNotNull(speech, detector.takeIf { phaseConfig.routingEnabled })
+                        } else emptyList()
+                        if (checks.isEmpty()) meter.measure(round, phase, work) else {
+                            // Equalize file verification. The system page cache can remain warm.
+                            checks.forEach(repository::forgetRecentVerificationForTest)
+                            repository.forgetRecentVerificationForTest(ModelCatalog.formatter)
+                            val firstVerificationReused = ConcurrentHashMap<String, Boolean>()
+                            check(ModelRepository.observeVerificationForTest == null)
+                            ModelRepository.observeVerificationForTest = { spec, reused ->
+                                firstVerificationReused.putIfAbsent(spec.id, reused)
+                            }
+                            try {
+                                meter.measure(round, phase, work)
+                            } finally {
+                                ModelRepository.observeVerificationForTest = null
+                            }
+                            check(checks.all { it.id in firstVerificationReused.keys } &&
+                                firstVerificationReused.values.none { it }) {
+                                "The first file verification for each measured model must read the model files"
+                            }
+                            if (work === dictateEnglish) {
+                                val verified = ModelCatalog.formatter.id in firstVerificationReused.keys
+                                check(englishFormatterVerified == null || englishFormatterVerified == verified) {
+                                    "Both English modes must agree on whether the formatter was verified"
+                                }
+                                englishFormatterVerified = verified
+                            }
+                            meter.recordFullModelVerification(firstVerificationReused.keys)
+                        }
+                        if (phaseConfig.routingEnabled) {
                             val language = if (work === dictateCzech) "cs" else "en"
                             val selected = phaseConfig.routes.getValue(language)
                             automation.awaitRoutingLog(stageStarted, "final model=$selected language=$language")
