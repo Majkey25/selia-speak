@@ -5223,6 +5223,54 @@ Run the same overlay test with `routedOrukeetPreview=true` and
 `routedPcmReplay=true` in place of `routedPreviewAudit=true` for paced PCM,
 expected phrases, final insertion, Undo, and Cancel.
 
+#### Repeated routing and Czech accuracy on the Preview 57 source build
+
+The offline Huawei YAL-L21 ran the [20-dictation acoustic test](#twenty-dictations-with-alternating-languages)
+with Gboard and media volume 10 of 15. Ten English and ten Czech
+recordings alternated in one process over 200.732 s on USB power.
+Every recording used the assigned model, committed to the editor, and
+restored the exact text and caret with Undo.
+
+| Route | Word edits | Final assertion passed | Any text before Stop | Expected phrase before Stop | Stop to insertion, median / longest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| English, Zipformer | 0/170 | 10/10 | 10/10 | 2/10 | 0.946 / 1.108 s |
+| Czech, Orukeet | 12/110 | 4/10 | 10/10 | 10/10 | 1.763 / 1.910 s |
+
+The suite failed its accuracy assertion. Six Czech takes changed the last
+word. Ready-state PSS sampled after Undo ranged from 259,006 to 925,461 KiB.
+All 20 thermal snapshots reported status 0. The independent timings in
+the preceding section use paired PCM. Comparing phrase counts across these
+acoustic runs would also include differences in the microphone captures.
+
+The ending audit collected three fresh Czech takes and replayed the exact
+samples and bounds from each final editor insertion. Orukeet reproduced
+every committed transcript with 4 edits in 33 words. The third take
+changed the final word even when decoded with the captured tail, an
+equally long silent tail, or the full recording. On the first take,
+adding either tail changed a correct final word. Parakeet TDT v3 used the
+same production spans and matched all 33 words. This is a comparison on
+three takes of one sentence. It supports the existing Parakeet route as
+an option when a user prefers batch transcription.
+
+The same build also reran the pinned Czech refusal and English control
+with paced PCM. VoxLingua returned Slovenian for the opening and Norwegian
+for the final retry on the Czech clip. The strict route left the editor
+unchanged. With automatic fallback enabled, Orukeet showed provisional
+text, committed with 7 edits in 16 words 2.356 s after Stop, and passed
+Undo. The English control kept Zipformer and had 1 edit in 12 words in
+both configurations, with successful Undo. These outcomes distinguish a
+detector error from the strict route's expected refusal.
+
+The debug APK and instrumentation APK SHA-256 values were respectively
+`13e6d290a332c4d011984592df5d9189b09d872f35570b752c25d0ad7b8dc4ac` and
+`88b2cb3813213b30fcff37bc1008f2be05fa93e792d83bc407dcadf045492480`.
+Use the [existing corpus command](#retrying-a-refused-route-and-testing-automatic-fallback)
+with and without `routedCorpusFallback=true` to reproduce the refusal
+and fallback. Run the existing overlay command with
+`routedCzechEndingAudit=true` and
+`routedCzechReplayModel=parakeet-tdt-v3-int8` for the ending audit.
+Unplugged discharge remains unmeasured.
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
