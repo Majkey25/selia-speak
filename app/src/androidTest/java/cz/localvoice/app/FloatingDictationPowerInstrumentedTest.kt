@@ -2147,8 +2147,10 @@ class FloatingDictationPowerInstrumentedTest {
             if (diagnosePreview) {
                 val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                 val previewMatches = hasPreview(editor)
+                val previewWords = insertedWords(editor).trim().split(' ').count(String::isNotBlank)
                 if (!previewMatches) routedMismatches += "${language}_preview"
-                Log.i("SeliaSpeakQA", "routed_cleanup stage=before_stop preview_matched=$previewMatches")
+                Log.i("SeliaSpeakQA", "routed_cleanup stage=before_stop preview_matched=$previewMatches " +
+                    "fixture=$language words=$previewWords elapsed_ms=${SystemClock.elapsedRealtime() - started}")
                 if (previewMatches && acousticRoute != null) {
                     check(acousticRoute.await()) { "Routing did not report '$routingLogBeforeEnd' during playback" }
                 } else {
@@ -3109,12 +3111,17 @@ class FloatingDictationPowerInstrumentedTest {
                     val czechAnchors = listOf(" kácení ", " naplánováno ", " úterý ", " rozhodnutí ")
                     val czechMatches: (String) -> Boolean = { words -> czechAnchors.count { it in words } >= 2 }
                     if (routed) {
+                        val previewAudit = auditArguments.getString("routedPreviewAudit") == "true"
+                        require(!previewAudit || !replayRoutingAudio && !routedSoak && "cs" in config.routes) {
+                            "The routed preview audit requires acoustic Czech and English recordings"
+                        }
                         val enReference = LOOPBACK_ENGLISH_REFERENCE
                         val routedEnglishFinal: (String) -> Boolean = { it.trim() == enReference }
                         suspend fun recordEnglish() {
                             val model = checkNotNull(ModelCatalog.byId(config.routes["en"]))
                             record("en", english, stopLabel, englishMatches, routedEnglishFinal,
                                 previewExpected = model.directLivePreview && !routedSoak,
+                                diagnosePreview = previewAudit && model.directLivePreview,
                                 routedReference = enReference,
                                 routingLogAfterEnd = "final model=${model.id} language=en")
                         }
@@ -3123,7 +3130,7 @@ class FloatingDictationPowerInstrumentedTest {
                             return
                         }
                         if ("cs" in config.routes) {
-                            val expectOrukeetPreview = auditArguments.getString("routedOrukeetPreview") == "true"
+                            val expectOrukeetPreview = previewAudit || auditArguments.getString("routedOrukeetPreview") == "true"
                             val longCzech = auditArguments.getString("routedLongCzech") == "true"
                             val czechPlayback = if (auditArguments.getString("routedCzechTrimLead") == "true") {
                                 val start = SpeechGate().speechRange(czech, AudioCapture.SAMPLE_RATE).routingStart
@@ -3132,7 +3139,7 @@ class FloatingDictationPowerInstrumentedTest {
                             if (!expectOrukeetPreview && !routedSoak) recordEnglish()
                             if (expectOrukeetPreview) {
                                 check(config.routes["cs"] == ModelCatalog.ORUKEET_MODEL_ID)
-                                if (!longCzech) {
+                                if (!longCzech && !previewAudit) {
                                     record("cs_preview_cancel", czechPlayback, cancelLabel, czechMatches)
                                     Log.i("SeliaSpeakQA", "routed_overlay stage=czech_preview_cancel original_text_and_caret=true")
                                 }
@@ -3149,6 +3156,7 @@ class FloatingDictationPowerInstrumentedTest {
                                 record(if (longCzech) "cs_long" else "cs", playback, stopLabel, matchesPreview,
                                     { " kácení " in it && " soudu " in it && wordEdits(reference, it.trim()) <= maximumEdits },
                                     previewExpected = expectOrukeetPreview,
+                                    diagnosePreview = previewAudit,
                                     routingLogAfterEnd = "final model=${config.routes.getValue("cs")} language=cs",
                                     routedReference = reference, onCommittedWords = observe)
                             }

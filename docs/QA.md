@@ -5144,6 +5144,32 @@ Run the same `routedOverlaySoak` command above. For the digital probe, use
 `lidCompareShortPrefix true` in the pinned corpus command and repeat with
 `lidHoldout true` and `lidSlovakControls true`.
 
+#### Checking Stop when the expected preview phrase is absent
+
+The Preview 56 source build ran two speaker-to-microphone repeats on the Huawei
+YAL-L21 at media volume 10 of 15, with Gboard, USB power and no default network.
+The opt-in audit skips the separate Cancel take. It checks the editor at the end
+of playback, then uses Stop and checks the final model, transcript, caret and
+Undo even if the expected preview phrase was missing.
+
+| Fixture | Expected phrase visible at Stop, elapsed from Start | Final word edits | Stop to insertion |
+| --- | --- | ---: | ---: |
+| Czech | Yes at 11.829 s and 11.823 s | 1/11 in both | 1.845 s and 2.006 s |
+| English | Absent at 5.011 s and 4.981 s | 0/17 in both | 1.013 s and 0.886 s |
+
+VoxLingua returned `ja` for both two-second Czech checks and `cs` for both
+normal openings. The previews and final Czech dictations used Orukeet. Both
+early English checks returned `en`. The Zipformer stream opened about 440 ms
+before each Stop checkpoint. The second English run had seven preview words in
+the editor by Stop. The audit reports the missing expected phrase as a failure
+after the correct final insertions and Undo. This distinguishes a partial draft
+from an absent or incorrect final route. Two fixture repeats do not establish
+preview latency on spontaneous speech or other devices.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedPreviewAudit true -e routedDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
