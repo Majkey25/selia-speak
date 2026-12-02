@@ -7987,6 +7987,16 @@ until both rounds complete. Check that the retrieved rows have all the
 `stage_index` values from 1 through the completion record's `stages` count.
 A run with missing stages, `event=invalid`, a missing completion record,
 or only `battery_only=false` rows gives no unplugged result.
+
+In the bilingual keyboard benchmark, match the evidence rows to each
+`stage_index` using `for_stage` and the same `run_id`. Each dictation
+has a `dictation_transcript` row with word-edit and boundary-word checks,
+a timing row with `undo_verified=true`, and a model-verification row.
+Each routed dictation also has a `verified_route` row for the observed
+final model and language. The transcript row can be written before a
+failed assertion, so judge it only with the completed report. These rows
+contain counts and checks without the transcript itself.
+
 For a run that requests a report file, the meter checks that it can reopen
 the exact report before announcing completion. On Huawei Android 10, an
 unwritable report path previously returned success and logged
@@ -8456,6 +8466,47 @@ SHA-256 values were
 and `c0f41ada6755a5b58fe8399c76a226c7064ae7d96f5803a47c0b59b240e92255`.
 The original APKs, preference files, accessibility, network and volume
 settings were restored and verified.
+
+#### Preview 75 saved routing and editor evidence
+
+The same offline Huawei keyboard benchmark completed in 285.367 s with
+Preview 75 app source at `218730e`. The app and instrumentation APK
+SHA-256 values were
+`774459f0cbf6f72aa0d3d3862eb42b605a680e03b2eab780579c91f83bf4f201`
+and `05ab8588618a6c73cbc6404f000cef1501d0259ae8c102e93f5f7b3a7aecabf6`.
+
+The retrieved report for `df5c810b-9b35-41f6-98ff-b744c62ee2b3` alone
+contained all 14 stages in the expected order, six timing and verification
+rows each, and the following results. All 90 reference words matched.
+Each timing row confirmed Undo restored the editor and caret. The model
+column comes from the four saved `verified_route` rows for routed stages
+and from the verified direct model configuration for stages 4 and 11.
+
+| Stage | Language | Model | Word edits | Stop to insertion |
+| ---: | --- | --- | ---: | ---: |
+| 4 | en | Zipformer, direct | 0 / 17 | 581 ms |
+| 5 | en | Zipformer, routed | 0 / 17 | 954 ms |
+| 7 | cs | Parakeet v3, routed | 0 / 11 | 2,922 ms |
+| 8 | cs | Parakeet v3, routed | 0 / 11 | 2,552 ms |
+| 10 | en | Zipformer, routed | 0 / 17 | 931 ms |
+| 11 | en | Zipformer, direct | 0 / 17 | 463 ms |
+
+An independent review checked the saved report against the benchmark source.
+Validation used the saved report without logcat. Removing a route,
+transcript or Undo timing row from a copy caused the completeness check
+to fail. The report contained scalar results without the transcript.
+Per 20-second stage, paused keyboard idle used 193 and 90 ms of process
+CPU. Ready keyboard idle used 130 and 102 ms. Process CPU includes
+instrumentation and report preparation.
+
+Every stage started and ended on USB power with Android reporting
+`NOT_CHARGING`. Current measurement coverage was 19,602 to 19,634 ms per
+stage. The current integral summed to −1.941 µAh. The charge counter
+increased by 2,000 µAh. The energy counter was unsupported in every stage.
+The report ends with `event=completed battery_only=false stages=14`.
+Unplugged battery consumption remains unverified. The original APKs,
+preference files, accessibility, network and volume settings were verified
+after restoration.
 
 ### Automatic fallback for an unmatched language
 

@@ -622,16 +622,14 @@ class FloatingDictationPowerInstrumentedTest {
                     val commitMs = SystemClock.elapsedRealtime()
                     val commitCpuMs = Process.getElapsedCpuTime()
                     val text = editor.text.toString().wordsOnly()
+                    val reference = if (language == "cs") CZECH_REFERENCE.wordsOnly() else LOOPBACK_ENGLISH_REFERENCE
+                    val edits = wordEdits(reference, text)
+                    meter.recordDictationTranscript(language, reference.count { it == ' ' } + 1, edits,
+                        firstWordMatches = text.substringBefore(' ') == reference.substringBefore(' '),
+                        lastWordMatches = text.substringAfterLast(' ') == reference.substringAfterLast(' '))
                     val expected = when {
-                        language == "cs" -> {
-                            val reference = CZECH_REFERENCE.wordsOnly()
-                            val edits = wordEdits(reference, text)
-                            Log.i("SeliaSpeakPower", "overlay_transcript language=cs word_edits=$edits " +
-                                "first_word_matches=${text.substringBefore(' ') == reference.substringBefore(' ')} " +
-                                "last_word_matches=${text.substringAfterLast(' ') == reference.substringAfterLast(' ')}")
-                            edits <= 1
-                        }
-                        routedConfig != null -> text == LOOPBACK_ENGLISH_REFERENCE
+                        language == "cs" -> edits <= 1
+                        routedConfig != null -> text == reference
                         else -> "country can do for you" in text && "do for your country" in text
                     }
                     check(expected) {
@@ -645,7 +643,7 @@ class FloatingDictationPowerInstrumentedTest {
                         })
                     }
                     meter.recordDictationTiming(stopMs - startMs, stopCpuMs - startCpuMs,
-                        commitMs - stopMs, commitCpuMs - stopCpuMs)
+                        commitMs - stopMs, commitCpuMs - stopCpuMs, undoVerified = routedConfig != null)
                 }
                 val idle: suspend () -> Unit = { }
                 val speaker: suspend () -> Unit = { play(fixture) }
@@ -718,7 +716,7 @@ class FloatingDictationPowerInstrumentedTest {
                             val language = if (work === dictateCzech) "cs" else "en"
                             val selected = phaseConfig.routes.getValue(language)
                             automation.awaitRoutingLog(stageStarted, "final model=$selected language=$language")
-                            Log.i("SeliaSpeakPower", "overlay_verified_route round=$round model=$selected language=$language")
+                            meter.recordVerifiedRoute(selected, language)
                         }
                         awaitPhaseEditor(phaseConfig)
                         check(SpeakSettings.load(context) == phaseConfig) { "Dictation settings changed during $phase" }

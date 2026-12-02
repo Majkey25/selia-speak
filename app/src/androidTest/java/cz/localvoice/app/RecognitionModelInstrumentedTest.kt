@@ -572,9 +572,24 @@ internal class DictationPowerMeter(
         emittedStages = stageIndex
     }
 
-    fun recordDictationTiming(recordingMs: Long, recordingCpuMs: Long, stopMs: Long, stopCpuMs: Long) {
+    fun recordDictationTranscript(
+        language: String, referenceWords: Int, edits: Int, firstWordMatches: Boolean, lastWordMatches: Boolean,
+    ) {
+        logMeasurement("run_id=$runId event=dictation_transcript for_stage=${emittedStages + 1} language=$language " +
+            "reference_words=$referenceWords word_edits=$edits first_word_matches=$firstWordMatches " +
+            "last_word_matches=$lastWordMatches")
+    }
+
+    fun recordDictationTiming(
+        recordingMs: Long, recordingCpuMs: Long, stopMs: Long, stopCpuMs: Long, undoVerified: Boolean,
+    ) {
         logMeasurement("run_id=$runId event=dictation_timing for_stage=${emittedStages + 1} battery_only=$batteryOnly " +
-            "recording_ms=$recordingMs recording_cpu_ms=$recordingCpuMs stop_ms=$stopMs stop_cpu_ms=$stopCpuMs")
+            "recording_ms=$recordingMs recording_cpu_ms=$recordingCpuMs stop_ms=$stopMs stop_cpu_ms=$stopCpuMs " +
+            "undo_verified=$undoVerified")
+    }
+
+    fun recordVerifiedRoute(model: String, language: String) {
+        logMeasurement("run_id=$runId event=verified_route for_stage=$emittedStages model=$model language=$language")
     }
 
     fun recordModelVerification(modelIds: Set<String>, reused: Boolean) {
