@@ -3,7 +3,7 @@ package cz.localvoice.app
 import android.text.InputType
 
 internal sealed interface OriginalTranscriptRecovery {
-    data class Reinsert(val result: TextEditResult) : OriginalTranscriptRecovery
+    data class Reinsert(val result: TextEditResult, val transcript: String) : OriginalTranscriptRecovery
     data class Copy(val transcript: String) : OriginalTranscriptRecovery
 }
 
@@ -52,7 +52,7 @@ class FieldDraft(val original: FieldSnapshot) {
         val original = replacement(transcript, expected.facts, final = true)
         if (original == inserted) return null
         return if (original != null && (editorLimit < 0 || original.text.length <= editorLimit)) {
-            OriginalTranscriptRecovery.Reinsert(original)
+            OriginalTranscriptRecovery.Reinsert(original, transcript)
         } else OriginalTranscriptRecovery.Copy(transcript)
     }
 

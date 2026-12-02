@@ -1663,7 +1663,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val after = if (applied) write.destination else saved.after
                 val finalField = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
                 if (finalField != null && FieldTargetPolicy.isFresh(after, finalField)) {
-                    undo = saved.copy(after = after, raw = null)
+                    val copyOriginal = if (!applied && raw is OriginalTranscriptRecovery.Reinsert) {
+                        OriginalTranscriptRecovery.Copy(raw.transcript)
+                    } else null
+                    undo = saved.copy(after = after, raw = copyOriginal)
                     showUndo()
                 }
             }

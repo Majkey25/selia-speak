@@ -42,7 +42,8 @@ class FieldDraftTest {
         draft.acknowledge(inserted)
         val full = assertNotNull(draft.replacement(original, draft.expected.facts, final = true))
 
-        assertEquals(OriginalTranscriptRecovery.Reinsert(full), draft.originalRecovery(original, inserted, full.text.length))
+        assertEquals(OriginalTranscriptRecovery.Reinsert(full, original),
+            draft.originalRecovery(original, inserted, full.text.length))
         assertEquals(OriginalTranscriptRecovery.Copy(original), draft.originalRecovery(original, inserted, full.text.length - 1))
         assertNull(draft.originalRecovery(edited, inserted, full.text.length))
         assertNull(draft.originalRecovery(" ", inserted, full.text.length))

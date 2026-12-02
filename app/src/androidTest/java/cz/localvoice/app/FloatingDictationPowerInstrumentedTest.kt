@@ -2154,13 +2154,17 @@ class FloatingDictationPowerInstrumentedTest {
                         }
                         val armedRaw = automation.awaitControl(rawLabel, editorMatches = { matchesFinal(insertedWords(it)) })
                         awaitEditorAnnouncement(outcome) { automation.tap(armedRaw) }
-                        val remainingUndo = automation.awaitControl(undoLabel, without = rawLabel)
-                        val preserved = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
-                        check(preserved.text.toString() == cleanedText && preserved.textSelectionStart == caret &&
-                            preserved.textSelectionEnd == caret) { "A failed recovery changed the cleaned editor" }
+                        val unchanged: (AccessibilityNodeInfo) -> Boolean = {
+                            it.text.toString() == cleanedText && it.textSelectionStart == caret &&
+                                it.textSelectionEnd == caret
+                        }
+                        val copyOriginal = context.getString(R.string.copy_original_transcript)
+                        automation.awaitControl(copyOriginal, without = rawLabel, editorMatches = unchanged)
+                        val remainingUndo = automation.awaitControl(undoLabel, editorMatches = unchanged)
                         remainingUndo.click()
                         automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-                        Log.i("SeliaSpeakQA", "raw_recovery write_failure=${rawWriteFailure.name} undo_restored_original_selection=true")
+                        Log.i("SeliaSpeakQA", "raw_recovery write_failure=${rawWriteFailure.name} " +
+                            "copy_offered=true undo_restored_original_selection=true")
                         return@coroutineScope
                     }
                     automation.tap(raw)
@@ -2607,10 +2611,15 @@ class FloatingDictationPowerInstrumentedTest {
                 val hasOriginal: (String) -> Boolean = { words ->
                     words.endsWith(" cancel the appointment ") && wordEdits(reference, words.trim()) <= 1
                 }
-                if (!previewAfterStop && InstrumentationRegistry.getArguments().getString("rawRecoveryDelayedWrite") == "true") {
+                val writeFailure = when {
+                    auditArguments.getString("rawRecoveryDelayedWrite") == "true" -> RawWriteFailure.DELAYED
+                    auditArguments.getString("rawRecoveryRejectedWrite") == "true" -> RawWriteFailure.REJECTED
+                    else -> null
+                }
+                if (!previewAfterStop && writeFailure != null) {
                     configure(true)
                     record("en_raw_recovery", speech, stopLabel, hasOriginal,
-                        { it == " cancel the appointment " }, cleanup = true, rawWriteFailure = RawWriteFailure.DELAYED)
+                        { it == " cancel the appointment " }, cleanup = true, rawWriteFailure = writeFailure)
                     return
                 }
                 if (delayPreviewWrite) {

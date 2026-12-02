@@ -6486,6 +6486,38 @@ disclosure, and Huawei service setup as the preceding test.
 adb -s DEVICE shell am instrument -w -e rawRecoveryOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#restoresOriginalTranscriptAfterCleanupAndKeepsUndo' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Copying the original after an editor refuses recovery
+
+The offline Huawei used the same pinned English speaker fixture, Orukeet
+and Qwen3 1.7B. The native editor started with the word `selected`
+highlighted at offsets `7..15`. Cleanup committed the shortened text.
+The test then caused the editor to reject the **Use original transcript**
+write. The Preview 47 source build kept the cleaned field and caret but
+timed out waiting for **Copy original**.
+
+The candidate now offers **Copy original** if the cleaned field still
+matches after the failed write. The recovery stores only the raw dictation
+for this action. The rejected-write test passed and Undo restored the
+original text and the full selection. This assertion checks the offer and
+its editor state. The length-limited test below exercises the shared copy
+action.
+
+The same candidate also passed a write delivered after the acknowledgement
+deadline and the 40-character editor control. Undo restored the original
+text and selection in both. The length-limited control tapped **Copy
+original** and verified the dictated words and sensitive clipboard flag.
+The test APK SHA-256 for these controls was
+`46a25c63a23e790bb541e32ae637176f1be1ed381b4f29671502d7848961835c`.
+
+Baseline and candidate used the same test APK SHA-256
+`15ed70eb928d488a4a7118bbadd91be95f3e3eb38c68eea0c59139cd5f34595e`.
+Candidate debug APK SHA-256 was
+`e5fcc5328efa6d69143ccaf58f5e6727c4fed1b543983cbc7e7269a71d2696cd`.
+
+Use the preceding raw recovery command with
+`-e rawRecoveryRejectedWrite true`. Use `-e rawRecoveryDelayedWrite true`
+instead for the delayed acknowledgement case.
+
 #### Copying the original after a length-limited insertion
 
 A Huawei test replays the pinned English fixture into the capture path
