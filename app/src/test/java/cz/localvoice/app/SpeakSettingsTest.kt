@@ -528,6 +528,17 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun firstBilingualModelSelectionEnablesDictation() {
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        markModelInstalled(orukeet)
+        val initial = SpeakConfig()
+        val expected = initial.copy(activeModelId = orukeet, enabled = true)
+
+        assertEquals(expected, SpeakSettings.useOrukeetForCzechAndEnglish(context, initial))
+        assertEquals(expected, SpeakSettings.load(context))
+    }
+
+    @Test
     fun bilingualRecordingUsesOrukeetAndRetainsTheLatestRoutingSettings() {
         val english = "zipformer-en-streaming"
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID

@@ -2113,6 +2113,17 @@ Baseline and fixed debug app SHA-256 values were
 `16a2b8b0dae4b18aecf18629ef8bbfa312fbc2b999603f6108ad23c71a4974c5` and
 `d6044f10d2c1d267b8022022532ccbc83cbf0ddf273cc0442417e56c91620d9b`.
 
+The fixed build also passed the floating microphone test in the native
+editor with Gboard on the offline Huawei. Injected PCM reached the normal
+Stop path, which detected English at the opening and Czech at the ending.
+The localized error named Omnilingual ASR 300M INT8. The original text and
+caret stayed intact, with no Undo offered. The next English recording in
+the same field used automatic Orukeet, matched the reference and passed Undo.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e missingEndingOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#reportsTheMissingEndingModelAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Checking the ending with Orukeet already open
 
 The offline Huawei used the same recordings and loaded Orukeet before final
@@ -7003,6 +7014,19 @@ adb -s DEVICE shell am instrument -w -e class cz.localvoice.app.FieldInsertionIn
 ```
 
 ### Library comparison behavior
+
+On the offline Huawei, the dashboard's live-model browser was opened with
+VoxLingua routing and a batch-only Parakeet TDT v3 assignment. Both builds
+excluded Parakeet from the live filter. The Preview 54 build also excluded
+Orukeet. The fixed build showed Orukeet's row for the same search.
+The first bilingual model selection also now enables dictation. The JVM
+regression failed on the previous settings code and passed with the fix.
+The existing settings test still verifies that changing an already selected
+model preserves a manual pause and the saved routes.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedLiveBrowser true -e class 'cz.localvoice.app.DashboardInstrumentedTest#routedLiveModelBrowserIncludesOrukeetPhrasePreviews' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 The language filter can require several languages at once. On the Huawei,
 applying Czech and English with Gboard open reduced the speech model list

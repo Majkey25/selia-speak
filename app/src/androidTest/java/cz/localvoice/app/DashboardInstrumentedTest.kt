@@ -358,6 +358,40 @@ class DashboardInstrumentedTest {
         }
     }
 
+    @Test fun routedLiveModelBrowserIncludesOrukeetPhrasePreviews() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("routedLiveBrowser") == "true")
+        val context = ui.activity.applicationContext
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = preferences.getString(key, null)
+        val batch = "parakeet-tdt-v3-int8"
+        val routed = SpeakConfig(activeModelId = batch, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to batch))
+        try {
+            SpeakSettings.save(context, routed)
+            ui.activityRule.scenario.recreate()
+            openDashboard()
+            ui.onNodeWithText(text(R.string.browse_live_models)).performScrollTo().performClick()
+            ui.onNodeWithText(text(R.string.streaming_filter)).assertIsSelected()
+            val search = ui.onNode(hasSetTextAction())
+            search.performTextReplacement(batch)
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithText(text(R.string.no_matching_models)).fetchSemanticsNodes().isNotEmpty()
+            }
+            val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+            search.performTextReplacement(orukeet.id)
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithText(ui.activity.getString(R.string.model_results_count, 1)).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNode(hasScrollToIndexAction()).performScrollToKey(orukeet.id)
+            ui.onNodeWithText(orukeet.name).assertIsDisplayed()
+        } finally {
+            synchronized(ModelRepository.mutationLock) {
+                if (SpeakSettings.load(context) == routed) check(preferences.edit().putString(key, original).commit())
+            }
+        }
+    }
+
     @Test fun describesOrukeetTimingWhenTheStreamingRouteIsUnavailable() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("unavailableStreamingRoute") == "true")
         val context = ui.activity.applicationContext

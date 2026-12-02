@@ -138,14 +138,21 @@ object SpeakSettings {
             ?: if (model.autoLanguage) null else model.languages.singleOrNull()
     }
 
+    private fun SpeakConfig.withSpeechModel(
+        model: ModelSpec,
+        language: String?,
+        routingEnabled: Boolean = this.routingEnabled,
+    ): SpeakConfig = copy(
+        activeModelId = model.id,
+        language = language,
+        enabled = enabled || activeModelId == null,
+        routingEnabled = routingEnabled,
+    )
+
     internal fun selectCatalogModel(context: Context, model: ModelSpec, language: String? = null): SpeakConfig =
         editStoredConfig(context, repairInvalid = true) { saved ->
             when (model.role) {
-                ModelRole.ASR -> saved.copy(
-                    activeModelId = model.id,
-                    language = language ?: suggestedModelLanguage(model, saved.language),
-                    enabled = saved.enabled || saved.activeModelId == null,
-                )
+                ModelRole.ASR -> saved.withSpeechModel(model, language ?: suggestedModelLanguage(model, saved.language))
                 ModelRole.LANGUAGE_DETECTOR -> saved.copy(detectorModelId = model.id)
                 ModelRole.SEMANTIC -> saved.copy(semanticEnabled = true, semanticModelId = model.id)
                 ModelRole.FORMATTER -> error("The formatter is enabled by installation")
@@ -205,7 +212,7 @@ object SpeakSettings {
                 saved.routingEnabled != displayed.routingEnabled || !ModelRepository(context).isInstalled(model)) {
                 throw DictationSettingsChangedException()
             }
-            saved.copy(activeModelId = model.id, language = null, routingEnabled = false)
+            saved.withSpeechModel(model, language = null, routingEnabled = false)
         }
 
     internal fun setDictationEnabled(context: Context, enabled: Boolean): SpeakConfig =

@@ -45,6 +45,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -1448,6 +1449,124 @@ class FloatingDictationPowerInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("Unmatched overlay dictation is opt-in", arguments.getString("unmatchedOverlay") == "true")
         checkConfiguredOverlay(routes = mapOf("en" to "zipformer-en-streaming"))
+    }
+
+    @Test
+    fun reportsTheMissingEndingModelAndKeepsTheEditorReady() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("missingEndingOverlay") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val missing = requireNotNull(ModelCatalog.byId("omnilingual-300m-int8"))
+        check(!ModelRepository(context).isInstalled(missing)) { "Leave the Czech Omnilingual model uninstalled" }
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = prefs.getString(key, null)
+        var applied: String? = null
+        try {
+            synchronized(ModelRepository.mutationLock) {
+                check(prefs.getString(key, null) == original)
+                val fallback = ModelCatalog.ORUKEET_MODEL_ID
+                val config = SpeakSettings.load(context).copy(activeModelId = fallback, language = null, enabled = true,
+                    livePreview = false, semanticEnabled = false, routingEnabled = true,
+                    detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to fallback),
+                    routingAutomaticFallback = true, routingFallbackModelId = fallback, routingFallbackOnLanguageChange = false)
+                SpeakSettings.save(context, config)
+                val valid = checkNotNull(prefs.getString(key, null))
+                applied = valid
+                // Recreate a saved assignment whose files are now absent, without touching model files.
+                val stored = JSONObject(valid).apply { getJSONObject("routes").put("cs", missing.id) }.toString()
+                check(prefs.edit().putString(key, stored).commit())
+                applied = stored
+                check(SpeakSettings.load(context) == config.copy(routes = mapOf("cs" to missing.id)))
+            }
+            exerciseMissingEndingModel(context, missing)
+        } finally {
+            synchronized(ModelRepository.mutationLock) {
+                if (applied != null && prefs.getString(key, null) == applied) {
+                    check(prefs.edit().putString(key, original).commit())
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION") // The Huawei reports toast text through pooled accessibility events.
+    private suspend fun exerciseMissingEndingModel(context: Context, missing: ModelSpec) {
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val gap = FloatArray(AudioCapture.SAMPLE_RATE / 2)
+        val automation = InstrumentationRegistry.getInstrumentation()
+            .getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val original = "Before After"
+        val caret = original.indexOf("After")
+        val editor = Intent(context, OverlayPowerEditorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
+            field.textSelectionStart == caret && field.textSelectionEnd == caret
+        suspend fun record(samples: FloatArray): AccessibilityNodeInfo {
+            val ready = automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            val pcm = publicFixturePcm16(samples)
+            var offset = 0
+            val finished = CompletableDeferred<Unit>()
+            val supply: (ShortArray) -> Unit = { chunk ->
+                val count = minOf(chunk.size, pcm.size - offset)
+                pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+                chunk.fill(0, fromIndex = count)
+                offset += count
+                if (offset == pcm.size) finished.complete(Unit)
+            }
+            check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
+            try {
+                automation.tap(ready)
+                withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000) { finished.await() }
+                return automation.awaitControl(stop, editorMatches = ::restored)
+            } finally {
+                VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)
+            }
+        }
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(editor)
+            Log.i("SeliaSpeakQA", "routed_overlay stage=waiting_for_service")
+            automation.awaitControl(start, 120_000L)
+            fun field() = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+            check(field().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, original)
+            }))
+            automation.awaitControl(start, editorMatches = { it.text.toString() == original })
+            check(field().performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, caret)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caret)
+            }))
+            val mixedStop = record(english + gap + english + gap + english + gap + czech)
+            val since = System.currentTimeMillis()
+            val language = Locale.forLanguageTag("cs").getDisplayLanguage(context.resources.configuration.locales[0])
+            val message = context.getString(R.string.dictation_route_model_missing, missing.name, language)
+            automation.executeAndWaitForEvent({ automation.tap(mixedStop) }, { event ->
+                event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                    event.packageName?.toString() == context.packageName && event.text.any { it.toString() == message }
+            }, 30_000).recycle()
+            automation.awaitRoutingLog(since, "unmatched route retry language=cs opening=en")
+            val englishStop = record(english)
+            val controlSince = System.currentTimeMillis()
+            automation.tap(englishStop)
+            val inserted = "before $LOOPBACK_ENGLISH_REFERENCE after"
+            val undoAction = automation.awaitControl(undo, 30_000L, editorMatches = {
+                it.text.toString().wordsOnly() == inserted && it.textSelectionStart == it.textSelectionEnd &&
+                    it.textSelectionEnd == it.text.toString().lastIndexOf(" After")
+            })
+            automation.awaitRoutingLog(controlSince, "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+            automation.tap(undoAction)
+            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+        } finally {
+            context.startActivity(Intent(editor).putExtra(OverlayPowerEditorActivity.CLOSE, true))
+            info.flags = flags
+            automation.serviceInfo = info
+        }
     }
 
     @Test

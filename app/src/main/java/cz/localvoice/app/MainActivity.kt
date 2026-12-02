@@ -1190,7 +1190,7 @@ class MainActivity : ComponentActivity() {
                 (!installedOnly || model.id in installedIds) &&
                 (maxBytes == null || model.totalBytes <= requireNotNull(maxBytes)) &&
                 (!automaticOnly || model.autoLanguage) &&
-                (!streamingOnly || if (config.routingEnabled) model.streaming else model.directLivePreview) &&
+                (!streamingOnly || model.directLivePreview) &&
                 (!measuredOnly || model.benchmarks.any { languages.isEmpty() || it.language in languages }) &&
                 (!compatibleOnly || model.minRamBytes == null || model.minRamBytes <= totalRamBytes) &&
                 (search.isEmpty() || catalogSearch[model.id]?.contains(search) == true)
