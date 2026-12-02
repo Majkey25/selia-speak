@@ -263,4 +263,5 @@
     <string name="dictation_route_failed">Language unclear. Try speaking longer or enable automatic fallback.</string>
     <string name="dictation_route_unconfigured">The detector selected %1$s. Check your language routes in Advanced settings.</string>
     <string name="dictation_route_model_missing">The %1$s model for %2$s is unavailable. Check it in Models.</string>
+    <string name="dictation_route_fallback_missing">The fallback model %1$s is unavailable. Check it in Models.</string>
 </resources>

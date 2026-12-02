@@ -1453,6 +1453,14 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Test
+    fun namesTheUnavailableFallbackAndKeepsTheAssignedRouteReady() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("missingFallbackOverlay") == "true")
+        val fallback = ModelCatalog.ORUKEET_MODEL_ID
+        checkConfiguredOverlay(routes = mapOf("en" to "zipformer-en-streaming"), fallbackModelId = fallback,
+            unavailableModelId = fallback)
+    }
+
+    @Test
     fun reportsTheMissingEndingModelAndKeepsTheEditorReady() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("missingEndingOverlay") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -2802,11 +2810,11 @@ class FloatingDictationPowerInstrumentedTest {
         }
 
         @Suppress("DEPRECATION") // Android 9–12 still pool accessibility events.
-        suspend fun checkUnmatchedCzechRoute(czech: FloatArray) {
+        suspend fun checkUnmatchedCzechRoute(czech: FloatArray, missingFallback: ModelSpec? = null) {
             val locale = context.resources.configuration.locales[0]
-            val expectedMessages = listOf("cs", "sk").associateBy { code ->
+            val expectedMessages = if (missingFallback == null) listOf("cs", "sk").associateBy { code ->
                 context.getString(R.string.dictation_route_unconfigured, Locale.forLanguageTag(code).getDisplayLanguage(locale))
-            }
+            } else mapOf(context.getString(R.string.dictation_route_fallback_missing, missingFallback.name) to "fallback")
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored).click()
             automation.awaitControl(stopLabel)
             withTimeout(czech.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) { playPublicFixture(czech) }
@@ -2822,7 +2830,11 @@ class FloatingDictationPowerInstrumentedTest {
                 rejection.recycle()
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
-            Log.i("SeliaSpeakQA", "routed_overlay rejected_language=$language editor_and_caret_preserved=true")
+            if (missingFallback == null) {
+                Log.i("SeliaSpeakQA", "routed_overlay rejected_language=$language editor_and_caret_preserved=true")
+            } else {
+                Log.i("SeliaSpeakQA", "routed_overlay unavailable_fallback=${missingFallback.id} editor_and_caret_preserved=true")
+            }
         }
 
         serviceInfo.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -3171,6 +3183,10 @@ class FloatingDictationPowerInstrumentedTest {
                                     }
                                 }
                             } else recordCzech()
+                        } else if (auditArguments.getString("missingFallbackOverlay") == "true") {
+                            val fallback = checkNotNull(SpeakSettings.automaticFallbackModel(config))
+                            check(!ModelRepository(context).isInstalled(fallback))
+                            checkUnmatchedCzechRoute(czech, fallback)
                         } else if (config.routingAutomaticFallback) {
                             val expectPreview = fallbackPreviewProbe == "candidate" && !competingFallbackRoute
                             val model = ModelCatalog.ORUKEET_MODEL_ID

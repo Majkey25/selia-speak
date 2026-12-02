@@ -676,6 +676,9 @@ class VoiceAccessibilityService : AccessibilityService() {
     })
 
     private fun routeFailureMessage(error: MissingLanguageRouteException): String {
+        ModelCatalog.byId(error.fallbackModelId)?.let {
+            return getString(R.string.dictation_route_fallback_missing, it.name)
+        }
         val tag = error.detectedLanguage ?: return getString(R.string.dictation_route_failed)
         val language = Locale.forLanguageTag(tag).getDisplayLanguage(resources.configuration.locales[0])
             .takeIf { it.isNotBlank() && it != tag } ?: return getString(R.string.dictation_route_failed)

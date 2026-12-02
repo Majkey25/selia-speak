@@ -263,4 +263,5 @@
     <string name="dictation_route_failed">Jazyk se nepodařilo určit. Zkuste mluvit déle nebo zapněte náhradní přepis.</string>
     <string name="dictation_route_unconfigured">Detektor vybral jazyk %1$s. Zkontrolujte přiřazení jazyků v pokročilém nastavení.</string>
     <string name="dictation_route_model_missing">Model %1$s pro jazyk %2$s není dostupný. Zkontrolujte ho v sekci Modely.</string>
+    <string name="dictation_route_fallback_missing">Náhradní model %1$s není dostupný. Zkontrolujte ho v sekci Modely.</string>
 </resources>

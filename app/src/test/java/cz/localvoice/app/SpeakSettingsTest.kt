@@ -826,6 +826,37 @@ class SpeakSettingsTest {
         assertTrue(checked.isEmpty())
     }
 
+    @Test
+    fun anUnavailableAutomaticFallbackNamesTheModelWithoutChangingRoutePrecedence() {
+        val english = "zipformer-en-streaming"
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val config = SpeakConfig(
+            activeModelId = english, routingEnabled = true, routingAutomaticFallback = true,
+            routingFallbackModelId = fallback.id, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("en" to english),
+        )
+        for ((detected, expectedLanguage) in listOf("sk" to "sk", null to null, "und" to null)) {
+            val failure = assertFailsWith<MissingLanguageRouteException> {
+                SpeakSettings.selectRecognition(config, detected, setOf(english))
+            }
+            assertEquals(expectedLanguage, failure.detectedLanguage)
+            assertNull(failure.configuredModelId)
+            assertEquals(fallback.id, failure.fallbackModelId)
+            assertEquals(RecognitionChoice(fallback, null),
+                SpeakSettings.selectRecognition(config, detected, setOf(english, fallback.id)))
+        }
+        assertEquals(english, SpeakSettings.selectRecognition(config, "en", setOf(english)).model.id)
+        val missingRoute = assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(config, "en", setOf(fallback.id))
+        }
+        assertEquals(english, missingRoute.configuredModelId)
+        assertNull(missingRoute.fallbackModelId)
+        val fallbackDisabled = assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(config.copy(routingAutomaticFallback = false), "sk", setOf(english))
+        }
+        assertNull(fallbackDisabled.fallbackModelId)
+    }
+
     private fun preset(czech: String, english: String, detector: String) = CzechEnglishPreset(
         checkNotNull(ModelCatalog.byId(czech)), checkNotNull(ModelCatalog.byId(english)), checkNotNull(ModelCatalog.byId(detector)),
     )

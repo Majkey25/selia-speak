@@ -2124,6 +2124,25 @@ the same field used automatic Orukeet, matched the reference and passed Undo.
 adb -s DEVICE shell am instrument -w -e missingEndingOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#reportsTheMissingEndingModelAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Reporting an unavailable automatic fallback
+
+The offline Huawei used an English-only Zipformer route and a separate
+automatic Orukeet fallback. After saving the configuration, the test
+temporarily hid Orukeet's readiness marker. The Czech speaker-to-microphone
+recording led to an unmatched route. Selia identified Orukeet as the
+unavailable fallback, kept the editor text and caret, and offered no Undo.
+The next recording used the assigned English Zipformer route and matched
+all 17 reference words. Undo restored the text and caret. The test
+restored the readiness marker and saved settings. The phone was on USB.
+
+The JVM case reproduces the previously missing model identity and covers
+a known label, an unknown label and no label, alongside installed and
+disabled fallback and an unavailable explicitly assigned model.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e missingFallbackOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#namesTheUnavailableFallbackAndKeepsTheAssignedRouteReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Checking the ending with Orukeet already open
 
 The offline Huawei used the same recordings and loaded Orukeet before final

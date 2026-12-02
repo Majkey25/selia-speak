@@ -47,6 +47,7 @@ data class SpeakConfig(
 internal class MissingLanguageRouteException(
     val detectedLanguage: String?,
     val configuredModelId: String?,
+    val fallbackModelId: String? = null,
 ) : IllegalStateException("No installed model is configured for the detected language")
 
 internal class DictationSettingsChangedException :
@@ -406,12 +407,13 @@ object SpeakSettings {
                     }
                     return RecognitionChoice(routed, detectedLanguage)
                 }
-            } else if (allowAutomaticFallback && config.routingAutomaticFallback) {
-                val fallback = automaticFallbackModel(config)
-                if (fallback != null && isInstalled(fallback)) return RecognitionChoice(fallback, null)
             }
+            val fallback = if (routedId == null && allowAutomaticFallback && config.routingAutomaticFallback) {
+                automaticFallbackModel(config)
+            } else null
+            if (fallback != null && isInstalled(fallback)) return RecognitionChoice(fallback, null)
             val detectorLanguages = ModelCatalog.byId(config.detectorModelId)?.languages.orEmpty()
-            throw MissingLanguageRouteException(detectedLanguage?.takeIf { it in detectorLanguages }, routedId)
+            throw MissingLanguageRouteException(detectedLanguage?.takeIf { it in detectorLanguages }, routedId, fallback?.id)
         }
         check(isInstalled(active)) { "The selected language model is not installed" }
         return RecognitionChoice(active, config.language)
