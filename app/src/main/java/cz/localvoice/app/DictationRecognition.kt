@@ -29,6 +29,27 @@ internal inline fun <T> withLanguageDetectorErrors(operation: () -> T): T = try 
     throw LanguageDetectorException(error)
 }
 
+internal suspend fun transcribeRoutedAudio(
+    span: IntRange, splitAt: Int?, decode: suspend (IntRange) -> RecognitionResult,
+): RecognitionResult {
+    val separated = try {
+        splitAt?.takeIf { it > span.first && it <= span.last }?.let {
+            val first = decode(span.first until it).text.trim()
+            if (first.isEmpty()) return@let null
+            val last = decode(it..span.last).text.trim()
+            if (last.isNotEmpty() && first.length + last.length < LocalRecognizer.MAX_TRANSCRIPT_CHARS) {
+                RecognitionResult("$first $last", null)
+            } else null
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: RuntimeException) {
+        // A failed optional split must leave the complete recording available.
+        null
+    }
+    return separated ?: decode(span)
+}
+
 internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val UNMATCHED_ROUTE_SUFFIX_SAMPLES = 4 * AudioCapture.SAMPLE_RATE
@@ -560,24 +581,10 @@ internal class DictationRecognition(
     ): SessionRecognition {
         coroutineContext.ensureActive()
         if (BuildConfig.DEBUG) observeBatchAudioForTest?.invoke(choice, speech)
-        val span = speech.bounds.audio
-        suspend fun decode(range: IntRange) =
+        val result = transcribeRoutedAudio(speech.bounds.audio, splitAt) { range ->
             recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = range)
-        val separated = try {
-            splitAt?.takeIf { it > span.first && it <= span.last }?.let {
-                val first = decode(span.first until it).text.trim()
-                val last = decode(it..span.last).text.trim()
-                if (first.isNotEmpty() && last.isNotEmpty() && first.length + last.length < LocalRecognizer.MAX_TRANSCRIPT_CHARS) {
-                    RecognitionResult("$first $last", null)
-                } else null
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: RuntimeException) {
-            // A failed optional split must leave the complete recording available.
-            null
         }
-        return SessionRecognition(choice, separated ?: decode(span))
+        return SessionRecognition(choice, result)
     }
 
     fun openSpeechModel(choice: RecognitionChoice): LocalRecognizer = try {

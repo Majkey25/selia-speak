@@ -278,6 +278,39 @@ class SpeakSettingsTest {
         assertNull(prepare(false, "cs", "ja"))
     }
 
+    @Test fun failedFirstSegmentGoesStraightToTheCompleteRecording() = runBlocking<Unit> {
+        val span = 10..29
+        val opening = 10..19
+        val ending = 20..29
+        val whole = RecognitionResult("Complete recording", "cs")
+        val calls = mutableListOf<IntRange>()
+        val result = transcribeRoutedAudio(span, 20) { range ->
+            calls += range
+            when (range) {
+                opening -> RecognitionResult(" \n", null)
+                ending -> RecognitionResult("Ending only", "ja")
+                span -> whole
+                else -> error("Unexpected audio span")
+            }
+        }
+        assertEquals(whole, result)
+        assertEquals(listOf(opening, span), calls)
+    }
+
+    @Test fun aUsableLanguageSplitKeepsBothTranscripts() = runBlocking<Unit> {
+        val calls = mutableListOf<IntRange>()
+        val result = transcribeRoutedAudio(10..29, 20) { range ->
+            calls += range
+            when (range) {
+                10..19 -> RecognitionResult(" Začátek. ", "cs")
+                20..29 -> RecognitionResult(" 続き。 ", "ja")
+                else -> error("Unexpected audio span")
+            }
+        }
+        assertEquals(RecognitionResult("Začátek. 続き。", null), result)
+        assertEquals(listOf(10..19, 20..29), calls)
+    }
+
     @Test fun shortNewLanguageCanOverlapTheFinalCheckAfterAStreamingOpening() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
