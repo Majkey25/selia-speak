@@ -173,7 +173,17 @@ internal class DictationRecognition(
                     Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
                 }
                 if (routedPrefix != null) {
-                    val partial = tryPreview { stream.accept(routedPrefix.previewAudio) } ?: return incomplete
+                    val audio = routedPrefix.previewAudio
+                    val openingEnd = routedPrefix.languageOffset + AudioCapture.SAMPLE_RATE
+                    val remaining = if (choice.model.id == "zipformer-en-streaming" && !quiet && openingEnd < audio.size) {
+                        // Show the opening words while Zipformer catches up with the buffered audio.
+                        val opening = tryPreview { stream.accept(audio.copyOf(openingEnd)) } ?: return incomplete
+                        publish(opening)
+                        coroutineContext.ensureActive()
+                        if (overflow()) return@streamUse null
+                        audio.copyOfRange(openingEnd, audio.size)
+                    } else audio
+                    val partial = tryPreview { stream.accept(remaining) } ?: return incomplete
                     publish(partial)
                 }
                 for (chunk in input) {

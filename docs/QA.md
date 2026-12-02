@@ -5170,6 +5170,59 @@ preview latency on spontaneous speech or other devices.
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedPreviewAudit true -e routedDetector voxlingua107-ecapa-int8-lid -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### First words from a buffered Zipformer opening
+
+The original build gave the complete buffered opening to Zipformer before
+publishing any text. The candidate publishes after feeding the lead-in and
+first second of the routed window, then feeds the rest into the same stream.
+The early language check and the final routing check receive the same audio.
+
+On the offline Huawei YAL-L21 on USB, a paced PCM replay ran in baseline,
+candidate, candidate, baseline order. Both arms used the pinned English and
+Czech fixtures and the same instrumentation APK. The first-write times start
+at the test's listening marker and end after the application's preview write.
+The expected-phrase times start at the tap and end when the test observes the
+phrase in the editor.
+
+| English measurement | Baseline | Split opening |
+| --- | ---: | ---: |
+| Readiness verification | 121 and 113 ms | 103 and 89 ms |
+| Open the model | 1,389 and 1,422 ms | 1,369 and 1,375 ms |
+| Listening marker to first preview write | 4.561 and 4.528 s | 4.435 and 4.434 s |
+| Start to expected phrase | 5.093 and 5.099 s | 5.040 and 4.948 s |
+| Stop to final insertion | 0.935 and 0.847 s | 0.940 and 0.942 s |
+
+The first candidate write contained seven characters. The baseline first
+write contained 29. Processing the full opening, including the intervening
+write on the candidate, took 388 to 417 ms versus 320 to 321 ms on the
+baseline. All four runs committed the same 17 English words, used the Czech
+Orukeet route with one edit in 11 words, and passed Undo and the Czech Cancel
+check. Model opening remained the largest measured setup cost.
+
+The timed APKs included temporary phase logging. One additional baseline
+acoustic run matched the English phrase before Stop and committed all
+17 words. Its Czech run selected the expected model but missed the live
+phrase and finished with six edits. Three setup attempts stopped before
+recording with the accessibility service stuck in binding. Reinstalling
+the debug APK and enabling the service after the test editor opened let
+the next run proceed.
+
+The final debug build without phase logging passed the speaker-to-microphone
+audit with Gboard at media volume 10 of 15 and no default network. Czech
+had the expected preview at 11.732 s and committed with 0 of 11 word edits
+in 1.772 s after Stop. English had nine preview words with the expected
+phrase at 5.149 s and committed with 0 of 17 word edits in 0.867 s.
+Both used their assigned models and passed Undo. The one acoustic repeat
+confirms the editor path. The paced comparison supplies the timing evidence.
+There was no unplugged energy measurement.
+
+The final debug APK SHA-256 was
+`13e6d290a332c4d011984592df5d9189b09d872f35570b752c25d0ad7b8dc4ac`.
+
+Run the same overlay test with `routedOrukeetPreview=true` and
+`routedPcmReplay=true` in place of `routedPreviewAudit=true` for paced PCM,
+expected phrases, final insertion, Undo, and Cancel.
+
 #### Routing windows shorter than one second
 
 The Huawei YAL-L21 played four excerpts from the two pinned Czech and
