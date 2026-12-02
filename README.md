@@ -165,19 +165,26 @@ Downloads contact Hugging Face and GitHub and verify pinned byte counts and
 SHA-256 hashes. Recording starts only when you request it. Audio and temporary
 transcripts are processed in memory.
 
-**Cloud providers** offers two independent, optional settings on the dashboard.
-Cloud transcription sends the captured audio for the current dictation when you
-tap Stop, up to 10 minutes per recording. Cloud cleanup sends the current
-transcript after Stop, with the cleanup instructions. Each request includes the
-selected model ID and uses the API key to authenticate. Each option shows the
-destination and what will be sent. Choose a preset or enter an HTTPS endpoint
-implementing the OpenAI-compatible API for that task. Enter your chosen model
-ID and your own API key. Saving a key keeps the selection inactive unless you explicitly
-enable the task. Selia protects the key with Android Keystore and excludes it
-from backup. Surrounding text in the editor stays on the phone. The provider
-you enable may charge for processing and handles submitted data under its own
-terms. Disable a task to stop future requests, or remove its profile and key.
-This does not recall data that the provider already received.
+In **Cloud providers**, choose separately whether to share audio for
+transcription or the dictated text for cleanup. Both options start off.
+After Stop, transcription can send the trimmed recording, up to ten minutes,
+and cleanup can send the current transcript and editing instructions.
+The cleanup profile can also share the recognized language code when available.
+Existing editor text and selection stay on the phone.
+
+**Ask before each send** is on by default for each task. The prompt shows the
+destination and the audio duration or the exact transcript. Declining an audio
+upload cancels that dictation. Declining cleanup keeps the original transcript.
+The same applies when the prompt expires after one minute.
+Turn off the prompt for a task to send automatically after Stop.
+
+Choose a preset or an HTTPS endpoint with the OpenAI-compatible API for that
+task. Each request includes the selected model ID and uses your API key to
+authenticate. Saving a key leaves sending off until you enable the task.
+Selia protects API keys with Android Keystore and excludes them from backup.
+The provider handles submitted data under its own terms and may bill you.
+Disable a task to stop future requests or remove its profile and key.
+Data already received stays subject to the provider's retention policy.
 
 Accessibility identifies the active field and inserts requested text. Fields
 reported as passwords, numeric or phone inputs are blocked. Compose editors that

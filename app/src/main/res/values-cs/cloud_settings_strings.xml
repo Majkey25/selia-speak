@@ -9,6 +9,15 @@
     <string name="cloud_turn_off">Vypnout</string>
     <string name="cloud_audio_consent">Po zastavení odeslat mou nahrávku tomuto poskytovateli.</string>
     <string name="cloud_text_consent">Po zastavení odeslat můj přepis tomuto poskytovateli k úpravě.</string>
+    <string name="cloud_ask_each_time">Zeptat se před každým odesláním</string>
+    <string name="cloud_send_after_stop">Odesílat automaticky po zastavení</string>
+    <string name="cloud_share_language">Připojit rozpoznaný jazyk, pokud je k dispozici</string>
+    <string name="cloud_review_title">Sdílet tento diktát?</string>
+    <string name="cloud_review_audio">Odeslat %2$.1f s této nahrávky k přepisu na %1$s?</string>
+    <string name="cloud_review_text">Odeslat níže uvedený přepis k úpravě na %1$s?</string>
+    <string name="cloud_review_text_language">Odeslat níže uvedený přepis a kód jazyka (%2$s) k úpravě na %1$s?</string>
+    <string name="cloud_review_send_audio">Odeslat nahrávku</string>
+    <string name="cloud_review_send_text">Odeslat přepis</string>
     <string name="cloud_configure">Nastavit poskytovatele</string>
     <string name="cloud_remove">Odebrat nastavení a klíč</string>
     <string name="cloud_remove_confirm">Odebrat nastavení poskytovatele a klíč API pro položku %1$s?</string>

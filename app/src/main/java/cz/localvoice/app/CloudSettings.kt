@@ -26,6 +26,8 @@ internal data class CloudProfile(
     val model: String,
     val enabled: Boolean,
     val revision: String = "",
+    val askBeforeSending: Boolean = true,
+    val shareLanguage: Boolean = false,
 )
 
 internal data class CloudProvider(
@@ -58,6 +60,7 @@ internal class CloudRequestException : RuntimeException("Cloud request unavailab
 internal fun CloudProfile.validated(task: CloudTask): CloudProfile {
     val provider = requireNotNull(cloudProviders.find { it.id == providerId })
     require(if (task == CloudTask.TRANSCRIPTION) provider.supportsTranscription else provider.supportsCleanup)
+    require(task == CloudTask.CLEANUP || !shareLanguage)
     require(model.length in 1..256 && model.all { it.code in 33..126 })
     require(baseUrl.length in 1..2048)
     val uri = try { URI(baseUrl) } catch (_: java.net.URISyntaxException) { throw IllegalArgumentException("Invalid endpoint") }
@@ -132,6 +135,7 @@ internal class CloudSettings(context: Context) {
         try {
             val payload = JSONObject().put("provider", next.providerId).put("url", next.baseUrl)
                 .put("model", next.model).put("enabled", next.enabled).put("revision", next.revision)
+                .put("askBeforeSending", next.askBeforeSending).put("shareLanguage", next.shareLanguage)
                 .put("key", key).toString().toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, storageKey(true))
@@ -193,7 +197,9 @@ internal class CloudSettings(context: Context) {
             JSONObject(String(cipher.doFinal(ciphertext), Charsets.UTF_8))
         }
         val profile = CloudProfile(data.getString("provider"), data.getString("url"), data.getString("model"),
-            data.getBoolean("enabled"), data.getString("revision")).validated(task)
+            data.getBoolean("enabled"), data.getString("revision"),
+            askBeforeSending = data.optBoolean("askBeforeSending", true),
+            shareLanguage = data.optBoolean("shareLanguage", false)).validated(task)
         return Entry(profile, data.getString("key"))
     }
 

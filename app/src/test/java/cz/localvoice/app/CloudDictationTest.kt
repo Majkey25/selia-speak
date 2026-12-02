@@ -47,9 +47,9 @@ class CloudDictationTest {
         server.enqueue(MockResponse.Builder().body(json).build())
     }
 
-    @Test fun uploadsOnlySelectedSamplesAsPcmWaveWithLanguageAndModel() = runBlocking {
+    @Test fun uploadsOnlySelectedSamplesAsPcmWaveAndTheModelId() = runBlocking {
         reply("""{"text":"Příliš žluťoučký kůň."}""")
-        val result = client.transcribe(profile, floatArrayOf(.2f, -1f, 0f, .5f, 1f, .8f), 1..4, "cs")
+        val result = client.transcribe(profile, floatArrayOf(.2f, -1f, 0f, .5f, 1f, .8f), 1..4)
         assertEquals("Příliš žluťoučký kůň.", result)
         val request = server.takeRequest()
         assertEquals("/v1/audio/transcriptions", request.url.encodedPath)
@@ -58,7 +58,8 @@ class CloudDictationTest {
         val body = wire.toString(Charsets.ISO_8859_1)
         assertTrue(body.contains("name=\"model\""))
         assertTrue(body.contains("\r\n\r\ntest-model\r\n"))
-        assertTrue(body.contains("\r\n\r\ncs\r\n"))
+        assertEquals(listOf("model", "file"), Regex("""; name="([^"]+)"""").findAll(body)
+            .map { it.groupValues[1] }.toList())
         val start = body.indexOf("RIFF")
         val wav = ByteBuffer.wrap(wire, start, 52).slice().order(ByteOrder.LITTLE_ENDIAN)
         assertEquals(44, wav.getInt(4))
@@ -71,7 +72,7 @@ class CloudDictationTest {
         val transcript = "Ahoj, řekla \"ne\"."
         val response = """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Ahoj!"}}]}"""
         reply(response)
-        assertEquals("Ahoj!", client.clean(profile, transcript, ""))
+        assertEquals("Ahoj!", client.clean(profile, transcript, "cs"))
         val request = server.takeRequest()
         assertEquals("/v1/chat/completions", request.url.encodedPath)
         val json = JSONObject(requireNotNull(request.body).utf8())
@@ -79,8 +80,15 @@ class CloudDictationTest {
         val messages = json.getJSONArray("messages")
         assertEquals(2, messages.length())
         assertEquals("system", messages.getJSONObject(0).getString("role"))
+        assertFalse(messages.getJSONObject(0).getString("content").contains("language code:"))
         assertEquals("user", messages.getJSONObject(1).getString("role"))
         assertEquals(transcript, messages.getJSONObject(1).getString("content"))
+        reply(response)
+        assertEquals("Ahoj!", client.clean(profile.copy(shareLanguage = true), transcript, "cs"))
+        val shared = JSONObject(requireNotNull(server.takeRequest().body).utf8()).getJSONArray("messages")
+        assertEquals(messages.getJSONObject(0).getString("content") + " Expected language code: cs.",
+            shared.getJSONObject(0).getString("content"))
+        assertEquals(transcript, shared.getJSONObject(1).getString("content"))
         for (invalid in listOf(response.replace("stop", "length"), response + " trailing")) {
             reply(invalid)
             assertThrows(CloudRequestException::class.java) { runBlocking { client.clean(profile, transcript, null) } }

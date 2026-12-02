@@ -97,6 +97,9 @@ internal fun CloudSettingsScreen(cloudRevision: Int) {
         entry.profile?.let { profile ->
             Text(profile.baseUrl)
             Text(profile.model)
+            if (entry.active) {
+                Text(stringResource(if (profile.askBeforeSending) R.string.cloud_ask_each_time else R.string.cloud_send_after_stop))
+            }
             if (entry.active) TextButton(onClick = { applyChange { store.save(task, profile.copy(enabled = false), null, profile.revision) } }, enabled = !busy) {
                 Text(stringResource(R.string.cloud_turn_off))
             }
@@ -135,10 +138,13 @@ private fun CloudProfileDialog(
     var model by remember { mutableStateOf(saved?.model.orEmpty()) }
     var key by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(entry.active) }
+    var askBeforeSending by remember { mutableStateOf(saved?.askBeforeSending ?: true) }
+    var shareLanguage by remember { mutableStateOf(saved?.shareLanguage ?: false) }
     var menu by remember { mutableStateOf(false) }
-    val profile = remember(provider, url, model, enabled, task) {
+    val profile = remember(provider, url, model, enabled, task, askBeforeSending, shareLanguage) {
         try {
-            CloudProfile(provider.id, url.trim(), model.trim(), enabled).validated(task)
+            CloudProfile(provider.id, url.trim(), model.trim(), enabled,
+                askBeforeSending = askBeforeSending, shareLanguage = shareLanguage).validated(task)
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -163,6 +169,8 @@ private fun CloudProfileDialog(
                                         key = ""
                                         model = ""
                                         enabled = false
+                                        askBeforeSending = true
+                                        shareLanguage = false
                                     }
                                     menu = false
                                 })
@@ -170,7 +178,13 @@ private fun CloudProfileDialog(
                     }
                 }
                 if (provider.id == "custom") OutlinedTextField(url, {
-                    if (url != it) { enabled = false; key = ""; url = it }
+                    if (url != it) {
+                        enabled = false
+                        key = ""
+                        url = it
+                        askBeforeSending = true
+                        shareLanguage = false
+                    }
                 }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     label = { Text(stringResource(R.string.cloud_url)) })
@@ -184,15 +198,27 @@ private fun CloudProfileDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         label = { Text(stringResource(if (retainsKey) R.string.cloud_key_replace else R.string.cloud_key)) })
                 }
-                Row(Modifier.fillMaxWidth().toggleable(enabled, enabled = !busy && (enabled || canEnable), role = Role.Switch,
-                    onValueChange = { enabled = it }), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(task.consent), Modifier.weight(1f))
-                    Switch(enabled, null, enabled = !busy && (enabled || canEnable))
+                CloudPermissionSwitch(stringResource(task.consent), enabled, !busy && (enabled || canEnable)) { enabled = it }
+                CloudPermissionSwitch(stringResource(R.string.cloud_ask_each_time), askBeforeSending, !busy) {
+                    askBeforeSending = it
+                }
+                if (task == CloudTask.CLEANUP) {
+                    CloudPermissionSwitch(stringResource(R.string.cloud_share_language), shareLanguage, !busy) {
+                        shareLanguage = it
+                    }
                 }
             }
         },
         confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeUnless(String::isBlank)) } },
             enabled = !busy && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
+}
+
+@Composable
+private fun CloudPermissionSwitch(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked, null, enabled = enabled)
+    }
 }

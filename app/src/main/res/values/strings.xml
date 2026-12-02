@@ -211,7 +211,7 @@
     <string name="accessibility_disclosure_recording">The microphone listens only after you tap or hold the floating button.</string>
     <string name="accessibility_disclosure_insertion">Selia Speak inserts or updates the text you dictate in the verified field. It does not send messages or submit forms.</string>
     <string name="accessibility_disclosure_secure_fields">Fields marked by the app as passwords, numbers or phone input are blocked. Some apps do not report an input type.</string>
-    <string name="accessibility_disclosure_network">Dictation runs on this phone by default. If you enable cloud transcription, your chosen provider receives the recording after you stop. If you enable cloud cleanup, its provider receives the dictated transcript. Existing text in the field stays on this phone. The app also uses the internet to download models.</string>
+    <string name="accessibility_disclosure_network">Dictation runs on this phone by default. You can choose to share a recording or its transcript with separate cloud providers after Stop. Selia asks before each send by default. Existing text in the field stays on this phone. The app also uses the internet to download models.</string>
     <string name="accessibility_disclosure_consent">I understand and agree to this use of accessibility access.</string>
     <string name="accessibility_disclosure_continue">Agree and open settings</string>
     <string name="accessibility_disclosure_open">Review floating microphone access</string>

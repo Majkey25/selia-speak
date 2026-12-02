@@ -24,6 +24,37 @@ The editor test requires accessibility and microphone permissions, no existing
 cloud profiles, and the pinned `files/parakeet-en.wav`. The cleanup-only case
 also requires the installed Zipformer English model.
 
+### Per-request confirmation
+
+The local HTTPS suite checked the exact WAV bytes and multipart field names,
+and compared cleanup requests with and without the optional language code.
+All 254 JVM tests passed, including the six cloud transport tests. Android lint,
+debug, instrumentation and release APK assembly, and the Astral ty check passed.
+
+On the Huawei YAL-L21 with no default network, the editor replay covered the
+automatic settings, separate approval of audio and text, declining audio,
+declining cleanup, and a selection change while approval was pending.
+It observed no transport call before the corresponding approval, no upload
+after audio was declined or the selection changed, and insertion of the
+original transcript when cleanup was declined. It verified Undo on committed
+dictations and included native Zipformer with cloud cleanup. Requests used a
+test transport and no external provider. The Keystore test verified persisted
+sharing settings and rejected a stale profile after the settings changed.
+
+JUnit completed both device tests in 74.364 seconds. The debug APK SHA-256 was
+`7bfd94b65918b471de38a0420e0124d516874998f39d5aa5e7823271079c2458`
+and the instrumentation APK SHA-256 was
+`6ba5a302ba2ad5bb0895a0ed665d45dbfeb853f003bfc6de393300b5a6bbfa69`.
+The successful run used the same command as above. Install both APKs with the
+accessibility service off, then enable it once the test editor opens. Earlier
+attempts stopped while the service was binding or the test required exact
+button presentation casing.
+
+The approval window leaves input focus in the editor. Its buttons were
+verified with touch. Hardware keyboard navigation does not reach that window.
+The prompt expires after one minute. Live vendor requests and screen reader
+navigation were not exercised.
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision

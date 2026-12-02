@@ -32,6 +32,8 @@ class CloudSettingsInstrumentedTest {
             assertThrows(IllegalArgumentException::class.java) { store.save(audio, profile, "secret\r\nX-Test: value") }
             store.save(audio, profile, key)
             val first = requireNotNull(reader.active(audio))
+            assertTrue(first.askBeforeSending)
+            assertFalse(first.shareLanguage)
             var cancelled = false
             val cancel = { cancelled = true }
             assertEquals(key, reader.authorizedKey(audio, first, cancel))
@@ -57,8 +59,13 @@ class CloudSettingsInstrumentedTest {
             assertEquals(key, reader.authorizedKey(audio, requireNotNull(reader.active(audio))))
             store.save(text, profile, "other-secret")
             val textProfile = requireNotNull(reader.active(text))
-            File(directory, "cloud-CLEANUP.bin").writeBytes(encrypted)
+            store.save(text, textProfile.copy(askBeforeSending = false, shareLanguage = true), null, textProfile.revision)
             assertThrows(CloudRequestException::class.java) { reader.authorizedKey(text, textProfile) }
+            val optedIn = requireNotNull(CloudSettings(context).active(text))
+            assertFalse(optedIn.askBeforeSending)
+            assertTrue(optedIn.shareLanguage)
+            File(directory, "cloud-CLEANUP.bin").writeBytes(encrypted)
+            assertThrows(CloudRequestException::class.java) { reader.authorizedKey(text, optedIn) }
             assertNull(CloudSettings(context).profile(text))
             store.save(audio, changed.copy(enabled = false), null)
             assertNull(reader.active(audio))

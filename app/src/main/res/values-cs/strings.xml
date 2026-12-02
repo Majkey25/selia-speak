@@ -211,7 +211,7 @@
     <string name="accessibility_disclosure_recording">Mikrofon poslouchá pouze po klepnutí nebo podržení plovoucího tlačítka.</string>
     <string name="accessibility_disclosure_insertion">Selia Speak vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
     <string name="accessibility_disclosure_secure_fields">Pole označená aplikací jako hesla, čísla nebo telefonní čísla jsou blokována. Některé aplikace typ pole neuvádějí.</string>
-    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Pokud zapnete cloudový přepis, po zastavení dostane vybraný poskytovatel nahrávku. Pokud zapnete cloudovou úpravu, její poskytovatel dostane diktovaný přepis. Text, který už je v poli, zůstává v telefonu. Aplikace využívá internet také ke stahování modelů.</string>
+    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Můžete povolit, aby se po zastavení odeslala nahrávka nebo přepis vybranému poskytovateli. Selia se ve výchozím nastavení před každým odesláním zeptá. Text, který už je v poli, zůstává v telefonu. Aplikace využívá internet také ke stahování modelů.</string>
     <string name="accessibility_disclosure_consent">Rozumím tomuto použití přístupu pro usnadnění a souhlasím s ním.</string>
     <string name="accessibility_disclosure_continue">Souhlasit a otevřít nastavení</string>
     <string name="accessibility_disclosure_open">Zkontrolovat přístup plovoucího mikrofonu</string>
