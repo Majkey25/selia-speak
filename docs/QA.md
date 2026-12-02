@@ -2282,6 +2282,35 @@ adb -s DEVICE shell am instrument -w -e orukeetSessionProbe spin -e class 'cz.lo
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
 ```
 
+#### Opening a recognizer for each recording versus reuse
+
+On the offline Huawei YAL-L21, the opt-in benchmark called the production
+recognizers with the pinned `files/parakeet-en.wav` and `files/parakeet-cs.wav`.
+It verified the installed models before timing. Each arm ran four independent
+recognitions, using both languages with automatic Orukeet and English with
+Zipformer. The arms ran in both orders. All 32 calls returned the same exact
+text and reported language for each model and clip across both arms. Opening
+the other model in the same process confirmed that closure released the slot.
+
+| Model | Median wall time to result, reopen / reuse | Median process CPU to result, reopen / reuse | Process PSS after 5 s idle, reopen / reuse |
+| --- | ---: | ---: | ---: |
+| Orukeet | 3.653 / 1.014 s | 4.848 / 2.043 s | 885–947 / 966–982 MiB |
+| Zipformer | 1.878 / 0.502 s | 1.878 / 0.507 s | 220–227 / 222–227 MiB |
+
+Time medians exclude the first call in each arm and stop before model closure.
+The first recording in each arm requires opening an engine. PSS is the entire
+process at the second result in each arm after a five-second pause. It includes
+memory left in the process after earlier allocations and is not peak memory or
+a measurement of the model alone. The comparison used verified file audio on
+USB power. It does not measure microphone capture, editor latency or discharge.
+Production still releases the engine after dictation so the next route, model
+trial or library operation can acquire the slot and file leases independently.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e asrReuseProbe true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesRecognizerReuseAcrossDictations' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakAsrBench:I '*:S'
+```
+
 #### Preserving the opening in the live preview
 
 The routed streaming recognizer now also receives up to two seconds of

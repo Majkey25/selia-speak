@@ -17,6 +17,7 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.WaveReader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,6 +40,72 @@ private val nonWord = Regex("[^\\p{L}\\p{M}\\p{N}]+")
 
 @RunWith(AndroidJUnit4::class)
 class SpeechModelBenchmarkInstrumentedTest {
+    @Test
+    fun comparesRecognizerReuseAcrossDictations() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("asrReuseProbe") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val clips = mapOf(
+            "en" to pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256),
+            "cs" to pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256),
+        )
+        val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming").map {
+            requireNotNull(ModelCatalog.byId(it))
+        }
+        val outputs = mutableMapOf<Pair<String, String>, RecognitionResult>()
+        // Alternating models exercises the single native slot in both switch directions.
+        repeat(2) { pair ->
+            for (model in models) {
+                val hint = "en".takeIf { model.manualLanguage }
+                val utterances = if ("cs" in model.languages) listOf("en", "cs", "en", "cs") else listOf("en", "en", "en", "en")
+                checkNotNull(repository.acquireVerified(model, invalidateOnMismatch = false)).use {
+                    for (reuse in if (pair == 0) listOf(false, true) else listOf(true, false)) {
+                        val mode = if (reuse) "reuse" else "reopen"
+                        val fields = "model=${model.id} pair=$pair mode=$mode"
+                        val basePss = Debug.getPss()
+                        var recognizer: LocalRecognizer? = null
+                        try {
+                            for ((index, clip) in utterances.withIndex()) {
+                                val samples = clips.getValue(clip)
+                                val opening = recognizer == null
+                                val cpu = Process.getElapsedCpuTime()
+                                val started = SystemClock.elapsedRealtimeNanos()
+                                val engine = recognizer ?: LocalRecognizer(context, model, hint).also { recognizer = it }
+                                val decodedAt = SystemClock.elapsedRealtimeNanos()
+                                val result = engine.transcribe(samples)
+                                val resultAt = SystemClock.elapsedRealtimeNanos()
+                                val resultCpu = Process.getElapsedCpuTime() - cpu
+                                if (!reuse || index == utterances.lastIndex) {
+                                    engine.close()
+                                    recognizer = null
+                                }
+                                val finished = SystemClock.elapsedRealtimeNanos()
+                                val totalCpu = Process.getElapsedCpuTime() - cpu
+                                val idlePss = Debug.getPss()
+                                // Sample again during a pause between dictations, outside the timed work.
+                                val fiveSecondPss = if (index == 1) {
+                                    delay(5_000)
+                                    Debug.getPss()
+                                } else null
+                                assertTrue("Empty output $fields clip=$clip", result.text.isNotBlank())
+                                assertEquals("Transcript/language changed $fields clip=$clip index=$index",
+                                    outputs.getOrPut(model.id to clip) { result }, result)
+                                Log.i(TAG, "asr_reuse $fields index=$index clip=$clip opened=$opening retained=${recognizer != null} " +
+                                    "open_ms=${(decodedAt - started) / 1_000_000} decode_ms=${(resultAt - decodedAt) / 1_000_000} " +
+                                    "result_ms=${(resultAt - started) / 1_000_000} result_cpu_ms=$resultCpu " +
+                                    "total_ms=${(finished - started) / 1_000_000} total_cpu_ms=$totalCpu " +
+                                    "base_pss_kib=$basePss idle_pss_kib=$idlePss idle_5s_pss_kib=$fiveSecondPss " +
+                                    "language=${result.language}")
+                            }
+                        } finally {
+                            recognizer?.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun comparesFinalLanguageWindowsAfterRoutingRefusal() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
