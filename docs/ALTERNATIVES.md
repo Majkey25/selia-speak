@@ -467,6 +467,38 @@ adb -s DEVICE shell am instrument -w -e cueDeletionProbe true -e semanticModel q
 
 Add `-e cueDeletionSplit true` to test separate fields.
 
+#### Selecting a supplied correction
+
+The numbered-choice variant proposes up to five cuts of whole words directly
+before the cue and gives each result a number. The model emits one digit.
+Zero keeps the original. Every option preserves the earlier sentences and
+the replacement words. Three visibly quoted cases bypass the model. The six
+correction cases include two distinctive phrases with a preceding sentence.
+All six expected corrections were among the numbered results.
+
+| Model and request | Exact corrections / 6 | Controls kept / 6 | Warm median wall / process CPU |
+| --- | ---: | ---: | ---: |
+| Qwen3 0.6B, general editor | 0 | 6 | 7.171 / 1.159 s |
+| Qwen3 0.6B, numbered choice | 1 | 6 | 2.464 / 0.303 s |
+| Qwen3 1.7B, general editor | 0 | 5 | 14.228 / 1.763 s |
+| Qwen3 1.7B, numbered choice | 1 | 5 | 6.170 / 0.454 s |
+
+The smaller model selected the exact Czech copy-count correction. In the
+English review-time case both numbered-choice variants removed `the review`
+and left `Start at six.` The larger model corrected the seat count. It also
+deleted the mention of a guest from the ambiguous apology control. Both
+variants failed the exact-output assertion and remain opt-in tests.
+
+Three controls went through inference in the numbered-choice arm. Its timing
+excludes the three quotation bypasses and model initialization, which took
+6.402 s and 12.456 s after verification. Both comparisons supplied one text
+passage at a time on the offline Huawei with USB power. Spoken cue recognition
+and editor insertion still need separate tests.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cueDeletionProbe true -e cueDeletionChoose true -e semanticModel qwen3-06b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesExplicitCueDeletion' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Returning the words to keep
 
 A second comparison asked each installed Qwen model to return the complete

@@ -278,13 +278,27 @@ class SemanticModelInstrumentedTest {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("cueDeletionProbe") == "true")
         val split = args.getString("cueDeletionSplit") == "true"
+        val choose = args.getString("cueDeletionChoose") == "true"
+        require(!(split && choose)) { "Select one cue experiment" }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val modelId = args.getString("semanticModel", "qwen3-06b-editing")
         require(modelId in listOf("qwen3-06b-editing", "qwen3-17b-editing"))
         val model = ModelCatalog.semanticModels.single { it.id == modelId }
         val production = SemanticEngine.draftConversationConfigFor(model)
-        val candidate = if (split) production.copy(
+        val candidate = if (choose) production.copy(
+            systemInstruction = Contents.of("""
+                The speaker can say the configured cue to correct the words immediately before it. Select the numbered result that keeps everything except the cue and the smallest obsolete phrase. The words after the cue are already present in each result. Select 0 to keep the original if this is a quotation, an apology, or the replacement is unclear. Never drop unrelated words. Return only the chosen digit.
+                /no_think
+            """.trimIndent()),
+            initialMessages = listOf(
+                Message.user("""{"cue":"change that","original":"Send the report at noon, change that, at two.","results":{"1":"Send the report at at two.","2":"Send the report at two.","3":"Send the at two."}}"""),
+                Message.model("2"),
+                Message.user("""{"cue":"promiň","original":"Zavolám ti později, promiň, právě řídím.","results":{"1":"Zavolám ti právě řídím.","2":"Zavolám právě řídím."}}"""),
+                Message.model("0"),
+            ),
+            maxOutputToken = 8,
+        ) else if (split) production.copy(
             systemInstruction = Contents.of("""
                 A speaker said before, then marker, then after. Does the beginning of after directly replace the end of before? If yes, copy only the replaced words from the end of before into remove. Never copy words from after. For an apology, another thought or unclear intent, leave remove empty. Reply only {"remove":"..."}.
                 /no_think
@@ -310,11 +324,12 @@ class SemanticModelInstrumentedTest {
             ),
             maxOutputToken = 64,
         )
-        data class Trial(val name: String, val language: String, val input: String, val corrected: String? = null) {
-            val cue get() = if (language == "cs") "promiň" else "sorry"
-        }
+        data class Trial(
+            val name: String, val language: String, val input: String, val corrected: String? = null,
+            val cue: String = if (language == "cs") "promiň" else "sorry",
+        )
         val requestedTrial = args.getString("cueDeletionCase")
-        val trials = listOf(
+        val basicTrials = listOf(
             Trial("cs_color", "cs", "Přines modrou, promiň, zelenou složku.", "Přines zelenou složku."),
             Trial("en_apology", "en", "I am sorry you missed the ferry."),
             Trial("en_destination", "en", "Drive to Lincoln, sorry, Bristol tonight.", "Drive to Bristol tonight."),
@@ -323,7 +338,18 @@ class SemanticModelInstrumentedTest {
             Trial("cs_negation", "cs", "Těch 900 korun neposílej, promiň, účet je zablokovaný."),
             Trial("cs_location", "cs", "Počkám u brány, promiň, u kašny za parkem.", "Počkám u kašny za parkem."),
             Trial("en_ambiguous", "en", "We have another guest, sorry, another problem too."),
-        ).filter { requestedTrial == null || it.name == requestedTrial }
+        )
+        val distinctiveCueTrials = if (choose) listOf(
+            Trial("en_named_cue", "en", "The invoice is paid. Start the review at five, dictation correction, at six.",
+                "The invoice is paid. Start the review at six.", "dictation correction"),
+            Trial("cs_named_cue", "cs", "Objednávka má číslo 17. Pošli dvě kopie, oprava diktátu, jednu kopii.",
+                "Objednávka má číslo 17. Pošli jednu kopii.", "oprava diktátu"),
+            Trial("en_named_literal", "en", "The label reads “dictation correction”. Keep /stop in the title.",
+                cue = "dictation correction"),
+            Trial("cs_named_literal", "cs", "Na visačku napiš „oprava diktátu“. Vstup stojí 1 250 Kč.",
+                cue = "oprava diktátu"),
+        ) else emptyList()
+        val trials = (basicTrials + distinctiveCueTrials).filter { requestedTrial == null || it.name == requestedTrial }
         require(trials.isNotEmpty()) { "Unknown cue deletion case" }
         val failures = mutableListOf<String>()
         val verificationStarted = SystemClock.elapsedRealtime()
@@ -341,14 +367,22 @@ class SemanticModelInstrumentedTest {
                     val cpu = Process.getElapsedCpuTime()
                     var decision = "production"
                     var rejectedResponse: String? = null
-                    val splitRequest = if (split && narrow) splitCueRequest(trial.input, trial.cue) else null
-                    val output = if (split && narrow && splitRequest == null) {
+                    val splitRequest = if ((split || choose) && narrow) splitCueRequest(trial.input, trial.cue) else null
+                    val output = if ((split || choose) && narrow && splitRequest == null) {
                         decision = "quoted_bypass"
                         trial.input
                     } else if (narrow) {
-                        val request = (splitRequest ?: JSONObject().put("cue", trial.cue).put("text", trial.input)).toString()
-                        val raw = engine.createConversation(candidate).use { it.generateText(request) }
-                        val result = applyCueDeletion(trial.input, trial.cue, raw)
+                        val results = if (choose) cueCorrectionChoices(checkNotNull(splitRequest)) else emptyList()
+                        val request = if (choose) {
+                            val labels = JSONObject()
+                            results.forEachIndexed { index, text -> labels.put((index + 1).toString(), text) }
+                            JSONObject().put("cue", trial.cue).put("original", trial.input).put("results", labels)
+                        } else splitRequest ?: JSONObject().put("cue", trial.cue).put("text", trial.input)
+                        val raw = engine.createConversation(candidate).use { it.generateText(request.toString()) }
+                        val result = if (choose) {
+                            val choice = raw.trim().singleOrNull()
+                            if (choice == '0') trial.input else choice?.let { results.getOrNull(it - '1') }
+                        } else applyCueDeletion(trial.input, trial.cue, raw)
                         if (result == null) rejectedResponse = raw
                         decision = when (result) {
                             null -> "rejected"
@@ -380,7 +414,7 @@ class SemanticModelInstrumentedTest {
                     val arm = if (narrow) "candidate" else "production"
                     val group = if (trial.corrected == null) "control" else "correction"
                     Log.i("SeliaSpeakQA", "cue_deletion model=$modelId case=${trial.name} arm=$arm group=$group " +
-                        "decision=$decision exact=$exact wall_ms=$wallMs cpu_ms=$cpuMs split=$split output=$output")
+                        "decision=$decision exact=$exact wall_ms=$wallMs cpu_ms=$cpuMs split=$split choose=$choose output=$output")
                     if (narrow && (!exact || decision == "rejected")) failures += trial.name
                 }
                 val warmup = Trial("warmup", "en", "Pack the spoon, sorry, fork.", "Pack the fork.")
@@ -394,6 +428,15 @@ class SemanticModelInstrumentedTest {
             }
         }
         assertTrue("Candidate failed cases $failures", failures.isEmpty())
+    }
+
+    private fun cueCorrectionChoices(request: JSONObject): List<String> {
+        val before = request.getString("before")
+        val after = request.getString("after")
+        val clauseStart = before.indexOfLast { it in ".!?;\r\n" } + 1
+        val words = Regex("\\S+").findAll(before, clauseStart).toList()
+        // Keep the preceding text and propose cutting only complete words in this clause.
+        return words.drop(1).takeLast(5).asReversed().map { word -> before.substring(0, word.range.first) + after }
     }
 
     private fun splitCueRequest(input: String, cue: String): JSONObject? {
