@@ -5089,6 +5089,26 @@ adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpu
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_corpus '
 ```
 
+The Preview 67 follow-up used source `1219838` and the same pinned corpus,
+strict routing, and acoustic setup on the USB-connected Huawei without Wi-Fi
+or mobile data. The harness recorded 18 outcomes. On its 19th recording,
+`en-6351367445025505944.wav`, VoxLingua chose English and the service selected
+Zipformer, but the test failed to observe valid editor text and caret. The
+five later recordings did not run.
+
+| Reference language | Completed cases | Inserted on the assigned route | Visible text at Stop | Word edits on inserts | Median Stop to insert |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| English | 9 | 9 | 8 | 87/192 | 0.952 s |
+| Czech | 9 | 7 | 7 | 36/105 | 1.950 s |
+
+Undo restored all 16 inserts. The other two completed cases restored the field
+without an insert. `cs-4844243567685415206.wav` produced unassigned Slovenian
+and Luxembourgish labels in the final checks. `cs-10536307417697686214.wav`
+showed Czech preview text, then produced an unassigned Slovak label at Stop.
+The debug APK SHA-256 was
+`a37339d75a92711c28144cb10a00c31720aa399ef0673832867cf3dcda9b5dd9`.
+This incomplete run cannot establish a full-corpus comparison.
+
 #### Retrying a refused route and testing automatic fallback
 
 The Preview 33 source build reproduced the refused Czech recording with
