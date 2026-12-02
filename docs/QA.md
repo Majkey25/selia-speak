@@ -5261,6 +5261,56 @@ adb -s DEVICE shell am instrument -w -e orukeetReuseCpu true -e class 'cz.localv
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^routed_stop_cpu '
 ```
 
+#### Reusing VoxLingua for two final windows with Orukeet open
+
+When Orukeet is already open at Stop and routing checks the beginning and
+ending of the recording, those checks now share one VoxLingua session.
+The scope closes before decoding or switching recognizers. It opens lazily,
+so a matching prepared window still needs no inference.
+
+On Huawei YAL-L21, both test modes used an already open Orukeet and the
+same PCM samples, verified files and final routing rules. Both fixtures
+opened with English. The Czech ending kept Orukeet and decoded the
+recording. The English ending selected Zipformer. Its subsequent decode
+was verified separately and excluded from the timing. The first pair
+per fixture was a warm-up. Four measured pairs alternated order.
+
+| Ending | Median elapsed, two opens / shared session | Median process CPU, two opens / shared session | Median paired elapsed saving |
+| --- | ---: | ---: | ---: |
+| Czech | 1,984 / 1,819 ms | 3,595 / 3,443 ms | 161 ms |
+| English | 714 / 561 ms | 1,043 / 889 ms | 151 ms |
+
+Across all five pairs per fixture, the language score arrays, routing
+decisions and results matched exactly. The test counted two opens versus
+one, with matched closes in both modes. It also checked that no detector
+remained open at Orukeet decode. The Czech fixture had two word edits.
+Zipformer's English result matched the reference. The phone had no
+default network and was on USB power. This measures the native final
+path, outside microphone capture, editor writes and battery discharge.
+
+The debug APK SHA-256 was
+`09c1f8d01fb4d3795d14cea409728cdf97e42844c29160ff8a68a9aeb424e547`
+and the test APK SHA-256 was
+`318a50f45083c48fda219ece6530b41a2e16157470c3d3f42da569f8d91ed8eb`.
+Stage the pinned `parakeet-en.wav` and `context-cleanup/cs-weekday.wav` in
+the app's files directory.
+
+On the same build, a separate dashboard test changed the saved models and
+routes and recreated the activity. It played two pinned clips through the
+Huawei's built-in speaker and recorded them with its physical microphone.
+The manually selected models were Orukeet for Czech (1 edit in 11 words)
+and Zipformer for English (0 in 17). With VoxLingua routing enabled,
+three subsequent recordings selected Parakeet TDT v3, Zipformer and
+Parakeet TDT v3 for Czech, English and Czech. All 39 routed words matched.
+That check exercised the saved settings and native recognition. It did
+not drive the floating editor controls.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e finalOpeningRecovery true -e finalOpeningWithOrukeet true -e finalOpeningCompareReuse true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#checksTheEndingAfterRecoveringTheOpeningRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S' | Select-String '^orukeet_vox_reuse '
+adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e savedRoutingMicrophone true -e savedCzechRouteModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Unmatched language through the floating microphone
 
 With only English assigned to Zipformer and automatic fallback off, the

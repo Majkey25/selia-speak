@@ -20,6 +20,7 @@ internal class VoxLinguaDetector(
         if (handle == 0L) {
             System.loadLibrary("selia_vox_lid")
             handle = openNative(model.path, threads)
+            if (BuildConfig.DEBUG) observeLifecycleForTest?.invoke(true)
         }
     }
 
@@ -37,6 +38,7 @@ internal class VoxLinguaDetector(
         if (handle != 0L) {
             closeNative(handle)
             handle = 0
+            if (BuildConfig.DEBUG) observeLifecycleForTest?.invoke(false)
         }
     }
 
@@ -45,6 +47,7 @@ internal class VoxLinguaDetector(
     private external fun closeNative(handle: Long)
 
     companion object {
+        @Volatile internal var observeLifecycleForTest: ((Boolean) -> Unit)? = null
         @Volatile internal var observeScoresForTest: ((List<String>, FloatArray, Int) -> Unit)? = null
     }
 }

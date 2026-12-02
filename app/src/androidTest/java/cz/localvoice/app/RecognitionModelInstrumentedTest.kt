@@ -1209,6 +1209,8 @@ class RecognitionModelInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("finalOpeningRecovery") == "true")
         val openingWithOrukeet = arguments.getString("finalOpeningWithOrukeet") == "true"
+        val compareReuse = arguments.getString("finalOpeningCompareReuse") == "true"
+        require(!compareReuse || openingWithOrukeet)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
@@ -1247,8 +1249,65 @@ class RecognitionModelInstrumentedTest {
                                 }.exceptionOrNull()
                                 assertTrue("The open recognizer must yield on a tail detector failure", failure === unavailable)
                             }
-                            recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
-                                recognizer.checkLanguageWithVoxLingua(detector, audio).also(labels::add)
+                            if (!compareReuse) {
+                                recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
+                                    recognizer.checkLanguageWithVoxLingua(detector, audio).also(labels::add)
+                                }
+                            } else {
+                                data class Observation(val result: SessionRecognition, val labels: List<String>,
+                                                       val scores: List<FloatArray>, val samples: List<Int>)
+                                suspend fun finish(reuse: Boolean, pair: Int): Observation {
+                                    val lifecycle = mutableListOf<Boolean>()
+                                    val detected = mutableListOf<String>()
+                                    val scores = mutableListOf<FloatArray>()
+                                    val windows = mutableListOf<Int>()
+                                    check(VoxLinguaDetector.observeScoresForTest == null &&
+                                        VoxLinguaDetector.observeLifecycleForTest == null &&
+                                        DictationRecognition.observeBatchAudioForTest == null)
+                                    VoxLinguaDetector.observeLifecycleForTest = { lifecycle += it }
+                                    VoxLinguaDetector.observeScoresForTest = { languages, values, count ->
+                                        detected += languages[values.indices.maxBy { values[it] }]
+                                        scores += values
+                                        windows += count
+                                    }
+                                    DictationRecognition.observeBatchAudioForTest = { _, _ ->
+                                        check(lifecycle.lastOrNull() == false) { "VoxLingua was still open at decode" }
+                                    }
+                                    val cpu = Process.getElapsedCpuTime()
+                                    val started = SystemClock.elapsedRealtime()
+                                    val result = try {
+                                        if (reuse) recognition.finishWithOpenOrukeet(config, recognizer, speech,
+                                            verifyDetector = { files.verify(it) })
+                                        else recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
+                                            check(recognition.canCheckVoxLinguaWithOrukeet())
+                                            files.verify(detector)
+                                            recognizer.checkLanguageWithVoxLingua(detector, audio)
+                                        }
+                                    } finally {
+                                        VoxLinguaDetector.observeLifecycleForTest = null
+                                        VoxLinguaDetector.observeScoresForTest = null
+                                        DictationRecognition.observeBatchAudioForTest = null
+                                    }
+                                    val mode = if (reuse) "reuse" else "reopen"
+                                    Log.i("SeliaSpeakQA", "orukeet_vox_reuse ending=$ending pair=$pair mode=$mode " +
+                                        "windows=$windows labels=$detected opens=${lifecycle.count { it }} " +
+                                        "wall_ms=${SystemClock.elapsedRealtime() - started} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+                                    assertEquals(if (reuse) listOf(true, false) else listOf(true, false, true, false), lifecycle)
+                                    assertEquals(listOf("en", ending), detected)
+                                    return Observation(result, detected, scores, windows)
+                                }
+                                var chosen: Observation? = null
+                                repeat(5) { pair ->
+                                    val order = if (pair % 2 == 0) listOf(false, true) else listOf(true, false)
+                                    val a = finish(order.first(), pair)
+                                    val b = finish(order.last(), pair)
+                                    assertEquals(a.result, b.result)
+                                    assertEquals(a.samples, b.samples)
+                                    assertEquals(2, a.scores.size)
+                                    assertTrue(a.scores.zip(b.scores).all { (left, right) -> left.contentEquals(right) })
+                                    chosen = b
+                                }
+                                checkNotNull(chosen).also { labels.addAll(it.labels) }.result
                             }
                         }
                     } else recognition.prepareRoutedOrukeet(config, null, { window },

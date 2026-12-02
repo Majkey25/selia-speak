@@ -343,10 +343,38 @@ internal class DictationRecognition(
         recognizer: LocalRecognizer,
         speech: CapturedSpeech,
         previewLanguage: String? = null,
-        detectLanguage: suspend (FloatArray) -> String?,
+        checkedOpening: Pair<FloatArray, String?>? = null,
+        verifyDetector: (suspend (ModelSpec) -> Unit)? = null,
+        detectLanguage: (suspend (FloatArray) -> String?)? = null,
     ): SessionRecognition {
-        val range = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
-        val route = chooseFinalRoute(config, speech, range, previewLanguage, detectLanguage, propagateDetectorFailure = true)
+        val spec = requireNotNull(ModelCatalog.byId(config.detectorModelId))
+        val range = speech.routingRange(spec)
+        suspend fun resolve(detect: suspend (FloatArray) -> String?) =
+            chooseFinalRoute(config, speech, range, previewLanguage, detect, propagateDetectorFailure = true)
+        val route = if (detectLanguage != null) resolve(detectLanguage) else {
+            val verify = requireNotNull(verifyDetector)
+            val checked = checkedOpening?.takeIf { speech.matches(it.first) }
+            recognizer.withVoxLinguaDetector(spec) { detect ->
+                var verified = false
+                resolve { audio ->
+                    if (checked != null && checked.first.contentEquals(audio)) {
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
+                        checked.second
+                    } else withLanguageDetectorErrors {
+                        check(canCheckVoxLinguaWithOrukeet()) { "Insufficient memory for concurrent language detection" }
+                        if (!verified) {
+                            verify(spec)
+                            verified = true
+                        }
+                        coroutineContext.ensureActive()
+                        detect(audio).also { language ->
+                            coroutineContext.ensureActive()
+                            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final VoxLingua with Orukeet open language=$language")
+                        }
+                    }
+                }
+            }
+        }
         val choice = route.choice
         if (choice.model != recognizer.spec) {
             return SessionRecognition(choice, null, minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES),

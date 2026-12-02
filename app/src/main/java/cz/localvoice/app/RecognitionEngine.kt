@@ -193,14 +193,34 @@ class LocalRecognizer internal constructor(
 
     suspend fun transcribe(samples: FloatArray): RecognitionResult = transcribe(samples, splitOrukeetAtPauses = true)
 
-    internal fun checkLanguageWithVoxLingua(detector: ModelSpec, samples: FloatArray): String? = synchronized(lock) {
-        requireWorkerThread()
-        check(!closed && spec.id == ModelCatalog.ORUKEET_MODEL_ID)
+    internal suspend fun checkLanguageWithVoxLingua(detector: ModelSpec, samples: FloatArray): String? =
+        withVoxLinguaDetector(detector) { detect -> detect(samples) }
+
+    // The route owns nativeWork and returns before Orukeet decodes the final audio.
+    internal suspend fun <T> withVoxLinguaDetector(
+        detector: ModelSpec, route: suspend ((FloatArray) -> String?) -> T,
+    ): T {
         require(detector.family == ModelFamily.VOXLINGUA && detector.role == ModelRole.LANGUAGE_DETECTOR)
-        validateAudio(samples, ROUTING_FINAL_SAMPLES)
-        repository.acquire(detector).use {
-            openVoxLingua(repository, detector, minOf(2, Runtime.getRuntime().availableProcessors())).use {
-                it.detect(samples)
+        var lease: AutoCloseable? = null
+        var vox: VoxLinguaDetector? = null
+        try {
+            return route { samples ->
+                synchronized(lock) {
+                    requireWorkerThread()
+                    check(!closed && spec.id == ModelCatalog.ORUKEET_MODEL_ID)
+                    validateAudio(samples, ROUTING_FINAL_SAMPLES)
+                    if (samples.size < AudioCapture.SAMPLE_RATE) return@synchronized null
+                    if (lease == null) lease = repository.acquire(detector)
+                    val active = vox ?: openVoxLingua(repository, detector,
+                        minOf(2, Runtime.getRuntime().availableProcessors())).also { vox = it }
+                    active.detect(samples)
+                }
+            }
+        } finally {
+            try {
+                vox?.close()
+            } finally {
+                lease?.close()
             }
         }
     }
