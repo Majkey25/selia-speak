@@ -5248,6 +5248,45 @@ For the editor run, use the routed corpus command with
 and `-e routedCorpusFixtures` set to the comma-separated English basenames
 from the pinned manifest.
 
+#### Preparing Parakeet v2 during routed dictation
+
+Source `7e8e2a4` can open Parakeet v2 while the microphone records after
+VoxLingua selects its configured English route from the opening audio.
+It uses the native recognition lock and checks available memory. Final
+VoxLingua routing uses the complete recording. A different final route
+closes the prepared model before opening the selected model.
+
+The Huawei replay compared fresh and prepared Parakeet on identical
+English PCM and required the same route and exact recognition result.
+The Czech control resolved to Orukeet while Parakeet was open. After
+Parakeet closed, the final path reused that route and decoded with Orukeet.
+The separate floating-microphone PCM test cancelled after the log confirmed
+that Parakeet had opened. Cancel restored the original editor. The next
+dictation also prepared Parakeet and inserted all 17 reference words with
+zero edits. Undo restored the text and caret.
+
+The 12 English speaker-to-microphone editor cases ran again on Huawei
+without an active network at media volume 10 of 15. Every case selected
+Parakeet v2. Logs confirmed preparation before Stop on ten recordings and
+reuse of the prepared model on eleven. The first case used the ordinary
+load after Stop. The phone was connected to USB.
+
+| Parakeet v2 route | Word edits / 260 words | Insert and Undo | Median Stop to insert | Stop to insert range |
+| --- | ---: | ---: | ---: | ---: |
+| Load after Stop, previous run | 25 | 12/12 | 5.628 s | 4.080 to 7.106 s |
+| Prepare during capture | 24 | 12/12 | 3.090 s | 2.115 to 6.413 s |
+
+These editor timings come from separate microphone captures of the same
+playback fixtures. Both runs displayed results after Stop. The candidate
+debug APK SHA-256 was
+`b9a02fd05f61381d13576a69d28782c6e679767f77735cdc71c4f5bccdbbb439`.
+Use the English editor command above for the timing run.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetPreparedRoute true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#preparedParakeetFollowsTheFinalRouteAndMatchesFreshRecognition' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpus true -e routedCorpusFallback true -e routedEnglishModel parakeet-tdt-v2-int8 -e routedPcmReplay true -e routedParakeetCancel true -e routedCorpusFixtures 'en-16702780028313283623.wav' -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Retrying a refused route and testing automatic fallback
 
 The Preview 33 source build reproduced the refused Czech recording with
