@@ -53,9 +53,9 @@ class FieldDraftTest {
         val prefix = "Draft prefix. "
         val current = field.copy(text = prefix + "Draft suffix.", selectionStart = prefix.length, selectionEnd = prefix.length)
         val draft = FieldDraft(FieldSnapshot.from(current))
-        val partial = assertNotNull(draft.replacement("Termín", current))
-        assertEquals("Draft prefix. Termín Draft suffix.", partial.text)
-        assertEquals(prefix.length + "Termín".length, partial.cursor)
+        val partial = assertNotNull(draft.replacement("Termín,", current))
+        assertEquals("Draft prefix. Termín, Draft suffix.", partial.text)
+        assertEquals(prefix.length + "Termín,".length, partial.cursor)
         draft.acknowledge(partial)
 
         val final = assertNotNull(draft.replacement("Hotovo.", draft.expected.facts, final = true))
@@ -102,7 +102,7 @@ class FieldDraftTest {
 
     @Test fun successiveDictationsSeparateWordsAndSentencesWithoutAccumulatingSpaces() {
         val empty = field.copy(text = "", selectionStart = 0, selectionEnd = 0)
-        for (opening in listOf("Hotovo.", "později")) {
+        for (opening in listOf("Hotovo.", "později", "Počkejte,", "Seznam:", "Nejdřív zavolám;")) {
             val first = FieldDraft(FieldSnapshot.from(empty))
             first.acknowledge(assertNotNull(first.replacement(opening, empty, final = true)))
             val second = FieldDraft(first.expected)

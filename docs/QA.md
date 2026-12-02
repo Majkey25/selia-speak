@@ -5133,6 +5133,22 @@ The debug APK SHA-256 was
 `a37339d75a92711c28144cb10a00c31720aa399ef0673832867cf3dcda9b5dd9`.
 This incomplete run cannot establish a full-corpus comparison.
 
+The Preview 68 source build reproduced the editor failure on the same
+English fixture. Zipformer wrote the transcript between `Before ` and
+`After`, with a collapsed caret just before the suffix. The preceding
+code point was `U+002C` (comma), so the comma and `After` were contiguous.
+The field evidence identified a missing separator after punctuation.
+
+After the spacing fix, the same offline acoustic test passed on Huawei.
+VoxLingua chose English, Zipformer inserted the result with the expected
+suffix separator and caret, and Undo restored the original editor. The
+test observed insertion 713 ms after Stop and counted 6 edits over 12
+reference words. The debug APK SHA-256 was
+`92d1def7c00ecaa5d059760c7405cbd8c7cdfa62e2ebe5a9ab6a638e91b033bc`.
+Two JVM assertions for the separator failed before the fix and passed
+after it. This establishes the spacing fix; the recording still has
+recognition errors.
+
 #### Retrying a refused route and testing automatic fallback
 
 The Preview 33 source build reproduced the refused Czech recording with

@@ -62,7 +62,7 @@ class FieldDraft(val original: FieldSnapshot) {
         if (caret == 0 || caret != field.text.length || text.isEmpty() || !isLatinLetter(text.codePointAt(0)) ||
             field.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
         val previous = field.text.codePointBefore(caret)
-        if (!endsSentence(previous) && !isLatinLetter(previous)) return false
+        if (!separatesWords(previous) && !isLatinLetter(previous)) return false
         return when (field.inputType and InputType.TYPE_MASK_VARIATION) {
             InputType.TYPE_TEXT_VARIATION_NORMAL, InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
             InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT -> true
@@ -82,14 +82,14 @@ class FieldDraft(val original: FieldSnapshot) {
         val next = field.text.codePointAt(caret)
         if (!isLatinLetter(next)) return false
         val last = text.codePointBefore(text.length)
-        return endsSentence(last) || Character.UnicodeScript.of(last) == Character.UnicodeScript.LATIN || Character.isDigit(last)
+        return separatesWords(last) || Character.UnicodeScript.of(last) == Character.UnicodeScript.LATIN || Character.isDigit(last)
     }
 
     private fun isLatinLetter(codePoint: Int): Boolean =
         Character.isLetter(codePoint) && Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.LATIN
 
-    private fun endsSentence(codePoint: Int): Boolean = when (codePoint) {
-        '.'.code, '!'.code, '?'.code, '…'.code -> true
+    private fun separatesWords(codePoint: Int): Boolean = when (codePoint) {
+        '.'.code, '!'.code, '?'.code, '…'.code, ','.code, ';'.code, ':'.code -> true
         else -> false
     }
 

@@ -2519,7 +2519,16 @@ class FloatingDictationPowerInstrumentedTest {
                         routedMismatches += language
                         return@coroutineScope
                     }
-                    check(words.isNotBlank()) { "The routed $language recording did not reach the editor with a valid caret" }
+                    check(words.isNotBlank()) {
+                        val text = editor.text?.toString().orEmpty()
+                        val suffixStart = text.length - suffix.length
+                        val beforeSuffix = if (suffixStart > prefix.length && text.endsWith(suffix)) {
+                            text.codePointBefore(suffixStart).toString(16)
+                        } else "none"
+                        "The routed $language recording did not reach the editor with a valid caret. " +
+                            "length=${text.length} selection=${editor.textSelectionStart}..${editor.textSelectionEnd} " +
+                            "prefix=${text.startsWith(prefix)} suffix=${text.endsWith(suffix)} before_suffix=$beforeSuffix"
+                    }
                     onCommittedWords?.invoke(words.trim())
                     Log.i("SeliaSpeakQA", "routed_overlay language=$language word_edits=${wordEdits(routedReference, words.trim())} " +
                         "first_word_matches=${words.trim().substringBefore(' ') == routedReference.substringBefore(' ')} " +
