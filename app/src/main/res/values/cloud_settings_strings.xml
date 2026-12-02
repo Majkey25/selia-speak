@@ -15,9 +15,10 @@
     <string name="cloud_review_title">Share this dictation?</string>
     <string name="cloud_review_audio">Send %2$.1f seconds of audio from this dictation to %1$s for transcription?</string>
     <string name="cloud_review_text">Send the transcript below to %1$s for text cleanup?</string>
-    <string name="cloud_review_text_language">Send the transcript below and its language code (%2$s) to %1$s for text cleanup?</string>
+    <string name="cloud_review_text_language">Send the transcript below to %1$s for text cleanup? You can also include the language code (%2$s).</string>
     <string name="cloud_review_send_audio">Send audio</string>
     <string name="cloud_review_send_text">Send transcript</string>
+    <string name="cloud_review_send_text_with_language">Send with language</string>
     <string name="cloud_configure">Configure provider</string>
     <string name="cloud_remove">Remove settings and key</string>
     <string name="cloud_remove_confirm">Remove the provider settings and API key for %1$s?</string>

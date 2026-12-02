@@ -515,7 +515,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (running.transcription.askBeforeSending) {
                         val duration = (range.audio.last - range.audio.first + 1).toDouble() / AudioCapture.SAMPLE_RATE
                         val message = getString(R.string.cloud_review_audio, running.transcription.baseUrl, duration)
-                        if (!confirmCloudSend(message, R.string.cloud_review_send_audio, R.string.cancel, null)) {
+                        if (confirmCloudSend(message, R.string.cloud_review_send_audio, R.string.cancel, null) ==
+                            CloudSend.DECLINE) {
                             restoreSessionDraft(running)
                             return@launch
                         }
@@ -661,18 +662,21 @@ class VoiceAccessibilityService : AccessibilityService() {
                 shortenedFinalCleanupForTest.getAndSet(null)?.let { throw ShortenedDictation(it) }
             }
             val cloud = running.cloudCleanup
+            var cloudLanguage = cloud?.cleanupLanguage(language)
             if (cloud?.askBeforeSending == true) {
                 requireCloudSession(running)
-                val destination = cloud.cleanupLanguage(language)?.let {
+                val destination = cloudLanguage?.let {
                     getString(R.string.cloud_review_text_language, cloud.baseUrl, it)
                 } ?: getString(R.string.cloud_review_text, cloud.baseUrl)
-                if (!confirmCloudSend("$destination\n\n$transcript", R.string.cloud_review_send_text,
-                        R.string.use_raw_transcript, keepOriginal)) return originalTranscript()
+                val decision = confirmCloudSend("$destination\n\n$transcript", R.string.cloud_review_send_text,
+                    R.string.use_raw_transcript, keepOriginal, offerLanguage = cloudLanguage != null)
+                if (decision == CloudSend.DECLINE) return originalTranscript()
+                if (decision == CloudSend.CONTENT) cloudLanguage = null
             }
             val editing = running.cleanup.finishOrStart(transcript, language) {
                 if (cloud != null) return@finishOrStart scope.async {
                     requireCloudSession(running)
-                    val edited = running.transport(cloudDictation).clean(cloud, transcript, language)
+                    val edited = running.transport(cloudDictation).clean(cloud, transcript, cloudLanguage)
                     requireCloudSession(running)
                     if (SemanticDraft.substantiallyShortened(transcript, edited)) throw ShortenedDictation(edited)
                     edited
@@ -740,17 +744,25 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
+    private enum class CloudSend { DECLINE, CONTENT, WITH_LANGUAGE }
+
     private suspend fun confirmCloudSend(
         message: String, @StringRes send: Int, @StringRes decline: Int, keepOriginal: Deferred<Unit>?,
-    ): Boolean {
-        val decision = CompletableDeferred<Boolean>()
+        offerLanguage: Boolean = false,
+    ): CloudSend {
+        val decision = CompletableDeferred<CloudSend>()
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.cloud_review_title)
             .setMessage(message)
-            .setPositiveButton(send) { _, _ -> decision.complete(true) }
-            .setNegativeButton(decline) { _, _ -> decision.complete(false) }
+            .setPositiveButton(send) { _, _ -> decision.complete(CloudSend.CONTENT) }
+            .setNegativeButton(decline) { _, _ -> decision.complete(CloudSend.DECLINE) }
+            .apply {
+                if (offerLanguage) setNeutralButton(R.string.cloud_review_send_text_with_language) { _, _ ->
+                    decision.complete(CloudSend.WITH_LANGUAGE)
+                }
+            }
             .create()
-        dialog.setOnDismissListener { decision.complete(false) }
+        dialog.setOnDismissListener { decision.complete(CloudSend.DECLINE) }
         dialog.window?.apply {
             setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
             // Confirmation must leave input focus on the same editor for the final field check.
@@ -760,10 +772,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             dialog.show()
             return withTimeoutOrNull(60_000L) {
                 select {
-                    keepOriginal?.onAwait { false }
+                    keepOriginal?.onAwait { CloudSend.DECLINE }
                     decision.onAwait { it }
                 }
-            } == true
+            } ?: CloudSend.DECLINE
         } finally {
             dialog.dismiss()
         }

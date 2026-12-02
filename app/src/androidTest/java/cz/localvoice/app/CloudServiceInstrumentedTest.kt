@@ -5,6 +5,7 @@ import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,7 +30,9 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CloudServiceInstrumentedTest {
-    private enum class Review { AUTOMATIC, APPROVE_BOTH, DECLINE_AUDIO, DECLINE_TEXT, CHANGE_SELECTION }
+    private enum class Review {
+        AUTOMATIC, APPROVE_BOTH, DECLINE_AUDIO, DECLINE_TEXT, CHANGE_SELECTION, TRANSCRIPT_ONLY, WITH_LANGUAGE
+    }
 
     @Test
     fun sendsOnlyFinalDictationAndRestoresSelection() = runBlocking<Unit>(Dispatchers.Default) {
@@ -51,6 +54,7 @@ class CloudServiceInstrumentedTest {
         val edited = "This was dictated."
         val paths = CopyOnWriteArrayList<String>()
         val cleanInputs = CopyOnWriteArrayList<String>()
+        val languageHints = CopyOnWriteArrayList<String>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val path = request.url.encodedPath
@@ -63,6 +67,8 @@ class CloudServiceInstrumentedTest {
                     val messages = JSONObject(buffer.readUtf8()).getJSONArray("messages")
                     check(messages.length() == 2 && messages.getJSONObject(1).getString("role") == "user")
                     cleanInputs.add(messages.getJSONObject(1).getString("content"))
+                    languageHints.add(messages.getJSONObject(0).getString("content")
+                        .substringAfter(" Expected language code: ", "").removeSuffix("."))
                     """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"$edited"}}]}"""
                 }
                 else -> error("Unexpected request")
@@ -73,8 +79,9 @@ class CloudServiceInstrumentedTest {
         val transport = CloudDictation(settings::authorizedKey, settings::finishRequest, client)
         val profile = CloudProfile("custom", "https://dictation.invalid/v1", "fixture", enabled = false)
         val owned = mutableMapOf<CloudTask, String>()
-        fun save(task: CloudTask, enabled: Boolean, review: Review = Review.AUTOMATIC) {
-            settings.save(task, profile.copy(enabled = enabled, askBeforeSending = review != Review.AUTOMATIC),
+        fun save(task: CloudTask, enabled: Boolean, review: Review = Review.AUTOMATIC, shareLanguage: Boolean = false) {
+            settings.save(task, profile.copy(enabled = enabled, askBeforeSending = review != Review.AUTOMATIC,
+                shareLanguage = shareLanguage),
                 if (task in owned) null else "fixture-key",
                 expectedRevision = owned[task])
             owned[task] = checkNotNull(settings.profile(task)).revision
@@ -91,7 +98,11 @@ class CloudServiceInstrumentedTest {
                 .filter { it.packageName?.toString() == context.packageName && it.isVisibleToUser }
         suspend fun reviewButton(label: Int, messagePart: String): AccessibilityNodeInfo {
             val caption = context.getString(label)
-            val id = if (label == R.string.cancel || label == R.string.use_raw_transcript) "button2" else "button1"
+            val id = when (label) {
+                R.string.cancel, R.string.use_raw_transcript -> "button2"
+                R.string.cloud_review_send_text_with_language -> "button3"
+                else -> "button1"
+            }
             val button = checkNotNull(withTimeoutOrNull(15_000L) {
                 var match: AccessibilityNodeInfo?
                 do {
@@ -128,13 +139,20 @@ class CloudServiceInstrumentedTest {
             val local = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
             val localInstalled = ModelRepository(context).isInstalled(local)
             val both = CloudTask.entries.toSet()
-            val stages = listOf(setOf(CloudTask.TRANSCRIPTION) to Review.AUTOMATIC, both to Review.AUTOMATIC) +
-                Review.entries.filter { it != Review.AUTOMATIC }.map { both to it } +
-                if (localInstalled) listOf(setOf(CloudTask.CLEANUP) to Review.AUTOMATIC) else emptyList()
+            val stages = buildList {
+                add(setOf(CloudTask.TRANSCRIPTION) to Review.AUTOMATIC)
+                for (review in listOf(Review.AUTOMATIC, Review.APPROVE_BOTH, Review.DECLINE_AUDIO,
+                    Review.DECLINE_TEXT, Review.CHANGE_SELECTION)) add(both to review)
+                if (localInstalled) for (review in listOf(Review.AUTOMATIC, Review.TRANSCRIPT_ONLY, Review.WITH_LANGUAGE)) {
+                    add(setOf(CloudTask.CLEANUP) to review)
+                }
+            }
             for ((stagesEnabled, review) in stages) {
+                Log.i("SeliaCloudQA", "review=$review tasks=$stagesEnabled")
                 val cleanup = CloudTask.CLEANUP in stagesEnabled
                 val cloudSpeech = CloudTask.TRANSCRIPTION in stagesEnabled
-                save(CloudTask.CLEANUP, cleanup, review)
+                save(CloudTask.CLEANUP, cleanup, review,
+                    shareLanguage = review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE)
                 save(CloudTask.TRANSCRIPTION, cloudSpeech, review)
                 if (!cloudSpeech) {
                     SpeakSettings.save(context, SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
@@ -156,7 +174,7 @@ class CloudServiceInstrumentedTest {
                     val stop = automation.awaitControl(finish, editorMatches = ::restored)
                     check(paths.isEmpty())
                     automation.tap(stop)
-                    if (review != Review.AUTOMATIC) {
+                    if (cloudSpeech && review != Review.AUTOMATIC) {
                         val sendAudio = reviewButton(R.string.cloud_review_send_audio, profile.baseUrl)
                         check(paths.isEmpty())
                         if (review == Review.CHANGE_SELECTION) {
@@ -186,12 +204,24 @@ class CloudServiceInstrumentedTest {
                         check(paths.toList() == listOf("/v1/audio/transcriptions"))
                         automation.tap(if (review == Review.APPROVE_BOTH) sendText
                             else reviewButton(R.string.use_raw_transcript, transcript))
+                    } else if (review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE) {
+                        val sendText = reviewButton(R.string.cloud_review_send_text, "(en)")
+                        val sendWithLanguage = reviewButton(R.string.cloud_review_send_text_with_language, profile.baseUrl)
+                        check(paths.isEmpty())
+                        automation.tap(if (review == Review.WITH_LANGUAGE) sendWithLanguage else sendText)
                     }
                     val cleaned = cleanup && review != Review.DECLINE_TEXT
                     val result = if (cleaned) edited else transcript
-                    val inserted = automation.awaitControl(undo, editorMatches = { it.text.toString() == "Before $result After" })
+                    val inserted = try {
+                        automation.awaitControl(undo, editorMatches = { it.text.toString() == "Before $result After" })
+                    } catch (error: IllegalStateException) {
+                        throw IllegalStateException("Insertion failed for $review with $stagesEnabled and requests $paths", error)
+                    }
                     val expected = listOfNotNull("/v1/audio/transcriptions".takeIf { cloudSpeech }, "/v1/chat/completions".takeIf { cleaned })
                     check(paths.toList() == expected)
+                    check(languageHints.toList() == if (cleaned) {
+                        listOf(if (review == Review.WITH_LANGUAGE) "en" else "")
+                    } else emptyList())
                     if (cloudSpeech) {
                         check(cleanInputs.toList() == if (cleaned) listOf(transcript) else emptyList())
                     } else {
@@ -200,8 +230,10 @@ class CloudServiceInstrumentedTest {
                     }
                     automation.tap(inserted)
                     automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                    Log.i("SeliaCloudQA", "passed review=$review tasks=$stagesEnabled")
                     paths.clear()
                     cleanInputs.clear()
+                    languageHints.clear()
                 } finally {
                     VoiceAccessibilityService.nextCloudTransportForTest.compareAndSet(transport, null)
                     VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)

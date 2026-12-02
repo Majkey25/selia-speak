@@ -55,6 +55,21 @@ verified with touch. Hardware keyboard navigation does not reach that window.
 The prompt expires after one minute. Live vendor requests and screen reader
 navigation were not exercised.
 
+### Language choice at confirmation
+
+The same device command passed both tests in 85.599 seconds on the offline
+Huawei YAL-L21 with Zipformer English installed. The two new cases tapped
+the confirmation buttons in a real editor with the keyboard open. Both used
+the same local transcript and made one cleanup request after confirmation.
+The request included the `en` hint only after choosing **Send with language**.
+Both cases inserted the edited text and restored the original selection with
+Undo. An earlier run timed out waiting for an insertion, before the test
+identified each case in the log. The timeout did not recur on the repeat.
+
+Debug APK SHA-256 `ac604f40706ed21dabb15b7ec1f07808b0889d9a885073c0c500de82dcb62c25`.
+Instrumentation APK SHA-256 `df1bba0161c049ef5e25aabeecd2c6b0280c33407622db97339c3f5bb4135e93`.
+All 254 JVM tests, Android lint, debug and release builds, and Astral ty passed.
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision

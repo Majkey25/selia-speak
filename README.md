@@ -176,6 +176,8 @@ Existing editor text and selection stay on the phone.
 destination and the audio duration or the exact transcript. Declining an audio
 upload cancels that dictation. Declining cleanup keeps the original transcript.
 The same applies when the prompt expires after one minute.
+If the cleanup profile allows sharing the language, each prompt offers a choice
+between sending just the transcript and sending it with the language code.
 Turn off the prompt for a task to send automatically after Stop.
 
 Choose a preset or an HTTPS endpoint with the OpenAI-compatible API for that
