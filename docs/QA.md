@@ -8993,6 +8993,46 @@ checks reproduce an error on speaker-to-microphone audio. They give no
 evidence for a production change to the speech boundaries or the default
 model. The Huawei stayed offline and on USB power.
 
+#### Shortening or silencing the same captured ending
+
+The Preview 62 source build at `6b9dc78` repeated the editor test on the
+offline Huawei with Parakeet TDT v3 as the Czech route. Orukeet decoded the
+same three Czech captures as a comparison. The test kept the same start
+sample for each pair. It either removed the last 500, 1,000 or 1,500 ms of
+the production range or replaced that interval with zeros while preserving
+the range length. This changes terminal audio supplied to the recognizer,
+including any pause splitting and recovery it performs. The test did not
+align the actual end of the last word to each capture, so the changed
+intervals may include speech.
+
+| Input to the recognizer | Parakeet TDT v3 edits / correct last word | Orukeet edits / correct last word |
+| --- | ---: | ---: |
+| Production range | 3 / 2 of 3 | 5 / 0 of 3 |
+| Shortened by 500 ms | 3 / 2 of 3 | 4 / 0 of 3 |
+| Last 500 ms replaced with silence | 4 / 2 of 3 | 5 / 0 of 3 |
+| Shortened by 1,000 ms | 2 / 2 of 3 | 6 / 0 of 3 |
+| Last 1,000 ms replaced with silence | 6 / 2 of 3 | 5 / 0 of 3 |
+| Shortened by 1,500 ms | 4 / 0 of 3 | 5 / 0 of 3 |
+| Last 1,500 ms replaced with silence | 4 / 2 of 3 | 6 / 0 of 3 |
+
+The three captures repeat one 11-word sentence. The Parakeet replays of
+the production range reproduced the editor text with 0, 1 and 2 edits.
+No variant corrected a missed last word. Shortening by 1,500 ms broke
+both previously correct Parakeet endings. Both English controls selected
+Zipformer and matched all 17 words. Undo restored the text and caret after
+all five recordings. The Czech accuracy assertion failed on the third
+capture after all replays completed. This USB diagnostic leaves the
+production speech bounds unchanged.
+
+The debug APK SHA-256 was
+`f6227a7bf9ff0239d28f7f14b37093d718dd34973f1afb4d700b2e578bad1cb3`.
+The test APK SHA-256 was
+`0b3e8f30273ec84a98ea23170f73fd459495ae39d14dd9fa3c25661d02b97758`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechEndingAudit true -e routedCzechShorterTail true -e routedCzechModel parakeet-tdt-v3-int8 -e routedCzechReplayModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Search and recorded tail on the same microphone captures
 
 This opt-in test takes one microphone recording per input through the

@@ -1193,6 +1193,7 @@ class FloatingDictationPowerInstrumentedTest {
         val englishId = arguments.getString("routedEnglishModel", "zipformer-en-streaming")
         val englishModel = requireNotNull(ModelCatalog.byId(englishId))
         require(englishModel.role == ModelRole.ASR && "en" in englishModel.languages) { "Select an English speech model" }
+        require(arguments.getString("routedCzechShorterTail") != "true" || arguments.getString("routedCzechEndingAudit") == "true")
         if (arguments.getString("routedCzechEndingAudit") == "true") {
             require(!czechModel.streaming) { "The ending audit requires a batch Czech speech model" }
         }
@@ -3275,9 +3276,20 @@ class FloatingDictationPowerInstrumentedTest {
             Triple("no_recovery", pcm, span),
             Triple("unsplit", pcm, span),
         ) else boundsVariants
+        val shorterTails = buildList {
+            if (!mixed && InstrumentationRegistry.getArguments().getString("routedCzechShorterTail") == "true") {
+                for (milliseconds in listOf(500, 1_000, 1_500)) {
+                    val end = span.last + 1 - AudioCapture.SAMPLE_RATE * milliseconds / 1_000
+                    if (end - span.first < AudioCapture.SAMPLE_RATE) continue
+                    add(Triple("shorter_$milliseconds", pcm, span.first until end))
+                    val silent = pcm.copyOf().apply { fill(0f, fromIndex = end, toIndex = span.last + 1) }
+                    add(Triple("muted_$milliseconds", silent, span))
+                }
+            }
+        }
         val repository = ModelRepository(context)
         for (model in listOfNotNull(choice.model, replayModel)) {
-            val inputs = if (model == choice.model) candidates else listOf(Triple("alternate_model", pcm, span))
+            val inputs = (if (model == choice.model) candidates else listOf(Triple("alternate_model", pcm, span))) + shorterTails
             checkNotNull(repository.acquireVerified(model)).use {
                 LocalRecognizer(context, model, choice.language.takeIf { model.manualLanguage }).use { recognizer ->
                     for ((name, samples, range) in inputs) {
