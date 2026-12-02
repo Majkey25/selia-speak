@@ -41,6 +41,19 @@ dictations and included native Zipformer with cloud cleanup. Requests used a
 test transport and no external provider. The Keystore test verified persisted
 sharing settings and rejected a stale profile after the settings changed.
 
+### Keeping one dictation on the phone
+
+The Huawei YAL-L21 test ran with no default network and replayed the pinned
+English PCM through the floating microphone flow. With both cloud tasks
+enabled and cloud cleanup set to send automatically, **Keep on device** ran
+the installed Zipformer model and inserted all 17 reference words into the
+selected range. The injected transport observed zero calls. Undo restored the
+original text and the selected range. A cloud-only setup offered no local
+action. The two instrumented tests passed on the completed run. The first run
+timed out waiting for insertion after declining cloud cleanup. The repeat
+passed that existing control. No external provider or real credentials were
+used. All 254 JVM tests, Android lint, and debug, test, and release assembly passed.
+
 JUnit completed both device tests in 74.364 seconds. The debug APK SHA-256 was
 `7bfd94b65918b471de38a0420e0124d516874998f39d5aa5e7823271079c2458`
 and the instrumentation APK SHA-256 was

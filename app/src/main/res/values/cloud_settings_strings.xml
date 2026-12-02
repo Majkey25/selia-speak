@@ -12,11 +12,15 @@
     <string name="cloud_ask_each_time">Ask before each send</string>
     <string name="cloud_send_after_stop">Send automatically after Stop</string>
     <string name="cloud_share_language">Include the recognized language when available</string>
+    <string name="cloud_contents_audio">Shares the recording trimmed to speech and the model ID. Your API key authenticates the request.</string>
+    <string name="cloud_contents_text">Shares this dictation’s transcript, editing instructions, and the model ID. Your API key authenticates the request.</string>
+    <string name="cloud_contents_text_language">Shares this dictation’s transcript, editing instructions, the model ID, and the language code when included. Your API key authenticates the request.</string>
     <string name="cloud_review_title">Share this dictation?</string>
     <string name="cloud_review_audio">Send %2$.1f seconds of audio from this dictation to %1$s for transcription?</string>
     <string name="cloud_review_text">Send the transcript below to %1$s for text cleanup?</string>
     <string name="cloud_review_text_language">Send the transcript below to %1$s for text cleanup? You can also include the language code (%2$s).</string>
     <string name="cloud_review_send_audio">Send audio</string>
+    <string name="cloud_review_on_device">Keep on device</string>
     <string name="cloud_review_send_text">Send transcript</string>
     <string name="cloud_review_send_text_with_language">Send with language</string>
     <string name="cloud_configure">Configure provider</string>

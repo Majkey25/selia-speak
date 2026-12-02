@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CloudServiceInstrumentedTest {
     private enum class Review {
-        AUTOMATIC, APPROVE_BOTH, DECLINE_AUDIO, DECLINE_TEXT, CHANGE_SELECTION, TRANSCRIPT_ONLY, WITH_LANGUAGE
+        AUTOMATIC, APPROVE_BOTH, DECLINE_AUDIO, DECLINE_TEXT, CHANGE_SELECTION, TRANSCRIPT_ONLY, WITH_LANGUAGE, ON_DEVICE
     }
 
     @Test
@@ -51,6 +51,7 @@ class CloudServiceInstrumentedTest {
         val pcm = publicFixturePcm16(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256))
         val original = "Before selected After"
         val transcript = "this was dictated"
+        val english = "ask not what your country can do for you ask what you can do for your country"
         val edited = "This was dictated."
         val paths = CopyOnWriteArrayList<String>()
         val cleanInputs = CopyOnWriteArrayList<String>()
@@ -100,7 +101,7 @@ class CloudServiceInstrumentedTest {
             val caption = context.getString(label)
             val id = when (label) {
                 R.string.cancel, R.string.use_raw_transcript -> "button2"
-                R.string.cloud_review_send_text_with_language -> "button3"
+                R.string.cloud_review_send_text_with_language, R.string.cloud_review_on_device -> "button3"
                 else -> "button1"
             }
             val button = checkNotNull(withTimeoutOrNull(15_000L) {
@@ -143,18 +144,22 @@ class CloudServiceInstrumentedTest {
                 add(setOf(CloudTask.TRANSCRIPTION) to Review.AUTOMATIC)
                 for (review in listOf(Review.AUTOMATIC, Review.APPROVE_BOTH, Review.DECLINE_AUDIO,
                     Review.DECLINE_TEXT, Review.CHANGE_SELECTION)) add(both to review)
-                if (localInstalled) for (review in listOf(Review.AUTOMATIC, Review.TRANSCRIPT_ONLY, Review.WITH_LANGUAGE)) {
-                    add(setOf(CloudTask.CLEANUP) to review)
+                if (localInstalled) {
+                    for (review in listOf(Review.AUTOMATIC, Review.TRANSCRIPT_ONLY, Review.WITH_LANGUAGE)) {
+                        add(setOf(CloudTask.CLEANUP) to review)
+                    }
+                    add(both to Review.ON_DEVICE)
                 }
             }
             for ((stagesEnabled, review) in stages) {
                 Log.i("SeliaCloudQA", "review=$review tasks=$stagesEnabled")
                 val cleanup = CloudTask.CLEANUP in stagesEnabled
                 val cloudSpeech = CloudTask.TRANSCRIPTION in stagesEnabled
-                save(CloudTask.CLEANUP, cleanup, review,
+                val onDevice = review == Review.ON_DEVICE
+                save(CloudTask.CLEANUP, cleanup, if (onDevice) Review.AUTOMATIC else review,
                     shareLanguage = review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE)
                 save(CloudTask.TRANSCRIPTION, cloudSpeech, review)
-                if (!cloudSpeech) {
+                if (!cloudSpeech || onDevice) {
                     SpeakSettings.save(context, SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
                 }
                 var offset = 0
@@ -194,30 +199,40 @@ class CloudServiceInstrumentedTest {
                             continue
                         }
                         if (review == Review.DECLINE_AUDIO) {
+                            check(reviewNodes(context.getString(R.string.cloud_review_on_device)).isEmpty())
                             automation.tap(reviewButton(R.string.cancel, profile.baseUrl))
                             automation.awaitControl(start, without = undo, editorMatches = ::restored)
                             check(paths.isEmpty())
                             continue
                         }
-                        automation.tap(sendAudio)
-                        val sendText = reviewButton(R.string.cloud_review_send_text, transcript)
-                        check(paths.toList() == listOf("/v1/audio/transcriptions"))
-                        automation.tap(if (review == Review.APPROVE_BOTH) sendText
-                            else reviewButton(R.string.use_raw_transcript, transcript))
+                        if (onDevice) {
+                            automation.tap(reviewButton(R.string.cloud_review_on_device, profile.baseUrl))
+                        } else {
+                            automation.tap(sendAudio)
+                            val sendText = reviewButton(R.string.cloud_review_send_text, transcript)
+                            check(paths.toList() == listOf("/v1/audio/transcriptions"))
+                            automation.tap(if (review == Review.APPROVE_BOTH) sendText
+                                else reviewButton(R.string.use_raw_transcript, transcript))
+                        }
                     } else if (review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE) {
                         val sendText = reviewButton(R.string.cloud_review_send_text, "(en)")
                         val sendWithLanguage = reviewButton(R.string.cloud_review_send_text_with_language, profile.baseUrl)
                         check(paths.isEmpty())
                         automation.tap(if (review == Review.WITH_LANGUAGE) sendWithLanguage else sendText)
                     }
-                    val cleaned = cleanup && review != Review.DECLINE_TEXT
+                    val cleaned = cleanup && review != Review.DECLINE_TEXT && !onDevice
                     val result = if (cleaned) edited else transcript
                     val inserted = try {
-                        automation.awaitControl(undo, editorMatches = { it.text.toString() == "Before $result After" })
+                        automation.awaitControl(undo, editorMatches = {
+                            val text = it.text.toString()
+                            if (onDevice) text.wordsOnly() == "before $english after"
+                            else text == "Before $result After"
+                        })
                     } catch (error: IllegalStateException) {
                         throw IllegalStateException("Insertion failed for $review with $stagesEnabled and requests $paths", error)
                     }
-                    val expected = listOfNotNull("/v1/audio/transcriptions".takeIf { cloudSpeech }, "/v1/chat/completions".takeIf { cleaned })
+                    val expected = listOfNotNull("/v1/audio/transcriptions".takeIf { cloudSpeech && !onDevice },
+                        "/v1/chat/completions".takeIf { cleaned })
                     check(paths.toList() == expected)
                     check(languageHints.toList() == if (cleaned) {
                         listOf(if (review == Review.WITH_LANGUAGE) "en" else "")
@@ -225,8 +240,7 @@ class CloudServiceInstrumentedTest {
                     if (cloudSpeech) {
                         check(cleanInputs.toList() == if (cleaned) listOf(transcript) else emptyList())
                     } else {
-                        check(cleanInputs.single().wordsOnly() ==
-                            "ask not what your country can do for you ask what you can do for your country")
+                        check(cleanInputs.single().wordsOnly() == english)
                     }
                     automation.tap(inserted)
                     automation.awaitControl(start, without = undo, editorMatches = ::restored)

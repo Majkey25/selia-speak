@@ -45,6 +45,11 @@ import kotlinx.coroutines.withContext
 
 private val CloudTask.title get() = if (this == CloudTask.TRANSCRIPTION) R.string.cloud_transcription else R.string.cloud_cleanup
 private val CloudTask.consent get() = if (this == CloudTask.TRANSCRIPTION) R.string.cloud_audio_consent else R.string.cloud_text_consent
+private fun CloudTask.payloadDescription(profile: CloudProfile) = when {
+    this == CloudTask.TRANSCRIPTION -> R.string.cloud_contents_audio
+    profile.shareLanguage -> R.string.cloud_contents_text_language
+    else -> R.string.cloud_contents_text
+}
 private data class CloudEntry(val profile: CloudProfile?, val hasKey: Boolean, val active: Boolean)
 
 @Composable
@@ -98,6 +103,7 @@ internal fun CloudSettingsScreen(cloudRevision: Int) {
             Text(profile.baseUrl)
             Text(profile.model)
             if (entry.active) {
+                Text(stringResource(task.payloadDescription(profile)))
                 Text(stringResource(if (profile.askBeforeSending) R.string.cloud_ask_each_time else R.string.cloud_send_after_stop))
             }
             if (entry.active) TextButton(onClick = { applyChange { store.save(task, profile.copy(enabled = false), null, profile.revision) } }, enabled = !busy) {
@@ -206,6 +212,9 @@ private fun CloudProfileDialog(
                     CloudPermissionSwitch(stringResource(R.string.cloud_share_language), shareLanguage, !busy) {
                         shareLanguage = it
                     }
+                }
+                if (enabled && profile != null) {
+                    Text(stringResource(task.payloadDescription(profile)), style = MaterialTheme.typography.bodySmall)
                 }
             }
         },

@@ -510,22 +510,31 @@ class VoiceAccessibilityService : AccessibilityService() {
                     return@launch
                 }
                 if (stopped.interrupted) toast(getString(R.string.dictation_capture_interrupted))
-                val result = if (running.transcription != null) {
+                val cloudSpeech = running.transcription
+                if (cloudSpeech?.askBeforeSending == true) {
                     requireCloudSession(running)
-                    if (running.transcription.askBeforeSending) {
-                        val duration = (range.audio.last - range.audio.first + 1).toDouble() / AudioCapture.SAMPLE_RATE
-                        val message = getString(R.string.cloud_review_audio, running.transcription.baseUrl, duration)
-                        if (confirmCloudSend(message, R.string.cloud_review_send_audio, R.string.cancel, null) ==
-                            CloudSend.DECLINE) {
+                    val duration = (range.audio.last - range.audio.first + 1).toDouble() / AudioCapture.SAMPLE_RATE
+                    val message = getString(R.string.cloud_review_audio, cloudSpeech.baseUrl, duration)
+                    val localOption = if (withContext(Dispatchers.IO) { canTranscribeOnDevice(running.config) }) {
+                        R.string.cloud_review_on_device to CloudSend.ON_DEVICE
+                    } else null
+                    requireCloudSession(running)
+                    when (confirmCloudSend(message, R.string.cloud_review_send_audio, R.string.cancel, null, localOption)) {
+                        CloudSend.DECLINE -> {
                             restoreSessionDraft(running)
                             return@launch
                         }
-                        requireCloudSession(running)
+                        CloudSend.ON_DEVICE -> running.cloudBypassed = true
+                        else -> Unit
                     }
-                    val text = running.transport(cloudDictation).transcribe(running.transcription, stopped.samples, range.audio)
+                }
+                val result = if (cloudSpeech != null && !running.cloudBypassed) {
+                    requireCloudSession(running)
+                    val text = running.transport(cloudDictation).transcribe(cloudSpeech, stopped.samples, range.audio)
                     requireCloudSession(running)
                     RecognitionResult(text, null)
                 } else {
+                    if (cloudSpeech != null) requireCloudSession(running)
                     val recognition = finishRecognition(running, stopped.samples, range, reusePreview)
                     if (BuildConfig.DEBUG && running.config.routingEnabled) {
                         Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
@@ -661,15 +670,17 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (BuildConfig.DEBUG) {
                 shortenedFinalCleanupForTest.getAndSet(null)?.let { throw ShortenedDictation(it) }
             }
-            val cloud = running.cloudCleanup
+            val cloud = running.cloudCleanup?.takeUnless { running.cloudBypassed }
             var cloudLanguage = cloud?.cleanupLanguage(language)
             if (cloud?.askBeforeSending == true) {
                 requireCloudSession(running)
                 val destination = cloudLanguage?.let {
                     getString(R.string.cloud_review_text_language, cloud.baseUrl, it)
                 } ?: getString(R.string.cloud_review_text, cloud.baseUrl)
+                val withLanguage = (R.string.cloud_review_send_text_with_language to CloudSend.WITH_LANGUAGE)
+                    .takeIf { cloudLanguage != null }
                 val decision = confirmCloudSend("$destination\n\n$transcript", R.string.cloud_review_send_text,
-                    R.string.use_raw_transcript, keepOriginal, offerLanguage = cloudLanguage != null)
+                    R.string.use_raw_transcript, keepOriginal, withLanguage)
                 if (decision == CloudSend.DECLINE) return originalTranscript()
                 if (decision == CloudSend.CONTENT) cloudLanguage = null
             }
@@ -744,11 +755,24 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private enum class CloudSend { DECLINE, CONTENT, WITH_LANGUAGE }
+    private fun canTranscribeOnDevice(config: SpeakConfig): Boolean {
+        val selected = ModelCatalog.byId(config.activeModelId) ?: return false
+        val repository = ModelRepository(this)
+        if (config.requiresDefaultModelFiles && !repository.isInstalled(selected)) return false
+        if (!config.routingEnabled) return true
+        val detector = ModelCatalog.byId(config.detectorModelId) ?: return false
+        return repository.isInstalled(detector) && (
+            config.routes.values.any { ModelCatalog.byId(it)?.let(repository::isInstalled) == true } ||
+                config.routingAutomaticFallback &&
+                SpeakSettings.automaticFallbackModel(config)?.let(repository::isInstalled) == true
+            )
+    }
+
+    private enum class CloudSend { DECLINE, CONTENT, WITH_LANGUAGE, ON_DEVICE }
 
     private suspend fun confirmCloudSend(
         message: String, @StringRes send: Int, @StringRes decline: Int, keepOriginal: Deferred<Unit>?,
-        offerLanguage: Boolean = false,
+        alternative: Pair<Int, CloudSend>? = null,
     ): CloudSend {
         val decision = CompletableDeferred<CloudSend>()
         val dialog = AlertDialog.Builder(this)
@@ -757,8 +781,8 @@ class VoiceAccessibilityService : AccessibilityService() {
             .setPositiveButton(send) { _, _ -> decision.complete(CloudSend.CONTENT) }
             .setNegativeButton(decline) { _, _ -> decision.complete(CloudSend.DECLINE) }
             .apply {
-                if (offerLanguage) setNeutralButton(R.string.cloud_review_send_text_with_language) { _, _ ->
-                    decision.complete(CloudSend.WITH_LANGUAGE)
+                alternative?.let { (label, choice) ->
+                    setNeutralButton(label) { _, _ -> decision.complete(choice) }
                 }
             }
             .create()
@@ -2490,7 +2514,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         val transcription: CloudProfile?,
         val cloudCleanup: CloudProfile?,
     ) {
-        val cleanupEnabled get() = config.semanticEnabled || cloudCleanup != null
+        var cloudBypassed = false
+        val cleanupEnabled get() = if (cloudCleanup == null) config.semanticEnabled else !cloudBypassed
         val localCleanup get() = config.semanticEnabled && cloudCleanup == null
         val usesCloud get() = transcription != null || cloudCleanup != null
         var stoppedCapture: Deferred<AudioCapture.StoppedDictation>? = null
