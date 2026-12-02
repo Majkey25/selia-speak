@@ -8396,6 +8396,54 @@ and charge counter deltas again disagreed (−2.127 µAh and +2,000 µAh).
 The test APK SHA-256 was
 `f5849e6aa53084b43d7dd4f6ee8b36133ebcf994efb67ada7e4dc085c58f30fc`.
 
+#### Preview 74 keyboard idle and routed dictation on Huawei
+
+The Preview 74 source build at `2e56c83` completed all 14 stages on
+Huawei YAL-L21. The keyboard was open, live preview was enabled, and
+cleanup was off. The phone played both pinned fixtures through its
+speaker at media volume 10/15 and captured them with its microphone.
+The benchmark used recent model-file verification outside the measured
+stages. The device had no default network.
+
+VoxLingua selected Zipformer for both routed English recordings and
+Parakeet v3 for both routed Czech recordings. All four English
+dictations matched the 17-word fixture. Both Czech dictations matched
+all 11 words. All six restored the original editor and caret with Undo.
+
+| Workload, 20 s per stage | Process CPU, rounds 1 / 2 | Stop to confirmed editor insertion, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Paused with the keyboard open | 187 / 92 ms | |
+| Ready with the keyboard open | 136 / 95 ms | |
+| English speaker control | 189 / 107 ms | |
+| Direct English, Zipformer | 3,889 / 3,571 ms | 506 / 454 ms |
+| Routed English, Zipformer | 4,118 / 3,808 ms | 1,052 / 875 ms |
+| Czech speaker control | 150 / 152 ms | |
+| Routed Czech, Parakeet v3 | 6,852 / 7,347 ms | 2,550 / 2,712 ms |
+
+JUnit completed in 285.579 s. The saved report for
+`0df2ad25-b724-4cab-8cf6-a2d709780763` contained indices 1 through 14,
+the reversed second round, six timing records and six expected
+verification records. The terminal record reported
+`event=completed battery_only=false stages=14`. The route and Czech
+transcript checks were observed while the test ran. The final logcat
+read had already dropped some of the earlier rows.
+
+Process CPU includes instrumentation. This measures keyboard-ready
+idle and dictation through the editor, with one public playback fixture
+per language. Every stage showed USB power and `NOT_CHARGING`. Current
+coverage ranged from 19,599 to 19,632 ms per stage. The summed current
+integral was −1.998 µAh and the charge counter deltas summed to +2,000 µAh.
+The energy counter was unsupported in every stage. These readings leave
+unplugged energy consumption and gauge calibration open.
+
+Reproduce the recent-verification power command above with
+`powerOverlayCompareCzechModel parakeet-tdt-v3-int8`. The app and test APK
+SHA-256 values were
+`2e0c04ecfcaab33c62226bd144573b9fbfb502f412d99aec6dbcbd3189811143`
+and `c0f41ada6755a5b58fe8399c76a226c7064ae7d96f5803a47c0b59b240e92255`.
+The original APKs, preference files, accessibility, network and volume
+settings were restored and verified.
+
 ### Automatic fallback for an unmatched language
 
 On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech
