@@ -2067,6 +2067,46 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun orukeetKeepsTheBilingualPauseWithAConstantSignalOffset() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetOffsetProbe") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val english = gate.trim(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256), rate)
+        val czech = gate.trim(pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256), rate)
+        val gap = FloatArray(rate * 13 / 10)
+        var correct = true
+        checkNotNull(ModelRepository(context).acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                for ((name, first, second) in listOf(
+                    Triple("en_cs", english, czech),
+                    Triple("cs_en", czech, english),
+                )) {
+                    val reference = if (name == "en_cs") "$ENGLISH_REFERENCE $CZECH_REFERENCE"
+                    else "$CZECH_REFERENCE $ENGLISH_REFERENCE"
+                    val audio = first + gap + second
+                    var cleanRanges = emptyList<IntRange>()
+                    for (bias in listOf(0f, 0.02f)) {
+                        val samples = FloatArray(audio.size) { audio[it] * 0.97f + bias }
+                        val ranges = orukeetRanges(samples).toList()
+                        if (bias == 0f) cleanRanges = ranges
+                        val cut = ranges.first().last + 1
+                        val splitsAtPause = ranges.size == 2 && cut in first.size..first.size + gap.size
+                        val start = SystemClock.elapsedRealtime()
+                        val result = recognizer.transcribe(samples, splitOrukeetAtPauses = true)
+                        val edits = wordEdits(reference.wordsOnly(), result.text.wordsOnly())
+                        Log.i("SeliaSpeakQA", "orukeet_offset case=$name bias=$bias segments=${ranges.size} " +
+                            "first_end=$cut edits=$edits words=28 decode_ms=${SystemClock.elapsedRealtime() - start}")
+                        if (!splitsAtPause || ranges != cleanRanges || edits > 2) correct = false
+                    }
+                }
+            }
+        }
+        assertTrue("A constant offset must preserve the bilingual pause and both clauses", correct)
+    }
+
+    @Test
     fun orukeetSwitchesLanguagesEvenWithAClickInThePause() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetPauseProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

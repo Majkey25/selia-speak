@@ -46,7 +46,7 @@ class AudioChunksTest {
         val second = AudioCapture.SAMPLE_RATE
         val start = 137
         val span = start until start + second * 27 + 53
-        val samples = FloatArray(span.last + 205) { 0.1f }
+        val samples = FloatArray(span.last + 205).apply { fillActivity(0, size) }
         samples.fill(0f, start + second * 2, start + second * 3)
         samples.fill(0f, start + second * 18, start + second * 18 + second / 50)
         val copy = samples.copyOfRange(span.first, span.last + 1)
@@ -72,7 +72,7 @@ class AudioChunksTest {
     fun orukeetDoesNotCountSamplesAfterAnIncompleteFinalFrame() {
         val start = 137
         val span = start until start + 8_000 + 14_400 + 7_999
-        val samples = FloatArray(span.last + 2) { 0.1f }
+        val samples = FloatArray(span.last + 2).apply { fillActivity(0, size) }
         samples.fill(0f, start + 8_000, start + 22_400)
 
         assertEquals(listOf(span), orukeetRanges(samples, span = span).toList())
@@ -83,20 +83,35 @@ class AudioChunksTest {
     fun orukeetSplitsOnlyAfterAQuietGapWithActivityOnBothSides() {
         val frame = AudioCapture.SAMPLE_RATE / 50
         val samples = FloatArray(frame * 290)
-        samples.fill(0.1f, frame * 10, frame * 45)
-        samples.fill(0.1f, frame * 95, frame * 130)
-        samples.fill(0.1f, frame * 170, frame * 200)
-        samples.fill(0.1f, frame * 252, frame * 255)
+        samples.fillActivity(frame * 10, frame * 45)
+        samples.fillActivity(frame * 95, frame * 130)
+        samples.fillActivity(frame * 170, frame * 200)
+        samples.fillActivity(frame * 252, frame * 255)
         val split = frame * 70
         assertEquals(listOf(0 until split, split until samples.size), orukeetRanges(samples).toList())
+    }
+
+    @Test
+    fun orukeetKeepsTheLanguageBoundaryWithAConstantMicrophoneOffset() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(3 * rate) { index ->
+            if (index in rate until 2 * rate) 0f else if (index % 2 == 0) 0.05f else -0.05f
+        }
+        val split = rate * 3 / 2
+        val ranges = listOf(0 until split, split until samples.size)
+        assertEquals(ranges, orukeetRanges(samples).toList())
+        for (bias in listOf(0.03f, -0.03f)) {
+            val biased = FloatArray(samples.size) { samples[it] + bias }
+            assertEquals(ranges, orukeetRanges(biased).toList())
+        }
     }
 
     @Test
     fun orukeetDoesNotAddABoundaryInsideAnAlreadyBoundedQuietGap() {
         val second = AudioCapture.SAMPLE_RATE
         val samples = FloatArray(second * 42)
-        samples.fill(0.1f, 0, second)
-        samples.fill(0.1f, second * 41, samples.size)
+        samples.fillActivity(0, second)
+        samples.fillActivity(second * 41, samples.size)
         assertEquals(parakeetRanges(samples).toList(), orukeetRanges(samples).toList())
     }
 
@@ -104,21 +119,21 @@ class AudioChunksTest {
     fun orukeetKeepsAPauseAcrossAtMostTwoNoisyFrames() {
         val frame = AudioCapture.SAMPLE_RATE / 50
         val samples = FloatArray(frame * 150)
-        samples.fill(0.1f, 0, frame * 50)
-        samples.fill(0.1f, frame * 100, samples.size)
-        samples.fill(0.05f, frame * 65, frame * 67)
+        samples.fillActivity(0, frame * 50)
+        samples.fillActivity(frame * 100, samples.size)
+        samples.fillActivity(frame * 65, frame * 67)
         val split = frame * 75
         assertEquals(listOf(0 until split, split until samples.size), orukeetRanges(samples).toList())
-        samples.fill(0.05f, frame * 67, frame * 68)
+        samples.fillActivity(frame * 67, frame * 68)
         assertEquals(listOf(samples.indices), orukeetRanges(samples).toList())
 
         val shorterPause = FloatArray(frame * 144)
-        shorterPause.fill(0.1f, 0, frame * 50)
-        shorterPause.fill(0.1f, frame * 94, shorterPause.size)
+        shorterPause.fillActivity(0, frame * 50)
+        shorterPause.fillActivity(frame * 94, shorterPause.size)
         assertEquals(listOf(shorterPause.indices), orukeetRanges(shorterPause).toList())
 
         samples.fill(0f, frame * 65, frame * 68)
-        samples.fill(0.05f, frame * 93, frame * 94)
+        samples.fillActivity(frame * 93, frame * 94)
         assertEquals(listOf(samples.indices), orukeetRanges(samples).toList())
     }
 
@@ -126,11 +141,15 @@ class AudioChunksTest {
     fun orukeetUsesCleanPausesBeforeConsideringClickTolerance() {
         val frame = AudioCapture.SAMPLE_RATE / 50
         val samples = FloatArray(frame * 250)
-        samples.fill(0.1f, 0, frame * 50)
-        samples.fill(0.05f, frame * 75, frame * 76)
-        samples.fill(0.1f, frame * 100, frame * 150)
-        samples.fill(0.1f, frame * 200, samples.size)
+        samples.fillActivity(0, frame * 50)
+        samples.fillActivity(frame * 75, frame * 76)
+        samples.fillActivity(frame * 100, frame * 150)
+        samples.fillActivity(frame * 200, samples.size)
         val cleanSplit = frame * 175
         assertEquals(listOf(0 until cleanSplit, cleanSplit until samples.size), orukeetRanges(samples).toList())
+    }
+
+    private fun FloatArray.fillActivity(from: Int, to: Int) {
+        for (index in from until to) this[index] = if (index % 2 == 0) 0.1f else -0.1f
     }
 }

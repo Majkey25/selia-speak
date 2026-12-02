@@ -721,12 +721,16 @@ private fun orukeetClauses(
         if ((offset - span.first) % rate == 0) checkpoint()
         val end = minOf(offset + frame, endExclusive)
         val count = end - offset
+        var sum = 0.0
         var energy = 0.0
         for (index in offset until end) {
-            val sample = samples[index]
+            val sample = samples[index].toDouble()
+            sum += sample
             energy += sample * sample
         }
-        if (energy < count * ORUKEET_QUIET_RMS * ORUKEET_QUIET_RMS) continue
+        // A microphone's constant offset must not turn a language pause into speech.
+        val centeredEnergy = energy - sum * sum / count
+        if (centeredEnergy < count * ORUKEET_QUIET_RMS * ORUKEET_QUIET_RMS) continue
         // Bridge a brief burst in the middle of a pause, away from the edges of speech.
         val pauseStart = when {
             !tolerateClicks || split != 0 || offset - previousActiveEnd !in clickPadding until pause ->

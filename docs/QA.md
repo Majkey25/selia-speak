@@ -3243,6 +3243,36 @@ adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.RecognitionMode
 adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#phoneMicrophoneCapturesThePublicPhraseFromItsSpeaker' -e acousticLoopback true -e acousticClick true -e acousticMixed true -e acousticModel orukeet-v0-1-0-int8 com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Orukeet pause detection with a constant signal offset
+
+The Huawei replay uses the same pinned English and Czech clips in both
+orders, separated by 1.3 seconds of silence. The test adds a constant
+0.02 offset to every sample in the second arm of each pair. The offset
+exceeds Orukeet's pause threshold even during silence. The pause detector
+now measures fluctuations around the mean of each 20 ms frame. The
+recognizer still receives the original test samples.
+
+On Preview 63, the offset removed the split in both orders. Without the
+offset, each order had two segments and one word edit in 28 words. With
+the offset, the English-first replay had one edit and the Czech-first
+replay had two. The fixed build kept two segments and one edit in all
+four cases. The cuts stayed inside the inserted pause at sample 72,000
+and 107,200 respectively, with and without the offset. The existing
+brief-noise test also passed with zero word edits after the split.
+
+A separate paced PCM test in the editor chose Orukeet for Czech and
+Zipformer for English, with one and zero word edits. It passed preview,
+Cancel and Undo. Both builds chose the same models through the physical
+microphone. The Czech accuracy assertion failed on separate takes on both
+builds, with four edits on Preview 63 and seven on the fixed build. Each
+English take matched all 17 words. These separate captures do not isolate
+the effect of the change on microphone accuracy. The bilingual replay
+uses public PCM and a synthetic offset. All runs were offline and on USB.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetOffsetProbe true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetKeepsTheBilingualPauseWithAConstantSignalOffset' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Floating microphone with Orukeet and language routing on Huawei
 
 The Huawei YAL-L21 (Android 10) ran the debug APK with SHA-256
