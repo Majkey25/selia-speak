@@ -5336,6 +5336,48 @@ Omit `routedPcmReplay` to capture the fixture through the microphone.
 adb -s DEVICE shell am instrument -w -e unmatchedOverlayFallback true -e handoffDetector voxlingua107-ecapa-int8-lid -e unmatchedFallbackPreview candidate -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#recoversAnUnmatchedRouteWithTheSeparateFallback' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Live fallback when every assigned model waits for Stop
+
+The Huawei YAL-L21 assigned English to the batch Parakeet TDT v2 model
+and used VoxLingua with a separate Orukeet fallback for unassigned languages.
+The first Czech recording used the pinned fixture as paced PCM. On the
+`67cdae6` debug build, Stop was visible but the editor never showed the
+expected fallback preview. The corresponding JVM readiness check also
+failed before the fix.
+
+The dashboard and microphone now include an installed Orukeet fallback
+when determining live preview availability with VoxLingua. The new
+readiness test covers a missing fallback or detector, disabled fallback,
+a Whisper detector and a fallback that only transcribes after Stop.
+
+On the candidate, the opening and retry detected Czech and Slovak.
+Neither language had an assignment. The editor showed the Orukeet draft
+while Stop was visible. Cancel restored the original editor and caret.
+On the second Czech recording, Stop committed the automatic Orukeet result
+with one edit in 11 words. The English control kept the editor unchanged
+while recording and committed all 17 words through its assigned Parakeet.
+Undo restored the text and caret after both insertions.
+
+Speaker-to-microphone playback also passed on the candidate. Android
+audio policy showed an active `VOICE_RECOGNITION` recording through the
+built-in microphone. The Czech Orukeet draft appeared 13.010 s after Start
+and committed 1.762 s after Stop, with the same one-word edit. The English
+Parakeet control again matched every word. Cancel and Undo restored the
+editor. The first acoustic attempt had stopped at setup because Android
+left the accessibility service in Binding. Reinstalling the same debug
+APK cleared that state before the test above.
+
+The baseline debug APK SHA-256 was
+`15e6b8d3f39e6e5ba8b0e1aee72843cb917955fe8979a6f514ed022fde6cdfde`.
+The candidate was
+`32407786fcd0996c6c3b63bc5d1617fcdac91edbc4a781444d1e7c7e09642604`.
+Both used test APK
+`fb5681009dbd44b24e1bf474747c54311d1c42c13733a5bfef4a192f9140cc1c`.
+The phone was on USB and had no default network.
+
+Add `-e fallbackAfterBatchRoute true` to the fallback preview command
+above. Install Parakeet TDT v2 in addition to Orukeet and VoxLingua.
+
 #### Verifying fallback files during the longer preview window
 
 When the first unassigned language is supported by the enabled Orukeet

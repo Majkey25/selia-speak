@@ -57,6 +57,21 @@ class SpeakSettingsTest {
         assertFalse(config.hasLivePreviewRoute { it.id == english })
     }
 
+    @Test fun anInstalledVoxLinguaOrukeetFallbackCanPreviewWithOnlyBatchRoutes() {
+        val english = "parakeet-tdt-v2-int8"
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val config = SpeakConfig(activeModelId = english, routingEnabled = true, routes = mapOf("en" to english),
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routingAutomaticFallback = true, routingFallbackModelId = orukeet)
+        val installed = setOf(english, orukeet, ModelCatalog.VOXLINGUA_MODEL_ID)
+
+        assertTrue(config.hasLivePreviewRoute { it.id in installed })
+        assertFalse(config.hasLivePreviewRoute { it.id in setOf(english, orukeet) })
+        assertFalse(config.hasLivePreviewRoute { it.id == english })
+        assertFalse(config.copy(routingAutomaticFallback = false).hasLivePreviewRoute { it.id in installed })
+        assertFalse(config.copy(detectorModelId = "whisper-base-lid").hasLivePreviewRoute { true })
+        assertFalse(config.copy(routingFallbackModelId = english).hasLivePreviewRoute { it.id in installed })
+    }
+
     @Test fun anUnmatchedFinalOpeningRetriesOnNewSpeechBeforeUsingAutomaticFallback() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val czech = requireNotNull(ModelCatalog.byId("whisper-base-int8"))

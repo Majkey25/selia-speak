@@ -1365,9 +1365,16 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue("Overlay fallback is opt-in", arguments.getString("unmatchedOverlayFallback") == "true")
         val soleModel = arguments.getString("soleOrukeetFallback")
         require(soleModel == null || soleModel in setOf("baseline", "candidate"))
-        val routes = mapOf("en" to if (soleModel == null) "zipformer-en-streaming" else ModelCatalog.ORUKEET_MODEL_ID)
         val competing = arguments.getString("fallbackCompetingRoute") == "true"
+        val batchRoute = arguments.getString("fallbackAfterBatchRoute") == "true"
+        require(!(competing || soleModel != null) || !batchRoute)
         require(!competing || soleModel == null)
+        val english = when {
+            batchRoute -> "parakeet-tdt-v2-int8"
+            soleModel != null -> ModelCatalog.ORUKEET_MODEL_ID
+            else -> "zipformer-en-streaming"
+        }
+        val routes = mapOf("en" to english)
         checkConfiguredOverlay(
             routes = if (competing) routes + ("sk" to "whisper-base-int8") else routes,
             fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID,

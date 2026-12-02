@@ -24,8 +24,13 @@ data class SpeakConfig(
     internal fun hasStreamingRoute(isInstalled: (ModelSpec) -> Boolean): Boolean =
         routes.values.any { id -> ModelCatalog.byId(id)?.let { it.streaming && isInstalled(it) } == true }
 
-    internal fun hasLivePreviewRoute(isInstalled: (ModelSpec) -> Boolean): Boolean =
-        routes.values.any { id -> ModelCatalog.byId(id)?.let { it.directLivePreview && isInstalled(it) } == true }
+    internal fun hasLivePreviewRoute(isInstalled: (ModelSpec) -> Boolean): Boolean {
+        if (routes.values.any { id -> ModelCatalog.byId(id)?.let { it.directLivePreview && isInstalled(it) } == true }) return true
+        if (!routingAutomaticFallback || detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID) return false
+        val fallback = SpeakSettings.automaticFallbackModel(this) ?: return false
+        return fallback.id == ModelCatalog.ORUKEET_MODEL_ID && isInstalled(fallback) &&
+            ModelCatalog.byId(detectorModelId)?.let(isInstalled) == true
+    }
 
     fun references(modelId: String): Boolean = activeModelId == modelId || detectorModelId == modelId ||
         modelId in routes.values || semanticEnabled && semanticModelId == modelId ||
