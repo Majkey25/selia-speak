@@ -7304,6 +7304,30 @@ routing. Horizon was absent in this run as well. Android reported
 USB power and `NOT_CHARGING` throughout. The test APK SHA-256 was
 `b8f68b77e2613ea2252e95180582fc232a9cd94c757a6dec7dd5f91f17dbb059`.
 
+The same eight-stage comparison with the pinned Horizon model and tokenizer
+installed completed on the offline Huawei in run
+`b1856716-6d49-4fe3-9fe3-cd6f32cbd41d`. All four dictations verified both
+Zipformer and Horizon from their files, matched the reference words and
+passed Undo. The two routed recordings also verified VoxLingua and selected
+English Zipformer. The report proves which files were verified. It does
+not count formatter inference calls or check punctuation.
+
+| Workload, 20 s per stage | Process CPU, rounds 1 / 2 | Stop to editor, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Idle with the keyboard visible | 111 / 110 ms | |
+| Speaker playback alone | 188 / 223 ms | |
+| Direct English | 6,545 / 6,272 ms | 541 / 528 ms |
+| Routed English | 5,763 / 5,773 ms | 926 / 917 ms |
+
+These process timings describe the complete preview and insertion workloads.
+They do not isolate formatter inference. Android reported USB power and
+`NOT_CHARGING`. The current integral summed to −1.514 µAh and the charge
+counter rose by 1,000 µAh. The energy counter was unsupported.
+The debug APK SHA-256 was
+`32407786fcd0996c6c3b63bc5d1617fcdac91edbc4a781444d1e7c7e09642604`.
+The test APK SHA-256 was
+`fb5681009dbd44b24e1bf474747c54311d1c42c13733a5bfef4a192f9140cc1c`.
+
 ### Automatic fallback for an unmatched language
 
 On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech
