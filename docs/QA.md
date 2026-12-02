@@ -5318,6 +5318,92 @@ adb -s DEVICE shell am instrument -w -e parakeetPreparedRoute true -e class 'cz.
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpus true -e routedCorpusFallback true -e routedEnglishModel parakeet-tdt-v2-int8 -e routedPcmReplay true -e routedParakeetCancel true -e routedCorpusFixtures 'en-16702780028313283623.wav' -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Preparing Parakeet v3 during routed dictation
+
+The configured Parakeet v3 route can now initialize while the microphone
+records, using the same preparation path as v2. An opening or retry matched
+to an installed Parakeet route can prepare the model. Stop still resolves
+the route from the completed capture. A different final model is opened
+after the prepared one closes. Preparation requires VoxLingua, sufficient
+available memory, and local semantic cleanup disabled.
+
+The Huawei comparison used all 12 Czech FLEURS clips and three interleaved
+English clips (`en-2074231104398719826.wav`, `en-5381110210154713971.wav`,
+and `en-16702780028313283623.wav`). The instrumented editor used Czech
+Parakeet v3, English Parakeet v2, VoxLingua, and the explicit Orukeet
+fallback. Separate acoustic takes used the built-in speaker and microphone
+at media volume 10 of 15, with no default network and USB power.
+
+The Preview 71 control inserted all 15 results and restored the editor
+and caret on Undo. Ten Czech recordings chose v3 and two chose the fallback.
+The first candidate run inserted 14 results. One Czech input chose v3
+but left the editor unchanged, and the test failed. Across the nine Czech
+fixtures that inserted with v3 in both runs, median Stop to insertion was
+5.176 s on the control and 2.691 s on the candidate. Total process CPU
+through insertion was 71.55 s and 69.65 s, respectively, including the test.
+The lower post-Stop time reflects model preparation moving into recording.
+These USB runs provide no battery discharge measurement.
+
+The candidate replay audit repeated the failing
+`cs-8627142321407447397.wav` three times through the microphone. Each repeat
+used prepared v3, inserted a transcript and passed Undo. A freshly opened
+v3 decoded the same captured PCM and bounds for each repeat and produced
+exactly the same normalized words as the editor. The original missing
+insertion did not recur in the targeted audit. Its cause is still open.
+
+The repeat of the full 15-case candidate run inserted every result and
+restored the editor and caret on Undo. It chose the same models by fixture
+as the control. Seven Czech recognizers finished initialization before
+Stop. Nine final Czech checks ran with v3 already open.
+
+| Result | Preview 71 control | Candidate repeat |
+| --- | ---: | ---: |
+| Median Stop to insert, ten Czech v3 assignments | 5.299 s | 2.665 s |
+| Process CPU through insertion, same ten assignments | 78.96 s | 76.94 s |
+| Czech word edits, including the two fallback cases | 92/190 | 101/190 |
+| English word edits, three v2 controls | 3/47 | 1/47 |
+| Median Stop to insert, three English controls | 2.345 s | 2.530 s |
+
+These are separate microphone captures of the same public playback.
+The benchmark checks the intended routes, insertion and Undo. The word
+counts show variability in acoustic Czech recognition and do not show
+an accuracy gain from preparing the model.
+
+The repeat's largest Czech error difference was
+`cs-11809492102821246284.wav`, with two edits in the control and nine in
+the candidate. Three further microphone takes all inserted and passed
+Undo. Each matched the normalized output of a freshly opened v3 on its
+own exact capture. Android audio policy reported the built-in microphone,
+speaker and the voice-recognition source during the corpus repeat.
+
+The native parity test used identical PCM to compare prepared and freshly
+opened Parakeet v2 and v3. It required exact result equality and exercised
+the final choice with the other model open in both directions. The editor
+replay with automatic fallback off cancelled after v3 finished preparing,
+then prepared v3 again, inserted the next result, and passed Undo. Astra's
+independent source review found no confirmed regression in the preparation,
+final routing, and cancellation paths.
+
+The control app APK SHA-256 was
+`7bfd94b65918b471de38a0420e0124d516874998f39d5aa5e7823271079c2458`.
+The candidate app APK SHA-256 was
+`36d058ddbcfc7bb33103864a1e5e33057873b662035204b23c1565bdd345c176`.
+The control and first run used test APK SHA-256
+`21079726e4dc0e14b95be41266b2fa07a10948020ceaa80c4973bce9a4cdd42f`.
+The later tests used test APK SHA-256
+`4efd0f2c173163e78c447dad453d8b1fe514c688e16313a51ca2cacedd67b3ee`.
+Use the routed corpus command above with `-e routedCorpusFallback true`,
+`-e routedCzechModel parakeet-tdt-v3-int8`,
+`-e routedEnglishModel parakeet-tdt-v2-int8` and
+`-e routedCorpusFixtures` listing all Czech filenames and the three
+English filenames above. For the targeted audit, select one fixture
+and add `-e routedPreparedReplayAudit true`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetPreparedRoute true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#preparedParakeetFollowsTheFinalRouteAndMatchesFreshRecognition' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOverlayCorpus true -e routedCzechModel parakeet-tdt-v3-int8 -e routedEnglishModel parakeet-tdt-v2-int8 -e routedPcmReplay true -e routedParakeetCancel true -e routedCorpusFixtures 'cs-17255481229945333283.wav' -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Retrying a refused route and testing automatic fallback
 
 The Preview 33 source build reproduced the refused Czech recording with
