@@ -477,6 +477,10 @@ class FloatingDictationPowerInstrumentedTest {
         val requestedCzechId = arguments.getString("powerOverlayCompareCzechModel")
         val batteryOnly = arguments.getString("powerBatteryOnly") == "true"
         val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
+        val reuseVerification = arguments.getString("powerOverlayRecentVerification") == "true"
+        require(!reuseVerification || requestedDetectorId != null) {
+            "Recent file verification requires a paired direct and routed comparison"
+        }
         val reportPrefix = when {
             requestedCzechId != null -> "floating-dictation-bilingual"
             compareIdle && requestedDetectorId != null -> "floating-dictation-idle-routing"
@@ -484,7 +488,8 @@ class FloatingDictationPowerInstrumentedTest {
             requestedDetectorId != null -> "floating-dictation-routing"
             else -> "floating-dictation"
         }
-        val reportName = "$reportPrefix-${if (batteryOnly) "discharge" else "power"}.txt"
+        val verificationSuffix = if (reuseVerification) "-recent" else ""
+        val reportName = "$reportPrefix$verificationSuffix-${if (batteryOnly) "discharge" else "power"}.txt"
         // A preflight failure must not leave the previous run's completed report at this path.
         val report = AtomicFile(File(context.cacheDir, reportName)).apply { delete() }
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
@@ -676,9 +681,16 @@ class FloatingDictationPowerInstrumentedTest {
                             listOfNotNull(speech, detector.takeIf { phaseConfig.routingEnabled })
                         } else emptyList()
                         if (checks.isEmpty()) meter.measure(round, phase, work) else {
-                            // Equalize file verification. The system page cache can remain warm.
+                            // Equalize each first verification. The system page cache can remain warm.
                             checks.forEach(repository::forgetRecentVerificationForTest)
                             repository.forgetRecentVerificationForTest(ModelCatalog.formatter)
+                            if (reuseVerification) {
+                                val formatter = ModelCatalog.formatter.takeIf(repository::isInstalled)
+                                for (spec in checks + listOfNotNull(formatter)) {
+                                    // Prime the real verification cache outside the measured window.
+                                    checkNotNull(repository.acquireVerified(spec, invalidateOnMismatch = false)).close()
+                                }
+                            }
                             val firstVerificationReused = ConcurrentHashMap<String, Boolean>()
                             check(ModelRepository.observeVerificationForTest == null)
                             ModelRepository.observeVerificationForTest = { spec, reused ->
@@ -690,8 +702,8 @@ class FloatingDictationPowerInstrumentedTest {
                                 ModelRepository.observeVerificationForTest = null
                             }
                             check(checks.all { it.id in firstVerificationReused.keys } &&
-                                firstVerificationReused.values.none { it }) {
-                                "The first file verification for each measured model must read the model files"
+                                firstVerificationReused.values.all { it == reuseVerification }) {
+                                "The first file verification for each measured model must match the benchmark mode"
                             }
                             if (work === dictateEnglish) {
                                 val verified = ModelCatalog.formatter.id in firstVerificationReused.keys
@@ -700,7 +712,7 @@ class FloatingDictationPowerInstrumentedTest {
                                 }
                                 englishFormatterVerified = verified
                             }
-                            meter.recordFullModelVerification(firstVerificationReused.keys)
+                            meter.recordModelVerification(firstVerificationReused.keys, reuseVerification)
                         }
                         if (phaseConfig.routingEnabled) {
                             val language = if (work === dictateCzech) "cs" else "en"

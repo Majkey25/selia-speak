@@ -7439,6 +7439,13 @@ setup attempt had stopped before recording because Android left the service
 unbound. Reinstalling the debug APKs and enabling the service after the
 external editor opened allowed the next run to record.
 
+The Preview 67 source build (`a2715f8`) repeated the acoustic path on the
+offline Huawei with the caret after `Before`. The test selected Orukeet
+and then Zipformer from the library, observed only the selected ASR model
+verification during each take, and matched all 17 words for both. Both
+insertions included the space, finished at the expected caret, and passed
+Undo. This run used the same public English clip, Gboard and USB power.
+
 ```powershell
 adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsAfterWord true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
@@ -7950,6 +7957,66 @@ The debug APK SHA-256 was
 `32407786fcd0996c6c3b63bc5d1617fcdac91edbc4a781444d1e7c7e09642604`.
 The test APK SHA-256 was
 `fb5681009dbd44b24e1bf474747c54311d1c42c13733a5bfef4a192f9140cc1c`.
+
+#### Measuring recent model-file verification
+
+Add `-e powerOverlayRecentVerification true` to a paired direct and routed
+command above. Before each dictation stage, the test verifies the participating
+installed model files outside the measured window. The recognizer still opens
+normally. The test observes the first verification of each model used during
+actual dictation and requires reuse. It keeps the original playback, route,
+transcript and Undo assertions. This measures a stage with a recent file
+verification, without including the earlier verification's CPU or energy.
+
+A completed bilingual report uses `cache/floating-dictation-bilingual-recent-power.txt`
+over USB or `cache/floating-dictation-bilingual-recent-discharge.txt` for an
+unplugged run. Each of the six dictation stages has an
+`event=recent_model_verification for_stage=...` record. The original mode
+continues to require `event=full_model_verification` and saves a separate report.
+
+On the Preview 67 source build (`a2715f8`), the Huawei YAL-L21 completed all
+14 stages with recent verification, Gboard, no default network and volume
+10 of 15. Run `20459252-e7da-490d-8a32-bfe70118c8e3` saved indices 1 through
+14 and six matching verification records. The English stages used
+Zipformer and matched all 17 reference words per recording. VoxLingua
+routed both Czech recordings to Orukeet. They had one and zero edits in
+11 words, with both boundary words correct on both. All six dictations
+passed Undo. Horizon was absent.
+
+| Workload, 20 s per stage | Process CPU, rounds 1 / 2 | Stop to editor, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Paused with the keyboard visible | 112 / 111 ms | |
+| Ready with the keyboard visible | 125 / 89 ms | |
+| English speaker control | 195 / 134 ms | |
+| Direct English, Zipformer | 3,867 / 3,506 ms | 579 / 518 ms |
+| Routed English, Zipformer | 3,908 / 3,907 ms | 947 / 847 ms |
+| Czech speaker control | 210 / 131 ms | |
+| Routed Czech, Orukeet | 8,409 / 7,545 ms | 1,953 / 2,122 ms |
+
+Every stage reported USB power and `battery_only=false`, including after
+Android changed from charging to not charging. Gauge coverage was
+19,599 to 19,633 ms per stage. The current integral summed to −0.601 µAh
+and the charge counter deltas to +2,000 µAh. The readings disagree and
+the energy property was unsupported. The CPU times include test code.
+The debug app and test APK SHA-256 values were respectively
+`a37339d75a92711c28144cb10a00c31720aa399ef0673832867cf3dcda9b5dd9`
+and `6e222c3375595f1074ddc4b3d6945cb7dc228e8f90b6e7e7bb27a3b6f95bad3c`.
+
+The same app and fixtures then completed all 14 stages with full verification
+in run `5f159709-5659-4993-bf12-10050d7d6a71`. All six expected verification
+records were present. Both Czech clips had one edit and both boundary words
+were correct. All four English clips matched 17 words and each of the six
+dictations passed Undo. In the two rounds, ready idle used 107 and 96 ms CPU
+per 20 s. Direct Zipformer used 4,078 and 3,584 ms CPU with 508 and 577 ms
+from Stop to the editor. Routed Zipformer used 4,018 and 3,968 ms CPU with
+953 and 823 ms from Stop. Routed Orukeet used 8,144 and 8,924 ms CPU with
+2,559 and 1,711 ms from Stop. The two file-verification modes ran in separate
+sequential USB runs. The timings describe whole workloads on those captures.
+Every full-verification stage reported USB power and `NOT_CHARGING`.
+Gauge coverage was 19,598 to 19,625 ms per stage. The current integral
+and charge counter deltas again disagreed (−2.127 µAh and +2,000 µAh).
+The test APK SHA-256 was
+`f5849e6aa53084b43d7dd4f6ee8b36133ebcf994efb67ada7e4dc085c58f30fc`.
 
 ### Automatic fallback for an unmatched language
 
