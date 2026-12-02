@@ -948,7 +948,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         write: PendingFieldWrite, owner: DictationSession? = null, finishPreview: Boolean = false,
     ): Boolean = withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
         while (session === owner) {
-            val node = focusedEditable() ?: return@withTimeoutOrNull false
+            val activeWindows = windows
+            val node = focusedEditable(activeWindows) ?: return@withTimeoutOrNull false
             if (!node.refresh()) return@withTimeoutOrNull false
             val excluded = excludedPackages()
             val current = node.toFacts(excluded) ?: return@withTimeoutOrNull false
@@ -956,7 +957,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             val settled = FieldTargetPolicy.isFresh(write.destination, current) ||
                 !write.selectionRequested && FieldTargetPolicy.isFresh(write.textAtEnd, current)
             if (settled) {
-                if (!finishPreview || state != State.LISTENING) {
+                if (!finishPreview || state != State.LISTENING || !keyboardVisible(activeWindows)) {
                     write.draft.acknowledgeTextWrite(current.text, current)
                     return@withTimeoutOrNull false
                 }
