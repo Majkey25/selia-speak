@@ -1300,14 +1300,14 @@ class RecognitionModelInstrumentedTest {
                             if (ending == "en") {
                                 val unavailable = LanguageDetectorException(IllegalStateException("Test detector unavailable"))
                                 val failure = runCatching {
-                                    recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
+                                    recognition.finishWithOpenBatchModel(config, recognizer, speech) { audio ->
                                         if (audio.contentEquals(window)) "en" else throw unavailable
                                     }
                                 }.exceptionOrNull()
                                 assertTrue("The open recognizer must yield on a tail detector failure", failure === unavailable)
                             }
                             if (!compareReuse) {
-                                recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
+                                recognition.finishWithOpenBatchModel(config, recognizer, speech) { audio ->
                                     recognizer.checkLanguageWithVoxLingua(detector, audio).also(labels::add)
                                 }
                             } else {
@@ -1333,10 +1333,10 @@ class RecognitionModelInstrumentedTest {
                                     val cpu = Process.getElapsedCpuTime()
                                     val started = SystemClock.elapsedRealtime()
                                     val result = try {
-                                        if (reuse) recognition.finishWithOpenOrukeet(config, recognizer, speech,
+                                        if (reuse) recognition.finishWithOpenBatchModel(config, recognizer, speech,
                                             verifyDetector = { files.verify(it) })
-                                        else recognition.finishWithOpenOrukeet(config, recognizer, speech) { audio ->
-                                            check(recognition.canCheckVoxLinguaWithOrukeet())
+                                        else recognition.finishWithOpenBatchModel(config, recognizer, speech) { audio ->
+                                            check(recognition.canCheckVoxLinguaWithBatchModel())
                                             files.verify(detector)
                                             recognizer.checkLanguageWithVoxLingua(detector, audio)
                                         }
@@ -1584,10 +1584,10 @@ class RecognitionModelInstrumentedTest {
             models.verify(detector)
             recognition.nativeWork.withLock {
                 LocalRecognizer(context, orukeet, null).use { open ->
-                    assertEquals(freshCzech, recognition.finishWithOpenOrukeet(config, open, czechSpeech) {
+                    assertEquals(freshCzech, recognition.finishWithOpenBatchModel(config, open, czechSpeech) {
                         open.checkLanguageWithVoxLingua(detector, it)
                     })
-                    recognition.finishWithOpenOrukeet(config, open, englishSpeech) {
+                    recognition.finishWithOpenBatchModel(config, open, englishSpeech) {
                         open.checkLanguageWithVoxLingua(detector, it)
                     }.also { finalRoute ->
                         assertEquals(freshEnglish.choice, finalRoute.choice)
@@ -1597,6 +1597,45 @@ class RecognitionModelInstrumentedTest {
             }
         }
         assertEquals(freshEnglish, finish(englishSpeech, switched))
+    }
+
+    @Test
+    fun preparedParakeetFollowsTheFinalRouteAndMatchesFreshRecognition() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetPreparedRoute") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val recognition = DictationRecognition(context)
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V2_MODEL_ID))
+        val config = SpeakConfig(activeModelId = parakeet.id, language = "en", routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to parakeet.id))
+        val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark"))
+        fun speech(id: String): CapturedSpeech {
+            val samples = cases.single { it.name == id }.samples
+            return CapturedSpeech(samples, SpeechGate().speechRange(samples, AudioCapture.SAMPLE_RATE))
+        }
+        val english = speech("en-16702780028313283623.wav")
+        val czech = speech("cs-17255481229945333283.wav")
+        DictationModelFiles(repository::acquireVerified).use { models ->
+            val fresh = recognition.finish(config, preview = null, overflow = false, english.samples, english.bounds,
+                verifyModel = models::verify, retireLiveCleanup = { error("This replay has no text cleanup") })
+            assertEquals(RecognitionChoice(parakeet, "en"), fresh.choice)
+            assertTrue(checkNotNull(fresh.result).text.isNotBlank())
+            val changed = recognition.nativeWork.withLock {
+                recognition.openSpeechModel(fresh.choice).use { prepared ->
+                    assertEquals(fresh, recognition.finishWithOpenBatchModel(config, prepared, english, verifyDetector = models::verify))
+                    recognition.finishWithOpenBatchModel(config, prepared, czech, verifyDetector = models::verify)
+                }
+            }
+            assertEquals(ModelCatalog.ORUKEET_MODEL_ID, changed.choice.model.id)
+            assertEquals("cs", changed.choice.language)
+            assertEquals(null, changed.result)
+            val switched = recognition.finish(config, changed, overflow = false, czech.samples, czech.bounds,
+                verifyModel = models::verify, detectLanguage = { error("The final route was already detected") },
+                retireLiveCleanup = { error("This replay has no text cleanup") })
+            assertEquals(changed.choice, switched.choice)
+            assertTrue(checkNotNull(switched.result).text.isNotBlank())
+        }
     }
 
     @Test
@@ -1630,7 +1669,7 @@ class RecognitionModelInstrumentedTest {
                 try {
                     assertTrue(open.transcribe(preview, splitOrukeetAtPauses = true,
                         recoverOrukeetOmissions = false).text.isNotBlank())
-                    if (reuse) check(recognition.canCheckVoxLinguaWithOrukeet()) {
+                    if (reuse) check(recognition.canCheckVoxLinguaWithBatchModel()) {
                         "The reuse path requires enough available memory"
                     }
                     val started = SystemClock.elapsedRealtime()
@@ -1638,7 +1677,7 @@ class RecognitionModelInstrumentedTest {
                     val result = if (reuse) {
                         recognition.nativeWork.withLock {
                             open.use {
-                                recognition.finishWithOpenOrukeet(config, it, speech) { audio ->
+                                recognition.finishWithOpenBatchModel(config, it, speech) { audio ->
                                     it.checkLanguageWithVoxLingua(detector, audio)
                                 }
                             }

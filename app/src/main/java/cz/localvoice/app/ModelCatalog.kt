@@ -89,6 +89,7 @@ data class ModelSpec(
 
 object ModelCatalog {
     internal const val ORUKEET_MODEL_ID = "orukeet-v0-1-0-int8"
+    internal const val PARAKEET_V2_MODEL_ID = "parakeet-tdt-v2-int8"
     internal const val VOXLINGUA_MODEL_ID = "voxlingua107-ecapa-int8-lid"
     private const val VOXLINGUA_SOURCE = "https://huggingface.co/krut42/voice-lid-ecapa-voxlingua107"
     private const val VOXLINGUA_REVISION = "f050aac33e6908a2da7a74f6dde9790b79b69673"
@@ -450,7 +451,7 @@ object ModelCatalog {
         ),
         // English-only TDT; its README scores the same 300 FLEURS clips with the harness behind v3's results.
         ModelSpec(
-            id = "parakeet-tdt-v2-int8", name = "Parakeet TDT 0.6B v2 INT8", family = ModelFamily.PARAKEET,
+            id = PARAKEET_V2_MODEL_ID, name = "Parakeet TDT 0.6B v2 INT8", family = ModelFamily.PARAKEET,
             role = ModelRole.ASR, languages = setOf("en"),
             autoLanguage = false, languageIdentification = false, streaming = false, minRamBytes = null,
             files = listOf(

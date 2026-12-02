@@ -2683,12 +2683,21 @@ class FloatingDictationPowerInstrumentedTest {
             require(fixtures.isNotEmpty() && (requested == null || fixtures.size == requested.size)) {
                 "routedCorpusFixtures must list distinct filenames from the pinned manifest"
             }
-            for (case in fixtures) {
+            val cancelPreparedParakeet = auditArguments.getString("routedParakeetCancel") == "true"
+            if (cancelPreparedParakeet) {
+                require(fixtures.all { it.language == "en" } && config.routes["en"] == ModelCatalog.PARAKEET_V2_MODEL_ID)
+            }
+            for ((index, case) in fixtures.withIndex()) {
                 val peak = case.samples.maxOf { kotlin.math.abs(it) }
                 require(peak > 0f)
                 val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
                 val audio = FloatArray(case.samples.size) { case.samples[it] * gain }
                 val model = config.routes.getValue(case.language)
+                if (cancelPreparedParakeet && index == 0) {
+                    record("prepared_parakeet_cancel", audio, cancelLabel, matches = String::isNotBlank, previewExpected = false,
+                        routingLogBeforeEnd = "prepared model=$model language=en")
+                    Log.i("SeliaSpeakQA", "prepared_parakeet_cancel original_editor_restored=true")
+                }
                 record(case.name, audio, stopLabel, matches = String::isNotBlank, previewExpected = false,
                     routedReference = case.reference.joinToString(" "),
                     routingLogAfterEnd = "final model=$model language=${case.language}")

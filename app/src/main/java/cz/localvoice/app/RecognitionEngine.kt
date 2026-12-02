@@ -207,7 +207,7 @@ class LocalRecognizer internal constructor(
             return route { samples ->
                 synchronized(lock) {
                     requireWorkerThread()
-                    check(!closed && spec.id == ModelCatalog.ORUKEET_MODEL_ID)
+                    check(!closed && spec.supportsPreparedBatchRouting)
                     validateAudio(samples, ROUTING_FINAL_SAMPLES)
                     if (samples.size < AudioCapture.SAMPLE_RATE) return@synchronized null
                     if (lease == null) lease = repository.acquire(detector)

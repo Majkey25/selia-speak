@@ -99,6 +99,9 @@ internal class DictationModelFiles(
 
 internal data class RecognitionChoice(val model: ModelSpec, val language: String?)
 
+internal val ModelSpec.supportsPreparedBatchRouting: Boolean
+    get() = id == ModelCatalog.ORUKEET_MODEL_ID || id == ModelCatalog.PARAKEET_V2_MODEL_ID
+
 internal data class SessionRecognition(
     val choice: RecognitionChoice,
     val result: RecognitionResult?,
@@ -162,7 +165,7 @@ internal class DictationRecognition(
         return ModelCatalog.allowsLiveCleanup(speech, cleanup, memory.totalMem)
     }
 
-    fun canCheckVoxLinguaWithOrukeet(bytesToLoad: Long = 0): Boolean {
+    fun canCheckVoxLinguaWithBatchModel(bytesToLoad: Long = 0): Boolean {
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         // Leave room for a short detector session above Android's low-memory threshold.
@@ -384,8 +387,8 @@ internal class DictationRecognition(
         }
     }
 
-    // The preview worker holds nativeWork and closes Orukeet before any model switch.
-    suspend fun finishWithOpenOrukeet(
+    // The preview worker holds nativeWork and closes the prepared model before any switch.
+    suspend fun finishWithOpenBatchModel(
         config: SpeakConfig,
         recognizer: LocalRecognizer,
         speech: CapturedSpeech,
@@ -408,7 +411,7 @@ internal class DictationRecognition(
                         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
                         checked.second
                     } else withLanguageDetectorErrors {
-                        check(canCheckVoxLinguaWithOrukeet()) { "Insufficient memory for concurrent language detection" }
+                        check(canCheckVoxLinguaWithBatchModel()) { "Insufficient memory for concurrent language detection" }
                         if (!verified) {
                             verify(spec)
                             verified = true
@@ -416,7 +419,10 @@ internal class DictationRecognition(
                         coroutineContext.ensureActive()
                         detect(audio).also { language ->
                             coroutineContext.ensureActive()
-                            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "final VoxLingua with Orukeet open language=$language")
+                            if (BuildConfig.DEBUG) {
+                                val model = if (recognizer.spec.id == ModelCatalog.ORUKEET_MODEL_ID) "Orukeet" else recognizer.spec.id
+                                Log.d("SeliaSpeakRouting", "final VoxLingua with $model open language=$language")
+                            }
                         }
                     }
                 }
