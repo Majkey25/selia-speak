@@ -396,3 +396,50 @@ in the same directory. The test verifies both size and SHA-256.
 ```powershell
 adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualDisfluency true -e semanticModel lfm350m-cpu -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+### A local editor limited to an explicit correction cue
+
+The paired Huawei test supplies four Czech and English spoken corrections and
+four texts to keep, including an ordinary apology, a visibly quoted cue, a
+negative payment instruction with an amount, and an ambiguous sentence. The
+general editor uses the installed model's production instructions. The candidate
+uses the same model with a short instruction and asks it to identify an exact
+span to remove near `promiň` or `sorry`. The test applies only an exact unique
+span adjacent to the cue, leaves the replacement words as dictated, and retains
+the input on rejection. Rejection still fails the test, even when keeping the
+input is the correct outcome for that case.
+
+| Model and request | Exact corrections / 4 | Controls kept / 4 | Rejected candidate replies | Warm median wall / process CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 0.6B, general editor | 0 | 4 | | 6.991 / 1.152 s |
+| Qwen3 0.6B, short deletion | 1 | 4 | 7/8 | 2.465 / 0.703 s |
+| Qwen3 1.7B, general editor | 0 | 4 | | 14.133 / 1.547 s |
+| Qwen3 1.7B, short deletion | 0 | 4 | 7/8 | 5.535 / 1.043 s |
+| Qwen3 0.6B, general editor, repeat | 0 | 4 | | 7.030 / 1.099 s |
+| Qwen3 0.6B, separate cue and context | 0 | 4 | 0/8 | 1.868 / 0.371 s |
+
+The first 0.6B trial rejected all eight proposals under a validator that required
+the returned substring to include the cue. Taking an exact adjacent cue after
+the proposed words recovered one Czech correction, `Přines zelenou složku.`
+The other rejected replies included nonexistent spans and entire sentences.
+The 1.7B result that passed validation removed `Drive to` along with the
+superseded city, leaving `Bristol tonight.` A valid substring alone cannot
+establish that a deletion preserves intent.
+
+Feeding the words before, during and after the cue as separate fields preserved
+the four controls. It skipped inference for the visible quotation and returned
+an empty deletion for the other seven cases. All four requested edits still
+failed. The short prompts remain opt-in tests.
+
+The comparison uses warm, independent conversations on each installed GPU
+engine in balanced order. Engine initialization took 5.919 to 6.226 s for
+0.6B and 12.411 s for 1.7B, after verification. Median time includes incorrect
+proposals and the quotation bypass in the separate-fields run. These are
+supplied-text measurements with the phone offline and on USB. They exclude
+ASR, editor writes and unplugged energy.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cueDeletionProbe true -e semanticModel qwen3-06b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesExplicitCueDeletion' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Add `-e cueDeletionSplit true` to test separate fields.

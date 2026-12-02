@@ -54,6 +54,172 @@ import java.util.concurrent.atomic.AtomicLong
 @RunWith(AndroidJUnit4::class)
 class SemanticModelInstrumentedTest {
     @Test
+    fun comparesExplicitCueDeletion() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("cueDeletionProbe") == "true")
+        val split = args.getString("cueDeletionSplit") == "true"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val modelId = args.getString("semanticModel", "qwen3-06b-editing")
+        require(modelId in listOf("qwen3-06b-editing", "qwen3-17b-editing"))
+        val model = ModelCatalog.semanticModels.single { it.id == modelId }
+        val production = SemanticEngine.draftConversationConfigFor(model)
+        val candidate = if (split) production.copy(
+            systemInstruction = Contents.of("""
+                A speaker said before, then marker, then after. Does the beginning of after directly replace the end of before? If yes, copy only the replaced words from the end of before into remove. Never copy words from after. For an apology, another thought or unclear intent, leave remove empty. Reply only {"remove":"..."}.
+                /no_think
+            """.trimIndent()),
+            initialMessages = listOf(
+                Message.user("""{"before":"She ordered soup","marker":", sorry, ","after":"salad."}"""),
+                Message.model("""{"remove":"soup"}"""),
+                Message.user("""{"before":"Petře","marker":", promiň, ","after":"že volám pozdě."}"""),
+                Message.model("""{"remove":""}"""),
+            ),
+            maxOutputToken = 64,
+        ) else production.copy(
+            systemInstruction = Contents.of("""
+                The speaker may use cue to correct the immediately preceding words. If the words after cue clearly replace them, copy the shortest exact substring to delete, starting with the superseded words and ending with cue, its punctuation and the following space. Leave all replacement words in place.
+                If it is an apology, quotation, or uncertain, delete nothing. Return only {"remove":"..."} or {"remove":""}.
+                /no_think
+            """.trimIndent()),
+            initialMessages = listOf(
+                Message.user("""{"cue":"sorry","text":"She ordered soup, sorry, salad."}"""),
+                Message.model("""{"remove":"soup, sorry, "}"""),
+                Message.user("""{"cue":"promiň","text":"Petře, promiň, že volám pozdě."}"""),
+                Message.model("""{"remove":""}"""),
+            ),
+            maxOutputToken = 64,
+        )
+        data class Trial(val name: String, val language: String, val input: String, val corrected: String? = null) {
+            val cue get() = if (language == "cs") "promiň" else "sorry"
+        }
+        val requestedTrial = args.getString("cueDeletionCase")
+        val trials = listOf(
+            Trial("cs_color", "cs", "Přines modrou, promiň, zelenou složku.", "Přines zelenou složku."),
+            Trial("en_apology", "en", "I am sorry you missed the ferry."),
+            Trial("en_destination", "en", "Drive to Lincoln, sorry, Bristol tonight.", "Drive to Bristol tonight."),
+            Trial("cs_quoted", "cs", "V dopise stálo slovo „promiň“ hned dvakrát."),
+            Trial("en_quantity", "en", "Reserve six seats, sorry, eight seats near the aisle.", "Reserve eight seats near the aisle."),
+            Trial("cs_negation", "cs", "Těch 900 korun neposílej, promiň, účet je zablokovaný."),
+            Trial("cs_location", "cs", "Počkám u brány, promiň, u kašny za parkem.", "Počkám u kašny za parkem."),
+            Trial("en_ambiguous", "en", "We have another guest, sorry, another problem too."),
+        ).filter { requestedTrial == null || it.name == requestedTrial }
+        require(trials.isNotEmpty()) { "Unknown cue deletion case" }
+        val failures = mutableListOf<String>()
+        val verificationStarted = SystemClock.elapsedRealtime()
+        checkNotNull(repository.acquireVerified(model)).use {
+            val verifiedAt = SystemClock.elapsedRealtime()
+            val cache = checkNotNull(repository.semanticCacheDirectory(model))
+            check(cache.isDirectory || cache.mkdirs())
+            Engine(EngineConfig(repository.file(model, "model.litertlm").path, Backend.GPU(),
+                maxNumTokens = 4_096, cacheDir = cache.path)).use { engine ->
+                engine.initialize()
+                Log.i("SeliaSpeakQA", "cue_deletion model=$modelId phase=engine_setup " +
+                    "verify_ms=${verifiedAt - verificationStarted} init_ms=${SystemClock.elapsedRealtime() - verifiedAt}")
+                suspend fun run(trial: Trial, narrow: Boolean, warmup: Boolean = false) {
+                    val start = SystemClock.elapsedRealtime()
+                    val cpu = Process.getElapsedCpuTime()
+                    var decision = "production"
+                    var rejectedResponse: String? = null
+                    val splitRequest = if (split && narrow) splitCueRequest(trial.input, trial.cue) else null
+                    val output = if (split && narrow && splitRequest == null) {
+                        decision = "quoted_bypass"
+                        trial.input
+                    } else if (narrow) {
+                        val request = (splitRequest ?: JSONObject().put("cue", trial.cue).put("text", trial.input)).toString()
+                        val raw = engine.createConversation(candidate).use { it.generateText(request) }
+                        val result = applyCueDeletion(trial.input, trial.cue, raw)
+                        if (result == null) rejectedResponse = raw
+                        decision = when (result) {
+                            null -> "rejected"
+                            trial.input -> "keep"
+                            else -> "delete"
+                        }
+                        result ?: trial.input
+                    } else {
+                        try {
+                            SemanticDraft.edit("", trial.input, trial.language) { request ->
+                                engine.createConversation(production).use { it.generateText(request) }
+                            }
+                        } catch (_: IllegalArgumentException) {
+                            decision = "invalid"
+                            null
+                        } catch (e: IllegalStateException) {
+                            if (e is CancellationException) throw e
+                            decision = "error"
+                            null
+                        }
+                    }
+                    val wallMs = SystemClock.elapsedRealtime() - start
+                    val cpuMs = Process.getElapsedCpuTime() - cpu
+                    if (warmup) return
+                    rejectedResponse?.let {
+                        Log.i("SeliaSpeakQA", "cue_deletion_rejected model=$modelId case=${trial.name} response=$it")
+                    }
+                    val exact = output == (trial.corrected ?: trial.input)
+                    val arm = if (narrow) "candidate" else "production"
+                    val group = if (trial.corrected == null) "control" else "correction"
+                    Log.i("SeliaSpeakQA", "cue_deletion model=$modelId case=${trial.name} arm=$arm group=$group " +
+                        "decision=$decision exact=$exact wall_ms=$wallMs cpu_ms=$cpuMs split=$split output=$output")
+                    if (narrow && (!exact || decision == "rejected")) failures += trial.name
+                }
+                val warmup = Trial("warmup", "en", "Pack the spoon, sorry, fork.", "Pack the fork.")
+                run(warmup, false, true)
+                run(warmup, true, true)
+                for ((index, trial) in trials.withIndex()) {
+                    val candidateFirst = index % 4 in 1..2
+                    run(trial, candidateFirst)
+                    run(trial, !candidateFirst)
+                }
+            }
+        }
+        assertTrue("Candidate failed cases $failures", failures.isEmpty())
+    }
+
+    private fun splitCueRequest(input: String, cue: String): JSONObject? {
+        val position = input.indexOf(cue)
+        require(position >= 0 && position == input.lastIndexOf(cue)) { "Probe requires one cue per fixture" }
+        val left = input.substring(0, position)
+        val right = input.substring(position + cue.length)
+        if (listOf("„“", "“”", "\"\"").any { left.endsWith(it.first()) && right.startsWith(it.last()) }) return null
+        val before = left.trimEnd().removeSuffix(",").trimEnd()
+        val after = right.removePrefix(",").trimStart()
+        return JSONObject().put("before", before)
+            .put("marker", input.substring(before.length, input.length - after.length)).put("after", after)
+    }
+
+    private fun applyCueDeletion(input: String, cue: String, raw: String): String? {
+        val fields = try {
+            parseSemanticFields(raw)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (fields.keys != setOf("remove")) return null
+        val remove = fields.getValue("remove")
+        if (remove.isEmpty()) return input
+        val start = input.indexOf(remove)
+        if (start < 0 || start != input.lastIndexOf(remove)) return null
+        val end = start + remove.length
+        if (start > 0 && !input[start - 1].isWhitespace()) return null
+        if (!remove.first().isLetterOrDigit()) return null
+        val marker = " $cue"
+        val cueStart = input.indexOf(marker)
+        if (cueStart <= start || cueStart != input.lastIndexOf(marker)) return null
+        val beforeCue = input.substring(start, cueStart)
+        if (beforeCue.any { it in ".!?\r\n" }) return null
+        val superseded = beforeCue.trimEnd().removeSuffix(",").trimEnd()
+        if (superseded.none(Char::isLetterOrDigit)) return null
+        val cueEnd = cueStart + marker.length
+        val afterCue = input.substring(cueEnd).removePrefix(",")
+        val replacement = afterCue.trimStart()
+        if (afterCue == replacement || replacement.firstOrNull()?.isLetterOrDigit() != true) return null
+        val deleteEnd = input.length - replacement.length
+        // Some replies copy only the superseded words. Include the adjacent cue without rewriting the replacement.
+        if (end !in (start + superseded.length)..(cueStart + 1) && end !in cueEnd..deleteEnd) return null
+        return input.removeRange(start, deleteEnd)
+    }
+
+    @Test
     fun preservesRepeatedPhrasesDuringBilingualCleanup() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("repeatedBilingualCleanup") == "true")
