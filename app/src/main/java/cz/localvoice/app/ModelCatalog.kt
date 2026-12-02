@@ -90,6 +90,7 @@ data class ModelSpec(
 object ModelCatalog {
     internal const val ORUKEET_MODEL_ID = "orukeet-v0-1-0-int8"
     internal const val PARAKEET_V2_MODEL_ID = "parakeet-tdt-v2-int8"
+    internal const val PARAKEET_V3_MODEL_ID = "parakeet-tdt-v3-int8"
     internal const val VOXLINGUA_MODEL_ID = "voxlingua107-ecapa-int8-lid"
     private const val VOXLINGUA_SOURCE = "https://huggingface.co/krut42/voice-lid-ecapa-voxlingua107"
     private const val VOXLINGUA_REVISION = "f050aac33e6908a2da7a74f6dde9790b79b69673"
@@ -98,6 +99,9 @@ object ModelCatalog {
     private const val FORMATTER_REVISION = "7659418dcd2c0e44ecc6da3ea92e8443e3cf0f85"
     private const val LARGE_LIVE_CLEANUP_MIN_RAM = 6L * 1_024 * 1_024 * 1_024
     const val DEFAULT_SEMANTIC_MODEL_ID = QWEN_17B_MODEL_ID
+
+    internal fun supportsRoutedParakeetPreparation(id: String?): Boolean =
+        id == PARAKEET_V2_MODEL_ID || id == PARAKEET_V3_MODEL_ID
 
     internal val formatter = ModelSpec(
         id = "horizon-punctuation-small", name = "Horizon Punctuation + Truecasing Small", family = ModelFamily.HORIZON,
@@ -428,7 +432,7 @@ object ModelCatalog {
             benchmarks = listOf(huaweiFleurs("cs", 33.16, 14.92), huaweiFleurs("en", 14.23, 14.74)),
         ),
         ModelSpec(
-            id = "parakeet-tdt-v3-int8", name = "Parakeet TDT 0.6B v3 INT8", family = ModelFamily.PARAKEET,
+            id = PARAKEET_V3_MODEL_ID, name = "Parakeet TDT 0.6B v3 INT8", family = ModelFamily.PARAKEET,
             role = ModelRole.ASR,
             languages = parakeetLanguages,
             autoLanguage = true, languageIdentification = false, streaming = false, minRamBytes = null,

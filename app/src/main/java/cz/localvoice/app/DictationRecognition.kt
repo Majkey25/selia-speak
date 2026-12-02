@@ -100,7 +100,7 @@ internal class DictationModelFiles(
 internal data class RecognitionChoice(val model: ModelSpec, val language: String?)
 
 internal val ModelSpec.supportsPreparedBatchRouting: Boolean
-    get() = id == ModelCatalog.ORUKEET_MODEL_ID || id == ModelCatalog.PARAKEET_V2_MODEL_ID
+    get() = id == ModelCatalog.ORUKEET_MODEL_ID || ModelCatalog.supportsRoutedParakeetPreparation(id)
 
 internal data class SessionRecognition(
     val choice: RecognitionChoice,

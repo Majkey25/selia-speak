@@ -1605,10 +1605,11 @@ class RecognitionModelInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val recognition = DictationRecognition(context)
-        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V2_MODEL_ID))
-        val config = SpeakConfig(activeModelId = parakeet.id, language = "en", routingEnabled = true,
+        val englishModel = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V2_MODEL_ID))
+        val czechModel = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val config = SpeakConfig(activeModelId = englishModel.id, language = "en", routingEnabled = true,
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
-            routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to parakeet.id))
+            routes = mapOf("cs" to czechModel.id, "en" to englishModel.id))
         val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark"))
         fun speech(id: String): CapturedSpeech {
             val samples = cases.single { it.name == id }.samples
@@ -1617,24 +1618,30 @@ class RecognitionModelInstrumentedTest {
         val english = speech("en-16702780028313283623.wav")
         val czech = speech("cs-17255481229945333283.wav")
         DictationModelFiles(repository::acquireVerified).use { models ->
-            val fresh = recognition.finish(config, preview = null, overflow = false, english.samples, english.bounds,
-                verifyModel = models::verify, retireLiveCleanup = { error("This replay has no text cleanup") })
-            assertEquals(RecognitionChoice(parakeet, "en"), fresh.choice)
-            assertTrue(checkNotNull(fresh.result).text.isNotBlank())
-            val changed = recognition.nativeWork.withLock {
-                recognition.openSpeechModel(fresh.choice).use { prepared ->
-                    assertEquals(fresh, recognition.finishWithOpenBatchModel(config, prepared, english, verifyDetector = models::verify))
-                    recognition.finishWithOpenBatchModel(config, prepared, czech, verifyDetector = models::verify)
+            suspend fun fresh(speech: CapturedSpeech, expected: RecognitionChoice) =
+                recognition.finish(config, preview = null, overflow = false, speech.samples, speech.bounds,
+                    verifyModel = models::verify, retireLiveCleanup = { error("This replay has no text cleanup") }).also {
+                    assertEquals(expected, it.choice)
+                    assertTrue(checkNotNull(it.result).text.isNotBlank())
                 }
+            val freshEnglish = fresh(english, RecognitionChoice(englishModel, "en"))
+            val freshCzech = fresh(czech, RecognitionChoice(czechModel, "cs"))
+            suspend fun compare(start: CapturedSpeech, initial: SessionRecognition, end: CapturedSpeech, expected: SessionRecognition) {
+                val changed = recognition.nativeWork.withLock {
+                    recognition.openSpeechModel(initial.choice).use { prepared ->
+                        assertEquals(initial, recognition.finishWithOpenBatchModel(config, prepared, start, verifyDetector = models::verify))
+                        recognition.finishWithOpenBatchModel(config, prepared, end, verifyDetector = models::verify)
+                    }
+                }
+                assertEquals(expected.choice, changed.choice)
+                assertEquals(null, changed.result)
+                val switched = recognition.finish(config, changed, overflow = false, end.samples, end.bounds,
+                    verifyModel = models::verify, detectLanguage = { error("The final route was already detected") },
+                    retireLiveCleanup = { error("This replay has no text cleanup") })
+                assertEquals(expected, switched)
             }
-            assertEquals(ModelCatalog.ORUKEET_MODEL_ID, changed.choice.model.id)
-            assertEquals("cs", changed.choice.language)
-            assertEquals(null, changed.result)
-            val switched = recognition.finish(config, changed, overflow = false, czech.samples, czech.bounds,
-                verifyModel = models::verify, detectLanguage = { error("The final route was already detected") },
-                retireLiveCleanup = { error("This replay has no text cleanup") })
-            assertEquals(changed.choice, switched.choice)
-            assertTrue(checkNotNull(switched.result).text.isNotBlank())
+            compare(english, freshEnglish, czech, freshCzech)
+            compare(czech, freshCzech, english, freshEnglish)
         }
     }
 

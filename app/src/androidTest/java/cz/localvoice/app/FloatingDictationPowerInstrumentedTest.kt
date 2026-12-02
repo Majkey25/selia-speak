@@ -2272,7 +2272,7 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
-            val initialCpu = if (fallbackPreviewProbe != null) Process.getElapsedCpuTime() else 0L
+            val initialCpu = if (fallbackPreviewProbe != null || routedCorpus) Process.getElapsedCpuTime() else 0L
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
                 routed && keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) System.currentTimeMillis() else 0
             val replayFinished = CompletableDeferred<Unit>()
@@ -2376,6 +2376,7 @@ class FloatingDictationPowerInstrumentedTest {
             } else false
             val end = if (endLabel == stopLabel) stop else automation.awaitControl(endLabel, editorMatches = hasPreview)
             val ending = SystemClock.elapsedRealtime()
+            val stopCpu = if (routedCorpus) Process.getElapsedCpuTime() else 0L
             if (delayPreviewWrite || delayFinalWrite) {
                 automation.executeAndWaitForEvent({
                     // This simulated editor responds after Selia's one-second acknowledgement deadline.
@@ -2551,9 +2552,11 @@ class FloatingDictationPowerInstrumentedTest {
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor).trim()
                     val expected = checkNotNull(routedReference)
+                    val commitCpu = Process.getElapsedCpuTime()
                     Log.i("SeliaSpeakQA", "routed_corpus fixture=$language committed=true " +
                         "any_preview=${!provisionalWords.isNullOrBlank()} stop_ms=$commitMs " +
-                        "ref_words=${expected.split(' ').size} edits=${wordEdits(expected, words)}")
+                        "ref_words=${expected.split(' ').size} edits=${wordEdits(expected, words)} " +
+                        "recording_cpu_ms=${stopCpu - initialCpu} stop_cpu_ms=${commitCpu - stopCpu}")
                 }
                 if (finalRouteChange) {
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
@@ -2684,10 +2687,13 @@ class FloatingDictationPowerInstrumentedTest {
                 "routedCorpusFixtures must list distinct filenames from the pinned manifest"
             }
             val cancelPreparedParakeet = auditArguments.getString("routedParakeetCancel") == "true"
+            val auditPreparedReplay = auditArguments.getString("routedPreparedReplayAudit") == "true"
+            require(!auditPreparedReplay || !cancelPreparedParakeet && fixtures.size == 1)
             if (cancelPreparedParakeet) {
-                require(fixtures.all { it.language == "en" } && config.routes["en"] == ModelCatalog.PARAKEET_V2_MODEL_ID)
+                require(ModelCatalog.supportsRoutedParakeetPreparation(config.routes[fixtures.first().language]))
             }
-            for ((index, case) in fixtures.withIndex()) {
+            val recordings = if (auditPreparedReplay) List(3) { fixtures.single() } else fixtures
+            for ((index, case) in recordings.withIndex()) {
                 val peak = case.samples.maxOf { kotlin.math.abs(it) }
                 require(peak > 0f)
                 val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
@@ -2695,12 +2701,34 @@ class FloatingDictationPowerInstrumentedTest {
                 val model = config.routes.getValue(case.language)
                 if (cancelPreparedParakeet && index == 0) {
                     record("prepared_parakeet_cancel", audio, cancelLabel, matches = String::isNotBlank, previewExpected = false,
-                        routingLogBeforeEnd = "prepared model=$model language=en")
+                        routingLogBeforeEnd = "prepared model=$model language=${case.language}")
                     Log.i("SeliaSpeakQA", "prepared_parakeet_cancel original_editor_restored=true")
                 }
-                record(case.name, audio, stopLabel, matches = String::isNotBlank, previewExpected = false,
-                    routedReference = case.reference.joinToString(" "),
-                    routingLogAfterEnd = "final model=$model language=${case.language}")
+                val captured = if (auditPreparedReplay) CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>() else null
+                var committed: String? = null
+                if (captured != null) {
+                    check(DictationRecognition.observeBatchAudioForTest == null)
+                    DictationRecognition.observeBatchAudioForTest = { choice, speech -> captured.complete(choice to speech) }
+                }
+                try {
+                    record(case.name, audio, stopLabel, matches = String::isNotBlank, previewExpected = false,
+                        routedReference = case.reference.joinToString(" "),
+                        routingLogAfterEnd = "final model=$model language=${case.language}",
+                        onCommittedWords = if (captured == null) null else { words -> committed = words })
+                } finally {
+                    if (captured != null) DictationRecognition.observeBatchAudioForTest = null
+                }
+                if (captured != null) {
+                    val (choice, speech) = withTimeout(5_000) { captured.await() }
+                    val recognition = DictationRecognition(context)
+                    DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+                        val fresh = checkNotNull(recognition.recognizeBatch(choice, files::verify) { speech }.result).text
+                        val matches = fresh.wordsOnly() == committed.orEmpty()
+                        Log.i("SeliaSpeakQA", "prepared_parakeet_replay fixture=${case.name} index=$index model=${choice.model.id} " +
+                            "editor_committed=${committed != null} fresh_chars=${fresh.length} editor_words_match=$matches")
+                        check(matches) { "A fresh recognizer disagreed with the editor on identical captured samples" }
+                    }
+                }
             }
             check(routedMismatches.isEmpty()) { "Routed corpus missed assignments or insertions: $routedMismatches" }
         }
