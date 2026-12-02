@@ -7185,6 +7185,38 @@ word edits in 5.51 s, 2.43 s, and 4.69 s after entry into final recognition.
 The phone had no default network and used its speaker at volume 10 of 15.
 The two settings files matched their pre-test hashes after the replay.
 
+#### Selecting models and dictating in a separate app
+
+On the offline Huawei YAL-L21 with Gboard, the test selected Orukeet and then
+Zipformer from the ordinary model library and tapped Start and Stop in a native
+editor in the separate test package. The app opened the selected model for each
+recording, as checked by its ASR file verification and the committed transcript.
+The paired replay used the same pinned `files/parakeet-en.wav` at each take.
+With the caret after `Before`, Preview 55 inserted `BeforeAsk…`. The fix inserted
+the separating space for both models, retained all 17 reference words and put
+the caret at the end. Undo restored the exact original text and caret. The JVM
+regression also checks successive unpunctuated dictations and the field length
+boundary, with URL, email, punctuation and existing spaces as controls.
+
+A separate speaker-to-microphone run on the fixed build selected both models
+from the library again. Using the same English clip at volume 10 of 15, both
+inserted all 17 reference words between the original words, preserved the
+surrounding text and passed Undo. The phone had no default network and was on
+USB power throughout both modes.
+
+Complete onboarding and accept disclosure, grant microphone access and install
+Orukeet and Zipformer. Enable the accessibility service once `manual_external
+stage=waiting_for_service` appears. Use the same command without
+`manualModelsAfterWord` to insert between words. Add `manualModelsMicrophone`
+with value `true` and audible media volume to use the speaker and microphone.
+If the Huawei leaves the service in `Binding services` after a previous
+instrumentation run, reinstall the same debug app and test APKs with the
+service off before starting the next run.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsAfterWord true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Routing with an unavailable default model
 
 On the offline Huawei, the test temporarily hid only the Moonshine default

@@ -100,27 +100,33 @@ class FieldDraftTest {
         assertNull(draft.previewWithinLimit(edited, transcript, editorLimit = 20))
     }
 
-    @Test fun successiveDictationsSeparateSentencesWithoutAccumulatingSpaces() {
+    @Test fun successiveDictationsSeparateWordsAndSentencesWithoutAccumulatingSpaces() {
         val empty = field.copy(text = "", selectionStart = 0, selectionEnd = 0)
-        val first = FieldDraft(FieldSnapshot.from(empty))
-        first.acknowledge(assertNotNull(first.replacement("Hotovo.", empty, final = true)))
-
-        val second = FieldDraft(first.expected)
-        assertTrue(second.previewExceedsLengthLimit("Hotovo.", editorLimit = 14))
-        val provisional = assertNotNull(second.replacement("Později", second.original.facts))
-        assertEquals("Hotovo. Později", provisional.text)
-        second.acknowledge(provisional)
-        val revised = assertNotNull(second.replacement("Pokračujeme.", second.expected.facts, final = true))
-        assertEquals("Hotovo. Pokračujeme.", revised.text)
-        assertEquals(revised.text.length, revised.cursor)
+        for (opening in listOf("Hotovo.", "později")) {
+            val first = FieldDraft(FieldSnapshot.from(empty))
+            first.acknowledge(assertNotNull(first.replacement(opening, empty, final = true)))
+            val second = FieldDraft(first.expected)
+            val provisional = assertNotNull(second.replacement("ráno", second.original.facts))
+            assertEquals("$opening ráno", provisional.text)
+            assertTrue(second.previewExceedsLengthLimit("ráno", editorLimit = opening.length + "ráno".length))
+            second.acknowledge(provisional)
+            val revised = assertNotNull(second.replacement("ráno zavolám", second.expected.facts, final = true))
+            assertEquals("$opening ráno zavolám", revised.text)
+            assertEquals(revised.text.length, revised.cursor)
+        }
     }
 
     @Test fun aSentenceSeparatorDoesNotChangeLiteralInputOrExistingSpaces() {
         val original = field.copy(text = "www.", selectionStart = 4, selectionEnd = 4)
-        for (variation in listOf(InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)) {
+        for (variation in listOf(InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) {
             val literal = original.copy(inputType = InputType.TYPE_CLASS_TEXT or variation)
             assertEquals("www.example", FieldDraft(FieldSnapshot.from(literal)).replacement("example", literal)?.text)
+            val name = literal.copy(text = "john")
+            assertEquals("johnsmith", FieldDraft(FieldSnapshot.from(name)).replacement("smith", name)?.text)
         }
+        val word = original.copy(text = "john")
+        assertEquals("john!", FieldDraft(FieldSnapshot.from(word)).replacement("!", word)?.text)
         val spaced = field.copy(text = "Hotovo. ", selectionStart = 8, selectionEnd = 8)
         assertEquals("Hotovo. Next", FieldDraft(FieldSnapshot.from(spaced)).replacement("Next", spaced)?.text)
     }

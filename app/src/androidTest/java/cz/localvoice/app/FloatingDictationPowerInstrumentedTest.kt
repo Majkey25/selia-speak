@@ -3303,48 +3303,6 @@ class FloatingDictationPowerInstrumentedTest {
             root
         }
 
-    private suspend fun UiAutomation.awaitControl(
-        label: String,
-        timeoutMs: Long = 30_000,
-        without: String? = null,
-        editorOwner: String = InstrumentationRegistry.getInstrumentation().targetContext.packageName,
-        editorId: String? = "android:id/custom",
-        editorMatches: (AccessibilityNodeInfo) -> Boolean = { true },
-    ): AccessibilityNodeInfo {
-        val owner = InstrumentationRegistry.getInstrumentation().targetContext.packageName
-        fun List<AccessibilityWindowInfo>.hasKeyboard() = any {
-            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !Rect().also(it::getBoundsInScreen).isEmpty
-        }
-        fun List<AccessibilityWindowInfo>.visibleControls() = asSequence()
-            .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-            .mapNotNull { it.root }
-            .filter { it.packageName?.toString() == owner && it.isVisibleToUser && it.isClickable }
-            .toList()
-
-        return checkNotNull(withTimeoutOrNull(timeoutMs) {
-            var node: AccessibilityNodeInfo?
-            do {
-                val available = windows
-                val editor = available.focusedTestEditor(editorOwner, editorId)
-                node = if (available.hasKeyboard() && editor != null && editorMatches(editor)) {
-                    val controls = available.visibleControls()
-                    if (without != null && controls.any { it.contentDescription?.toString() == without }) null
-                    else controls.firstOrNull { it.contentDescription?.toString() == label }
-                } else null
-                if (node == null) delay(100)
-            } while (node == null)
-            node
-        }) {
-            val available = windows
-            val editor = available.focusedTestEditor(editorOwner, editorId)
-            val controls = available.visibleControls()
-            "Timed out waiting for $label. " +
-                "keyboard=${available.hasKeyboard()} editor=${editor != null} editorMatches=${editor?.let(editorMatches)} " +
-                "requestedControl=${controls.any { it.contentDescription?.toString() == label }} " +
-                "excludedControl=${without != null && controls.any { it.contentDescription?.toString() == without }}"
-        }
-    }
-
     private suspend fun UiAutomation.verifyPasswordTransition(
         scenario: ActivityScenario<MainActivity>,
         owner: String,
@@ -3386,32 +3344,74 @@ class FloatingDictationPowerInstrumentedTest {
         }) { "The overlay did not become hidden. Last state: $observed" }
     }
 
-    private fun List<AccessibilityWindowInfo>.focusedTestEditor(owner: String, editorId: String? = "android:id/custom"): AccessibilityNodeInfo? =
-        asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .mapNotNull { it.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
-            .firstOrNull { it.packageName?.toString() == owner && (editorId == null || it.viewIdResourceName == editorId) &&
-                it.isVisibleToUser && it.isFocused && it.isEditable }
-
     private fun AccessibilityNodeInfo.click() {
         check(performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The floating control rejected the click" }
     }
+}
 
-    private fun UiAutomation.tap(node: AccessibilityNodeInfo) {
-        val bounds = Rect().also(node::getBoundsInScreen)
-        check(!bounds.isEmpty) { "The floating control had no touch area" }
-        tapAt(bounds.exactCenterX(), bounds.exactCenterY())
+internal suspend fun UiAutomation.awaitControl(
+    label: String,
+    timeoutMs: Long = 30_000,
+    without: String? = null,
+    editorOwner: String = InstrumentationRegistry.getInstrumentation().targetContext.packageName,
+    editorId: String? = "android:id/custom",
+    editorMatches: (AccessibilityNodeInfo) -> Boolean = { true },
+): AccessibilityNodeInfo {
+    val owner = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+    fun List<AccessibilityWindowInfo>.hasKeyboard() = any {
+        it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !Rect().also(it::getBoundsInScreen).isEmpty
     }
+    fun List<AccessibilityWindowInfo>.visibleControls() = asSequence()
+        .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+        .mapNotNull { it.root }
+        .filter { it.packageName?.toString() == owner && it.isVisibleToUser && it.isClickable }
+        .toList()
 
-    private fun UiAutomation.tapAt(x: Float, y: Float) {
-        val downTime = SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-            try {
-                event.source = InputDevice.SOURCE_TOUCHSCREEN
-                check(injectInputEvent(event, true)) { "Android rejected the floating control tap" }
-            } finally {
-                event.recycle()
-            }
+    return checkNotNull(withTimeoutOrNull(timeoutMs) {
+        var node: AccessibilityNodeInfo?
+        do {
+            val available = windows
+            val editor = available.focusedTestEditor(editorOwner, editorId)
+            node = if (available.hasKeyboard() && editor != null && editorMatches(editor)) {
+                val controls = available.visibleControls()
+                if (without != null && controls.any { it.contentDescription?.toString() == without }) null
+                else controls.firstOrNull { it.contentDescription?.toString() == label }
+            } else null
+            if (node == null) delay(100)
+        } while (node == null)
+        node
+    }) {
+        val available = windows
+        val editor = available.focusedTestEditor(editorOwner, editorId)
+        val controls = available.visibleControls()
+        "Timed out waiting for $label. " +
+            "keyboard=${available.hasKeyboard()} editor=${editor != null} editorMatches=${editor?.let(editorMatches)} " +
+            "requestedControl=${controls.any { it.contentDescription?.toString() == label }} " +
+            "excludedControl=${without != null && controls.any { it.contentDescription?.toString() == without }}"
+    }
+}
+
+internal fun List<AccessibilityWindowInfo>.focusedTestEditor(owner: String, editorId: String? = "android:id/custom"): AccessibilityNodeInfo? =
+    asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        .mapNotNull { it.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
+        .firstOrNull { it.packageName?.toString() == owner && (editorId == null || it.viewIdResourceName == editorId) &&
+            it.isVisibleToUser && it.isFocused && it.isEditable }
+
+internal fun UiAutomation.tap(node: AccessibilityNodeInfo) {
+    val bounds = Rect().also(node::getBoundsInScreen)
+    check(!bounds.isEmpty) { "The floating control had no touch area" }
+    tapAt(bounds.exactCenterX(), bounds.exactCenterY())
+}
+
+private fun UiAutomation.tapAt(x: Float, y: Float) {
+    val downTime = SystemClock.uptimeMillis()
+    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+        try {
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            check(injectInputEvent(event, true)) { "Android rejected the floating control tap" }
+        } finally {
+            event.recycle()
         }
     }
 }

@@ -34,8 +34,9 @@ class ExternalEditorActivity : Activity() {
         val first = EditText(this).apply {
             id = android.R.id.custom
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            setText("Before After")
-            setSelection(7)
+            val afterWord = intent.getBooleanExtra(APPEND_TO_WORD, false)
+            setText(if (afterWord) "Before" else "Before After")
+            setSelection(if (afterWord) length() else 7)
             if (intent.getBooleanExtra(DEFER_CLEANED_TEXT, false)) {
                 accessibilityDelegate = PendingCleanupWrite()
             }
@@ -134,6 +135,7 @@ class ExternalEditorActivity : Activity() {
 
     companion object {
         const val WEB_EDITOR_KIND = "web_editor_kind"
+        const val APPEND_TO_WORD = "append_to_word"
         const val CLOSE_FIXTURE = "close_fixture"
         const val DEFER_CLEANED_TEXT = "defer_cleaned_text"
         const val CLEANED_TEXT_PENDING = "Cleaned text pending"

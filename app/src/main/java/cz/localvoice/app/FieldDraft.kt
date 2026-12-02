@@ -59,9 +59,10 @@ class FieldDraft(val original: FieldSnapshot) {
     private fun needsPrefixSpace(text: String): Boolean {
         val field = original.facts
         val caret = field.selectionStart
-        if (caret == 0 || caret != field.text.length || text.isEmpty() ||
-            !endsSentence(field.text.codePointBefore(caret)) || !isLatinLetter(text.codePointAt(0)) ||
+        if (caret == 0 || caret != field.text.length || text.isEmpty() || !isLatinLetter(text.codePointAt(0)) ||
             field.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        val previous = field.text.codePointBefore(caret)
+        if (!endsSentence(previous) && !isLatinLetter(previous)) return false
         return when (field.inputType and InputType.TYPE_MASK_VARIATION) {
             InputType.TYPE_TEXT_VARIATION_NORMAL, InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
             InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT -> true

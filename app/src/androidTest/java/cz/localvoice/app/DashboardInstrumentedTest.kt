@@ -1,13 +1,17 @@
 package cz.localvoice.app
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.provider.Settings
 import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -44,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
@@ -176,6 +181,120 @@ class DashboardInstrumentedTest {
         ui.onNodeWithText(text(R.string.back)).performClick()
         ui.onNodeWithText(text(R.string.hide_advanced)).assertExists()
         ui.onNodeWithText(text(R.string.routing_title)).assertExists()
+    }
+
+    @Test fun manualModelSelectionsDictateIntoAnExternalEditor() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("manualModelsExternal") == "true")
+        val acoustic = args.getString("manualModelsMicrophone") == "true"
+        val afterWord = args.getString("manualModelsAfterWord") == "true"
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val owner = instrumentation.context.packageName
+        check(owner != context.packageName)
+        check(UserSettings.isOnboardingDone(context) && UserSettings.accessibilityDisclosureAccepted(context))
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        if (acoustic) requireAudibleMicrophoneFixture()
+        val repository = ModelRepository(context)
+        val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming").map {
+            checkNotNull(ModelCatalog.byId(it)).also { model -> check(repository.isInstalled(model)) { "Install ${model.name}" } }
+        }
+        val audio = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = prefs.getString(key, null)
+        val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra(ExternalEditorActivity.APPEND_TO_WORD, afterWord)
+        try {
+            SpeakSettings.save(context, SpeakConfig(activeModelId = models.last().id, language = "en", enabled = true))
+            ui.activityRule.scenario.recreate()
+            openDashboard()
+            openLibrary()
+            for (model in models) {
+                selectInstalledModel(model)
+                ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == model.id }
+                val selected = SpeakSettings.load(context)
+                check(selected.enabled && !selected.routingEnabled && !selected.semanticEnabled)
+                context.startActivity(editor)
+                val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+                val info = automation.serviceInfo
+                val flags = info.flags
+                try {
+                    info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                        AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                    automation.serviceInfo = info
+                    Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service model=${model.id}")
+                    runBlocking(Dispatchers.Default) {
+                        exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord)
+                    }
+                } finally {
+                    info.flags = flags
+                    automation.serviceInfo = info
+                    context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
+                    ui.waitUntil(10_000) { ui.activityRule.scenario.state == Lifecycle.State.RESUMED }
+                }
+            }
+        } finally {
+            val writes = ui.activity.lifecycleScope.coroutineContext.job
+            ui.activityRule.scenario.close()
+            runBlocking { writes.join() }
+            check(prefs.edit().putString(key, original).commit() && prefs.getString(key, null) == original)
+        }
+    }
+
+    private suspend fun exerciseExternalModel(
+        automation: UiAutomation, context: Context, owner: String, model: ModelSpec, audio: FloatArray,
+        acoustic: Boolean, afterWord: Boolean,
+    ) {
+        val start = context.getString(R.string.dictation_start)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val original = if (afterWord) "Before" else "Before After"
+        val caret = if (afterWord) original.length else original.indexOf("After")
+        fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
+            field.textSelectionStart == caret && field.textSelectionEnd == caret
+        val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorMatches = ::restored)
+        val verified = ConcurrentLinkedQueue<String>()
+        val observe: (ModelSpec, Boolean) -> Unit = { spec, _ -> if (spec.role == ModelRole.ASR) verified.add(spec.id) }
+        val pcm = publicFixturePcm16(audio)
+        val finished = CompletableDeferred<Unit>()
+        var offset = 0
+        val supply: (ShortArray) -> Unit = { chunk ->
+            val count = minOf(chunk.size, pcm.size - offset)
+            pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+            chunk.fill(0, fromIndex = count)
+            offset += count
+            if (offset == pcm.size) finished.complete(Unit)
+        }
+        check(ModelRepository.observeVerificationForTest == null)
+        ModelRepository.observeVerificationForTest = observe
+        try {
+            if (!acoustic) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
+            automation.tap(ready)
+            val stop = context.getString(R.string.dictation_finish)
+            automation.awaitControl(stop, editorOwner = owner)
+            if (acoustic) playPublicFixture(audio)
+            else withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000) { finished.await() }
+            automation.tap(automation.awaitControl(stop, editorOwner = owner))
+            val revert = automation.awaitControl(undo, editorOwner = owner)
+            val field = checkNotNull(automation.windows.focusedTestEditor(owner))
+            val actual = field.text.toString()
+            val selectionStart = field.textSelectionStart
+            val selectionEnd = field.textSelectionEnd
+            automation.tap(revert)
+            automation.awaitControl(start, editorOwner = owner, editorMatches = ::restored)
+            assertTrue("${model.name} must separate the preceding word from dictation: '$actual'", actual.startsWith("Before "))
+            val suffix = if (afterWord) "" else " After"
+            assertTrue("${model.name} must preserve the text after the caret: '$actual'", actual.endsWith(suffix))
+            assertEquals(ENGLISH_REFERENCE.wordsOnly(), actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly())
+            assertEquals(actual.length - suffix.length, selectionStart)
+            assertEquals(selectionStart, selectionEnd)
+            assertEquals("Verified ASR files during this recording", setOf(model.id), verified.toSet())
+            Log.i("SeliaSpeakQA", "manual_external model=${model.id} acoustic=$acoustic after_word=$afterWord words=17 undo=true")
+        } finally {
+            VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)
+            ModelRepository.observeVerificationForTest = null
+        }
     }
 
     @Test fun savedModelSelectionsAndLanguageRoutesDriveNativeDictation() {
