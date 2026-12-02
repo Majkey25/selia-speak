@@ -101,6 +101,42 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun replacingEarlierTextWithOnlyNewSpeechRequiresReview() = runBlocking<Unit> {
+        val prior = "Termín platby jsme ověřili."
+        val spoken = "Těch 900 korun neposílej, promiň, účet je zablokovaný."
+        val longDraft = "Earlier sentence. ".repeat(100) + prior
+        data class Case(val draft: String, val input: String, val response: String, val review: Boolean)
+        val cases = listOf(
+            Case(prior, spoken, spoken, true),
+            Case(longDraft, spoken, spoken.removeSuffix("."), true),
+            Case("Fotky ještě vytisknu.", "Výlet naplánuj na pondělí, vlastně na středu po obědě.",
+                "Výlet naplánuj na středu po obědě.", true),
+            Case("The invoice is already paid.",
+                "The next sentence should say the parcels are late. Replace only that sentence with The parcels have arrived.",
+                "The parcels have arrived.", true),
+            Case("Tuesday.", "Monday.", "Monday.", true),
+            Case("DŮLEŽITÉ!", "Sejdeme se v pátek.", "Pátek.", true),
+            Case("The meeting is on Monday.", "Actually on Tuesday.", "The meeting is on Tuesday.", false),
+            Case("Tuesday.", "Actually Monday.", "Monday.", true),
+            Case("The meeting is at eight. Bring the receipt.", "Actually at nine. Pack the keys.",
+                "The meeting is at nine. Bring the receipt. Pack the keys.", false),
+        )
+        for (case in cases) {
+            var requiresReview = false
+            var calls = 0
+            val result = SemanticDraft.edit(case.draft, case.input, "auto",
+                previousInputChunk = "${case.draft} ", onShorteningChanged = { requiresReview = it }) {
+                calls++
+                JSONObject().put("op", "replace_tail").put("text", case.response).toString()
+            }
+            val prefix = case.draft.take(SemanticDraft.request(case.draft, case.input, "auto").tailStart)
+            assertEquals(prefix + case.response, result)
+            assertEquals(case.review, requiresReview, case.input)
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test
     fun appendPreservesWholeRepeatedSentencesWhenNothingElseChanged() = runBlocking<Unit> {
         val english = "Close the door, please."
         val czech = "Klíče zůstanou v kuchyni."

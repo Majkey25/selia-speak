@@ -57,7 +57,8 @@ class SemanticModelInstrumentedTest {
     fun comparesRetainedSpeechAfterSpokenCorrections() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         val verifyAppendEcho = args.getString("retainedSpeechAppendEcho") == "true"
-        assumeTrue(args.getString("retainedSpeechProbe") == "true" || verifyAppendEcho)
+        val inspectTailLoss = args.getString("retainedSpeechTailLoss") == "true"
+        assumeTrue(args.getString("retainedSpeechProbe") == "true" || verifyAppendEcho || inspectTailLoss)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val modelId = args.getString("semanticModel", "qwen3-06b-editing")
@@ -125,6 +126,46 @@ class SemanticModelInstrumentedTest {
                         }
                     }
                     assertEquals(trial.expected, edited)
+                    return@engineRun
+                }
+                if (inspectTailLoss) {
+                    require(modelId == "qwen3-17b-editing")
+                    val tailLoss = trials.filter { it.name in setOf("cs_negation", "cs_location", "cs_natural_restart") } +
+                        listOf(
+                            Trial("en_scoped_restart", "en", "The invoice is already paid.",
+                                "The next sentence should say the parcels are late. Replace only that sentence with The parcels have arrived."),
+                            Trial("cs_scoped_restart_auto", "", "Faktura už je zaplacená.",
+                                "Teď napiš, že kurýr dorazí v pátek. Změň jen tuto větu na Kurýr dorazí v sobotu."),
+                        )
+                    val controls = listOf(
+                        Trial("en_prior_correction", "en", "The meeting is on Monday.", "Actually on Tuesday."),
+                        Trial("cs_prior_correction", "cs", "Pošlu ti fakturu v pátek.", "Oprava, ve čtvrtek."),
+                        Trial("en_short_correction", "en", "Tuesday.", "Actually Monday."),
+                        Trial("cs_keep_prior", "cs", "Zaplatím po dodání.", "Pošli mi adresu kanceláře."),
+                    )
+                    val expectedControls = mapOf(
+                        "en_prior_correction" to "The meeting is on Tuesday.",
+                        "cs_prior_correction" to "Pošlu ti fakturu v čtvrtek.",
+                        "cs_keep_prior" to controls.last().expected,
+                    )
+                    val mismatches = mutableListOf<String>()
+                    for (trial in tailLoss + controls) {
+                        var review = false
+                        var calls = 0
+                        val edited = SemanticDraft.edit(trial.draft, trial.spoken, trial.language,
+                            previousInputChunk = "${trial.draft} ", onShorteningChanged = { review = it }) { request ->
+                            engine.createConversation(production).use { it.generateText(request) }.also {
+                                calls++
+                                Log.i("SeliaSpeakQA", "retained_tail_loss case=${trial.name} call=$calls response=$it")
+                            }
+                        }
+                        Log.i("SeliaSpeakQA", "retained_tail_loss case=${trial.name} calls=$calls review=$review output=$edited")
+                        val expected = expectedControls[trial.name]
+                        if (review != (trial in tailLoss) || expected != null && edited != expected || calls != 1) {
+                            mismatches += trial.name
+                        }
+                    }
+                    assertTrue("Unexpected tail replacement results for $mismatches", mismatches.isEmpty())
                     return@engineRun
                 }
 

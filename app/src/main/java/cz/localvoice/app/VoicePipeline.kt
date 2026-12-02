@@ -442,10 +442,16 @@ object SemanticDraft {
         }
         fun applyEdit(fields: Map<String, String>): String {
             val op = fields.getValue("op")
-            if (op != "append") {
-                return apply(editRequest, fields).also { if (op == "replace_draft") onShorteningChanged(false) }
-            }
             val edited = fields.getValue("text")
+            if (op != "append") {
+                return apply(editRequest, fields).also {
+                    if (op == "replace_draft") onShorteningChanged(false)
+                    if (op == "replace_tail") {
+                        val tail = previousDraft.substring(editRequest.tailStart)
+                        if (tail.isNotBlank() && copiesNewSpeech(spokenInput, edited)) onShorteningChanged(true)
+                    }
+                }
+            }
             if (dropsOnlyRepeatedSentences(spokenInput, edited)) {
                 return apply(editRequest, fields + ("text" to spokenInput.trim()), separateAppend = !contiguousChunk)
             }
@@ -477,6 +483,22 @@ object SemanticDraft {
             "Local editing could not confirm the draft replacement"
         }
         return applyEdit(if (echoedInput) confirmed else first)
+    }
+
+    private fun copiesNewSpeech(spoken: String, proposal: String): Boolean {
+        if (proposal.isBlank()) return false
+        if (spoken.trim() == proposal.trim()) return true
+        val source = transcriptWord.findAll(spoken).map { it.value }.toList()
+        val kept = transcriptWord.findAll(proposal).map { it.value }.toList()
+        if (kept.isEmpty()) return false
+        // A tail made entirely from the new passage can erase an earlier thought.
+        var index = 0
+        for (word in source) {
+            if (!word.equals(kept[index], ignoreCase = true)) continue
+            index++
+            if (index == kept.size) return true
+        }
+        return false
     }
 
     // An ordinary append must keep repeated sentences unless the edit changes other dictated text.

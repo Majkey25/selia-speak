@@ -519,3 +519,37 @@ guard preserves deliberate repetition and an edited append.
 ```powershell
 adb -s DEVICE shell am instrument -w -e retainedSpeechAppendEcho true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesRetainedSpeechAfterSpokenCorrections' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+### Keeping earlier dictation when a replacement uses only new words
+
+The longer Qwen model used `replace_tail` in all three Czech cases that
+lost the earlier sentence. Two responses repeated the new passage exactly.
+The third kept the corrected date and omitted the obsolete wording. In all
+three, the replacement contained only words from the new passage.
+
+Preview 60 marks such nonempty tail replacements for review when their
+words appear in the new passage in the same order. The check allows differences
+in casing, punctuation and omitted words. Selia keeps the full recognized
+dictation and offers **Use shorter edit**. A complete replacement of one
+previous word also needs confirmation if the result only uses words from
+the new speech. Proposals that introduce different words can escape this
+check, and it does not assess the correctness of recognition.
+
+The offline Huawei used the same Qwen3 1.7B GPU model before and after the
+change. The native operation and text matched on all seven paired inputs.
+All three reproduced Czech losses and two additional Czech and English
+invoice cases entered review on the candidate. Corrections to the Czech
+invoice date and English meeting date, plus an ordinary append, produced
+the exact expected text without review. The one-word control
+kept its prior wording and echoed the correction request in both builds.
+All nine candidate requests used one native generation each.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e retainedSpeechTailLoss true -e semanticModel qwen3-17b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesRetainedSpeechAfterSpokenCorrections' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+A separate editor replay on the same device injected a review-required
+proposal after recognition. It observed the complete recognized text in
+the field, applied the shorter text only on tap, and restored the original
+text and selection with Undo. The model comparison supplied text directly.
+The editor replay used pinned PCM and USB power.

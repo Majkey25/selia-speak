@@ -614,7 +614,7 @@ private fun orukeetInteriorGap(samples: FloatArray, timestamps: FloatArray): Int
     return gap?.takeIf { hasOrukeetEdgeActivity(samples, it) }
 }
 
-private val transcriptWord = Regex("[\\p{L}\\p{M}\\p{N}]+")
+internal val transcriptWord = Regex("[\\p{L}\\p{M}\\p{N}]+")
 
 internal fun addOrukeetInteriorWords(primary: String, retry: String): String? {
     if (retry.length > LocalRecognizer.MAX_TRANSCRIPT_CHARS) return null
