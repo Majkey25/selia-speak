@@ -800,8 +800,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         running: DictationSession?,
         focusedField: () -> AccessibilityNodeInfo?,
         timeout: AckTimeout = AckTimeout.REJECT,
+        onAccepted: (() -> Unit)? = null,
     ): DraftWrite {
         if (!requestWrite(write, node, current)) return DraftWrite.REFUSED
+        onAccepted?.invoke()
         running?.pendingWrite = write
         return try {
             val applied = withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
@@ -1656,13 +1658,18 @@ class VoiceAccessibilityService : AccessibilityService() {
         val before = saved.before.facts
         val write = PendingFieldWrite(FieldDraft(saved.after), replacement?.text ?: before.text,
             replacement?.cursor ?: before.selectionStart, replacement?.cursor ?: before.selectionEnd)
-        hideUndo(clearSnapshot = true)
+        if (useRaw) hideUndo(clearSnapshot = true)
         rollbackJob = scope.launch {
-            if (!node.refresh()) return@launch
-            val fresh = node.toFacts(excluded) ?: return@launch
-            if (!FieldTargetPolicy.isFresh(saved.after, fresh)) return@launch
+            val fresh = node.takeIf { it.refresh() }?.toFacts(excluded)
+            if (fresh == null || !FieldTargetPolicy.isFresh(saved.after, fresh)) {
+                resetTargetState()
+                return@launch
+            }
             val timeout = if (useRaw) AckTimeout.SETTLE_FOR_ROLLBACK else AckTimeout.REJECT
-            val applied = applyFieldWrite(write, node, fresh, excluded, null, { focusedEditable() }, timeout) == DraftWrite.APPLIED
+            val applied = applyFieldWrite(write, node, fresh, excluded, null, { focusedEditable() }, timeout) {
+                // A refusal leaves the same Undo available until its original deadline.
+                if (!useRaw) hideUndo(clearSnapshot = true)
+            } == DraftWrite.APPLIED
             if (!applied) {
                 if (useRaw) restoreDraft(write.draft)
                 toast(getString(when {

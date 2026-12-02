@@ -2655,7 +2655,22 @@ class FloatingDictationPowerInstrumentedTest {
                     val undo = automation.awaitControl(undoLabel, editorMatches = {
                         insertedWords(it).trim() == LOOPBACK_ENGLISH_REFERENCE
                     })
-                    automation.tap(undo)
+                    if (auditArguments.getString("rejectFirstUndo") == "true") {
+                        val committed = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                        val text = committed.text.toString()
+                        val caret = committed.textSelectionEnd
+                        automation.executeAndWaitForEvent({
+                            context.startActivity(Intent(editorIntent).putExtra(OverlayPowerEditorActivity.REJECT_WRITE, true))
+                        }, { it.announces(OverlayPowerEditorActivity.REJECT_WRITE) }, 5_000).recycle()
+                        automation.executeAndWaitForEvent({ automation.tap(undo) }, {
+                            it.announces(OverlayPowerEditorActivity.WRITE_REJECTED)
+                        }, 5_000).recycle()
+                        val retry = automation.awaitControl(undoLabel, timeoutMs = 3_000, editorMatches = {
+                            it.text.toString() == text && it.textSelectionStart == caret && it.textSelectionEnd == caret
+                        })
+                        Log.i("SeliaSpeakQA", "undo_refusal stage=retry_available committed_text_and_caret=true")
+                        automation.tap(retry)
+                    } else automation.tap(undo)
                 }
             }
             playback.await()

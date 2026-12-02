@@ -6837,6 +6837,22 @@ single acoustic replays in the debug editor on the Huawei.
 Fixed debug app SHA-256
 `423d54472d3c027093b0867c990933501a0fb35a726e1addac9b37ac96f3f36c`.
 
+#### Retrying Undo after an editor refuses the write
+
+On the offline Huawei YAL-L21 with USB power, Zipformer inserted all 17
+English reference words from the speaker fixture. The editor refused
+the first Undo write. Preview 52's source build removed Undo while the
+inserted text and caret still matched. The updated build kept the action
+available and the second tap restored the original text and caret. An
+accepted write consumes Undo before waiting for its acknowledgement.
+An immediate refusal keeps the original eight-second deadline and
+rechecks the field.
+
+This test uses the same pinned English WAV, VoxLingua and Zipformer as
+the delayed preview check. Add `-e rejectFirstUndo true` to that command
+and omit `stopDuringLatePreview`. Debug app SHA-256
+`f0173d03505e807b039dfd9618cbbcbaa91d436187a39b64bbeb0c486cc32151`.
+
 #### A final editor write after its acknowledgement deadline
 
 The Huawei replayed the pinned English fixture through its speaker and
@@ -8706,6 +8722,9 @@ For eligible Chromium fields without an input type, Selia Speak shows
 the transcript after Stop with an explicit Copy action. Typed text inputs
 still receive direct writes. The test dismisses the Copy dialog without
 changing the clipboard and checks the original field value and markup.
+Chromium dispatches the accessibility paste action through WebContents,
+where it uses the current focus. A preflight node check cannot bind that
+paste to the inspected DOM field. [Chromium accessibility paste](https://chromium.googlesource.com/chromium/src/+/d514cf2f545b94f6d1f46fab1b957b9b66582429/content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java#1096)
 
 | Editor and spoken language | Result | Word edits | Stop to result |
 | --- | --- | ---: | ---: |
