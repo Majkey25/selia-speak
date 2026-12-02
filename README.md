@@ -165,6 +165,9 @@ beside **Undo** for eight seconds. **Use original transcript** restores
 the recognized wording if it fits the same unchanged field. Otherwise,
 **Copy original** copies the recognized speech and leaves the field intact.
 **Undo** can still restore the field as it was before dictation.
+If cleanup removes most of a long passage, Selia keeps the recognized
+transcript in the field. **Use shorter edit** applies the proposed text
+while the field still matches.
 Copy requires an explicit action and shares text with the system clipboard.
 
 [Privacy, terms, and deletion](https://majkey25.github.io/selia-speak/).

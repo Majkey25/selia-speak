@@ -76,6 +76,31 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun majorAppendLossFlagsAnEditForReview() = runBlocking<Unit> {
+        val previous = "Earlier draft."
+        val passage = "The key to the cellar is now in the second drawer by the kitchen door. " +
+            "The spare bulbs are still on the shelf above the old toolbox in the garage. " +
+            "The red bicycle stays in the shed while the back wheel is being repaired."
+        val shortened = "The red bicycle stays in the shed."
+        val proposal = JSONObject().put("op", "append").put("text", shortened).toString()
+        var requiresReview = false
+        val result = SemanticDraft.edit(previous, passage, "en", onShorteningChanged = { requiresReview = it }) { proposal }
+        assertTrue(requiresReview)
+        assertEquals("$previous $shortened", result)
+
+        val slightlyEdited = passage.replace("old toolbox", "toolbox")
+        val harmless = SemanticDraft.edit(previous, passage, "en", onShorteningChanged = {
+            error("A small edit should not require review")
+        }) { JSONObject().put("op", "append").put("text", slightlyEdited).toString() }
+        assertEquals("$previous $slightlyEdited", harmless)
+
+        val replaced = SemanticDraft.edit(result, "Discard all of that and write Ready.", "en",
+            onShorteningChanged = { requiresReview = it }) { """{"op":"replace_draft","text":"Ready"}""" }
+        assertEquals("Ready", replaced)
+        assertFalse(requiresReview)
+    }
+
+    @Test
     fun appendPreservesWholeRepeatedSentencesWhenNothingElseChanged() = runBlocking<Unit> {
         val english = "Close the door, please."
         val czech = "Klíče zůstanou v kuchyni."

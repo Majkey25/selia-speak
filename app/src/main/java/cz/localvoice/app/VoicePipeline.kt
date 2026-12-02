@@ -365,6 +365,7 @@ data class SemanticDraftRequest(val previousDraft: String, val tailStart: Int, v
 
 object SemanticDraft {
     private const val CHUNK_BYTES = 1_000
+    private const val MIN_LENGTH_FOR_SHORTENING_CHECK = 160
 
     fun request(previousDraft: String, spokenInput: String, language: String): SemanticDraftRequest {
         require(previousDraft.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS) { "Dictation text exceeds the supported limit" }
@@ -404,6 +405,7 @@ object SemanticDraft {
     internal suspend fun edit(
         previousDraft: String, spokenInput: String, language: String,
         previousInputChunk: String? = null,
+        onShorteningChanged: (Boolean) -> Unit = {},
         generate: suspend (String) -> String,
     ): String {
         val editRequest = request(previousDraft, spokenInput, language)
@@ -424,11 +426,19 @@ object SemanticDraft {
             }
         }
         fun applyEdit(fields: Map<String, String>): String {
-            val preserved = if (fields.getValue("op") == "append" &&
-                dropsOnlyRepeatedSentences(spokenInput, fields.getValue("text"))) {
-                fields + ("text" to spokenInput.trim())
-            } else fields
-            return apply(editRequest, preserved, separateAppend = !contiguousChunk)
+            val op = fields.getValue("op")
+            if (op != "append") {
+                return apply(editRequest, fields).also { if (op == "replace_draft") onShorteningChanged(false) }
+            }
+            val edited = fields.getValue("text")
+            if (dropsOnlyRepeatedSentences(spokenInput, edited)) {
+                return apply(editRequest, fields + ("text" to spokenInput.trim()), separateAppend = !contiguousChunk)
+            }
+            val spokenLength = spokenInput.trim().length
+            if (spokenLength >= MIN_LENGTH_FOR_SHORTENING_CHECK && edited.trim().length * 2 < spokenLength) {
+                onShorteningChanged(true)
+            }
+            return apply(editRequest, fields, separateAppend = !contiguousChunk)
         }
         if (previousDraft.isEmpty() || first.getValue("op") != "replace_draft") {
             return applyEdit(first)
@@ -451,7 +461,7 @@ object SemanticDraft {
             (if (echoedInput) confirmedText.isNotBlank() else sameReplacement)) {
             "Local editing could not confirm the draft replacement"
         }
-        return apply(editRequest, if (echoedInput) confirmed else first)
+        return applyEdit(if (echoedInput) confirmed else first)
     }
 
     // An ordinary append must keep repeated sentences unless the edit changes other dictated text.
@@ -602,11 +612,15 @@ internal suspend fun Conversation.generateText(
     }
 }
 
+internal class ShortenedDictation(val proposal: String) : IllegalStateException("Cleanup substantially shortened the dictation")
+
 class SemanticEngine(
     private val context: Context,
     private val model: ModelSpec = ModelCatalog.semanticModels.first(),
 ) {
-    private data class EditedPrefix(val chunks: List<String>, val language: String, val text: String)
+    private data class EditedPrefix(
+        val chunks: List<String>, val language: String, val text: String, val shortened: Boolean,
+    )
 
     private val nativeLock = Mutex()
     private var lease: AutoCloseable? = null
@@ -636,19 +650,22 @@ class SemanticEngine(
                 editedPrefix = previous
                 val startedOnCpu = cpuOnly
                 var draft = previous?.text.orEmpty()
+                var shortened = previous?.shortened == true
                 for (index in (previous?.chunks?.size ?: 0)..chunks.lastIndex) {
                     coroutineContext.ensureActive()
                     val chunk = chunks[index]
                     if (chunk.isBlank()) continue
                     draft = editChunk(
                         draft, chunk, language, checkpoint, previousInputChunk = chunks.getOrNull(index - 1),
+                        onShorteningChanged = { shortened = it },
                     )
                     // The last chunk can grow or gain context in the next hypothesis.
                     if (index < chunks.lastIndex && cpuOnly == startedOnCpu) {
-                        editedPrefix = EditedPrefix(chunks.take(index + 1), language, draft)
+                        editedPrefix = EditedPrefix(chunks.take(index + 1), language, draft, shortened)
                     }
                     checkpoint()
                 }
+                if (shortened) throw ShortenedDictation(draft)
                 draft
             }
         }
@@ -663,10 +680,11 @@ class SemanticEngine(
     private suspend fun editChunk(
         previousDraft: String, newTranscript: String, language: String, checkpoint: () -> Unit,
         previousInputChunk: String? = null,
+        onShorteningChanged: (Boolean) -> Unit = {},
     ): String {
         requireWorkerThread()
         val text = withCpuRetry {
-            SemanticDraft.edit(previousDraft, newTranscript, language, previousInputChunk) { json ->
+            SemanticDraft.edit(previousDraft, newTranscript, language, previousInputChunk, onShorteningChanged) { json ->
                 coroutineContext.ensureActive()
                 checkpoint()
                 val activeEngine = getEngine()

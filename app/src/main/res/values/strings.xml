@@ -234,6 +234,7 @@
     <string name="unsupported_field">Dictation is blocked in this field.</string>
     <string name="undo_last_insertion">Undo the last insertion</string>
     <string name="use_raw_transcript">Use original transcript</string>
+    <string name="use_shortened_edit">Use shorter edit</string>
     <string name="cancel_recording">Cancel recording</string>
     <string name="recording_cancelled">Recording cancelled.</string>
     <string name="copy_result_title">Copy the dictation result?</string>
@@ -257,6 +258,7 @@
     <string name="dictation_undo_blocked">The field changed, so undo was blocked.</string>
     <string name="dictation_undo_failed">Undo was incomplete. Check the text and cursor.</string>
     <string name="dictation_raw_failed">Could not restore the original transcript. Check the text and cursor.</string>
+    <string name="dictation_shortened_failed">Could not insert the shorter edit. Check the text and cursor.</string>
     <string name="dictation_route_failed">Language unclear. Try speaking longer or enable automatic fallback.</string>
     <string name="dictation_route_unconfigured">The detector selected %1$s. Check your language routes in Advanced settings.</string>
     <string name="dictation_route_model_missing">The %1$s model for %2$s is unavailable. Check it in Models.</string>

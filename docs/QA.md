@@ -6292,6 +6292,43 @@ The test APK SHA-256 values were
 and `13c991ed79f169fdb523a97713199189c5acc3836d7e7212f99f74a504fe6160`,
 respectively.
 
+#### Keeping a long transcript when cleanup proposes a large cut
+
+An `append` that removes more than half of a chunk with at least 160
+trimmed characters needs review. This compares sizes and does not infer a
+command. The service leaves the recognized text intact during preview.
+At Stop it inserts the original and offers **Use shorter edit** for the
+same unchanged field. A field that cannot accept the original offers
+explicit Copy choices. Confirmed whole-draft replacements clear review
+flags from earlier chunks.
+
+An earlier prototype let Qwen approve a large cut in a second conversation.
+On the Huawei, the prototype still returned 341 characters for the same
+963-character passage. When supplied five shortened proposals, it approved
+all five, including two reported-dialogue controls. The app does not use this
+second inference.
+
+The offline, USB-powered Huawei editor test replayed the pinned English
+PCM and supplied a deterministic shorter cleanup result. It verified that
+the editor kept the recognized words until a physical tap on **Use shorter
+edit**. Undo restored the surrounding text and the selected range at offsets
+`7..15`. The app and test APK SHA-256 values were
+`de2aaa489f7a90514c2cbed0ca0c69a3331349c15415dd83af7803057a7c6793`
+and `f33d9f7f13083e7d0417860fe29279b07fd9801bf0c7ef7cf72d2ac5cc3bd478`.
+The editor test used PCM replay, while the separate native test supplied text.
+The native Qwen3 1.7B run flagged the 341-character proposal from the
+963-character passage after 51.991 seconds on the loaded engine. It also
+passed the Czech literal `/stop`, English literal `#desk-2`, and Czech reset
+controls without opening a review choice. This guards the demonstrated cut.
+It does not measure small omissions or improve word-choice accuracy.
+
+With the staged English WAV from the original-transcript editor test, run:
+
+```powershell
+adb -s DEVICE shell am instrument -w -e shortenedCleanupOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsFullTranscriptUntilTheUserChoosesTheShorterEdit' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e cleanupShorteningGuard true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#keepsLongDictationWhenCleanupOmitsItsOpening' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Contextual cleanup through the floating microphone
 
 The opt-in editor test replays the same synthetic Czech WAV twice through the

@@ -113,6 +113,46 @@ class SemanticModelInstrumentedTest {
     }
 
     @Test
+    fun keepsLongDictationWhenCleanupOmitsItsOpening() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("cleanupShorteningGuard") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val model = ModelCatalog.semanticModels.single { it.id == args.getString("semanticModel", "qwen3-17b-editing") }
+        val passage = "${longCzechCleanupPrefix()} Na závěr pošlu krátkou zprávu."
+        val cases = listOf(
+            Triple(passage, "cs", passage),
+            Triple("Napiš doslova \"/stop\".", "cs", "/stop"),
+            Triple("Write down exactly \"#desk-2\".", "en", "#desk-2"),
+            Triple("Původní verzi smaž a začni znovu jen slovem hotovo.", "cs", "hotovo"),
+        )
+        val failures = mutableListOf<Int>()
+        checkNotNull(repository.acquireVerified(model)).use {
+            SemanticEngine(context, model).use { engine ->
+                engine.prepare()
+                for ((index, case) in cases.withIndex()) {
+                    val (input, language, expected) = case
+                    val started = SystemClock.elapsedRealtime()
+                    var reviewRequired = false
+                    val output = try {
+                        engine.editSession(input, language)
+                    } catch (review: ShortenedDictation) {
+                        reviewRequired = true
+                        review.proposal
+                    }
+                    val matched = if (index == 0) reviewRequired && output.isNotBlank() && output.length * 2 < input.length
+                    else !reviewRequired && output == expected
+                    Log.i("SeliaSpeakQA", "cleanup_shortening case=$index model=${model.id} " +
+                        "input_chars=${input.length} output_chars=${output.length} review=$reviewRequired passed=$matched " +
+                        "wall_ms=${SystemClock.elapsedRealtime() - started}")
+                    if (!matched) failures += index
+                }
+            }
+        }
+        assertTrue("Unexpected cleanup output for cases $failures", failures.isEmpty())
+    }
+
+    @Test
     fun comparesCleanupEngineReuseAcrossDictations() = runBlocking<Unit>(Dispatchers.Default) {
         val mode = InstrumentationRegistry.getArguments().getString("cleanupReuseProbe")
         assumeTrue(mode == "reopen" || mode == "retain")

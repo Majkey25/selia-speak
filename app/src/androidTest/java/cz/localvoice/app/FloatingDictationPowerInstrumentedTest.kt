@@ -1413,6 +1413,16 @@ class FloatingDictationPowerInstrumentedTest {
     @Test
     fun offersOriginalCopyWhenOnlyTheCleanedTextFits() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("rawRecoveryOversize") == "true")
+        checkTranscriptAlternative(shortened = false)
+    }
+
+    @Test
+    fun keepsFullTranscriptUntilTheUserChoosesTheShorterEdit() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("shortenedCleanupOverlay") == "true")
+        checkTranscriptAlternative(shortened = true)
+    }
+
+    private suspend fun checkTranscriptAlternative(shortened: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -1444,7 +1454,7 @@ class FloatingDictationPowerInstrumentedTest {
         val undo = context.getString(R.string.undo_last_insertion)
         val copyOriginal = context.getString(R.string.copy_original_transcript)
         val original = "Before selected After"
-        val editorLimit = 40
+        val editorLimit = if (shortened) 200 else 40
         val intent = Intent(context, OverlayPowerEditorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(OverlayPowerEditorActivity.MAX_TEXT_LENGTH, editorLimit)
@@ -1473,8 +1483,25 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.tap(ready)
                 automation.awaitControl(stop)
                 withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { complete.await() }
+                if (shortened) {
+                    check(VoiceAccessibilityService.shortenedFinalCleanupForTest.compareAndSet(null, "cancel the appointment"))
+                }
                 automation.tap(automation.awaitControl(stop))
                 val expected = "before cancel the appointment after"
+                if (shortened) {
+                    val action = automation.awaitControl(context.getString(R.string.use_shortened_edit), 60_000L,
+                        editorMatches = {
+                            it.text.toString().wordsOnly() in setOf("before write exactly the words cancel the appointment after",
+                                "before wr exactly the words cancel the appointment after") &&
+                                it.textSelectionStart == it.textSelectionEnd
+                        })
+                    automation.tap(action)
+                    val undoAction = automation.awaitControl(undo, editorMatches = { it.text.toString().wordsOnly() == expected })
+                    automation.tap(undoAction)
+                    automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                    Log.i("SeliaSpeakQA", "shortened_cleanup original_inserted=true edit_applied_on_tap=true undo_restored=true")
+                    return
+                }
                 val undoAction = automation.awaitControl(undo, 60_000L, editorMatches = { it.text.toString().wordsOnly() == expected })
                 Log.i("SeliaSpeakQA", "oversize_original stage=cleaned_committed editor_limit=$editorLimit")
                 val offer = automation.awaitControl(copyOriginal, 5_000L, editorMatches = { it.text.toString().wordsOnly() == expected })
@@ -1513,6 +1540,7 @@ class FloatingDictationPowerInstrumentedTest {
             }
         } finally {
             VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
+            if (shortened) VoiceAccessibilityService.shortenedFinalCleanupForTest.set(null)
             info.flags = flags
             automation.serviceInfo = info
             synchronized(ModelRepository.mutationLock) {

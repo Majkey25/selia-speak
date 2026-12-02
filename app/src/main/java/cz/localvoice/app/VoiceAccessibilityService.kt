@@ -531,8 +531,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
                 val raw = transcript.takeUnless { it == finalText }
+                val shortened = running.shortenedEdit?.takeIf { it.isNotBlank() && it != finalText }
                 val applied = running.fieldWork.withLock {
-                    applyDraft(running, finalText, final = true, rawTranscript = raw,
+                    applyDraft(running, finalText, final = true, alternative = shortened ?: raw,
+                        alternativeIsShortened = shortened != null,
                         lengthFallback = raw.takeUnless { running.config.semanticEnabled })
                 }
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=final_write result=$applied empty=${finalText.isBlank()}")
@@ -540,7 +542,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (!committed) {
                     restoreSessionDraft(running)
                     if (session === running && finalText.isNotBlank()) {
-                        offerCopy(finalText, originalTranscript = raw.takeIf { running.config.semanticEnabled })
+                        offerCopy(shortened ?: finalText, originalTranscript =
+                            if (shortened != null) transcript else raw.takeIf { running.config.semanticEnabled })
                     }
                 }
             } catch (error: CancellationException) {
@@ -595,6 +598,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                 Log.d("SeliaSpeakRouting", "injected cleanup failure")
                 error("Injected final cleanup failure")
             }
+            if (BuildConfig.DEBUG) {
+                shortenedFinalCleanupForTest.getAndSet(null)?.let { throw ShortenedDictation(it) }
+            }
             val editing = running.cleanup.finishOrStart(transcript, language) {
                 scope.async(Dispatchers.Default) {
                     semanticWork.withLock {
@@ -621,6 +627,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
         } catch (error: CancellationException) {
             throw error
+        } catch (error: ShortenedDictation) {
+            coroutineContext.ensureActive()
+            running.shortenedEdit = error.proposal
+            return transcript
         } catch (error: Exception) {
             coroutineContext.ensureActive()
             val canOffer = running.fieldWork.withLock {
@@ -742,7 +752,8 @@ class VoiceAccessibilityService : AccessibilityService() {
     private enum class AckTimeout { REJECT, DICTATION, SETTLE_FOR_ROLLBACK }
 
     private suspend fun applyDraft(
-        running: DictationSession, text: String, final: Boolean = false, rawTranscript: String? = null,
+        running: DictationSession, text: String, final: Boolean = false, alternative: String? = null,
+        alternativeIsShortened: Boolean = false,
         lengthFallback: String? = null,
     ): DraftWrite {
         val draft = running.draft
@@ -762,8 +773,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, AckTimeout.DICTATION)
         if (status != DraftWrite.APPLIED) return status
         draft.acknowledge(result)
-        val raw = rawTranscript?.let { draft.originalRecovery(it, result, node.maxTextLength) }
-        undo = UndoSnapshot(after = draft.expected, before = draft.original, raw = raw)
+        val raw = alternative?.let { draft.originalRecovery(it, result, node.maxTextLength) }
+        undo = UndoSnapshot(after = draft.expected, before = draft.original, raw = raw, shortened = alternativeIsShortened)
         return DraftWrite.APPLIED
     }
 
@@ -1656,7 +1667,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             val applied = applyFieldWrite(write, node, fresh, excluded, null, { focusedEditable() }, timeout) == DraftWrite.APPLIED
             if (!applied) {
                 if (useRaw) restoreDraft(write.draft)
-                toast(getString(if (useRaw) R.string.dictation_raw_failed else R.string.dictation_undo_failed))
+                toast(getString(when {
+                    useRaw && saved.shortened -> R.string.dictation_shortened_failed
+                    useRaw -> R.string.dictation_raw_failed
+                    else -> R.string.dictation_undo_failed
+                }))
             }
             resetTargetState()
             if (useRaw && state == State.READY) {
@@ -1980,11 +1995,17 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun showRawBubble() {
         if (rawAttached || !overlayAttached || !::rawBubble.isInitialized) return
-        val copiesOriginal = state == State.READY && undo?.raw is OriginalTranscriptRecovery.Copy
+        val recovery = undo.takeIf { state == State.READY }
+        val copies = recovery?.raw is OriginalTranscriptRecovery.Copy
         rawBubble.show(
-            if (copiesOriginal) R.drawable.ic_copy else R.drawable.ic_document,
+            if (copies) R.drawable.ic_copy else R.drawable.ic_document,
             Color.rgb(17, 17, 17),
-            if (copiesOriginal) R.string.copy_original_transcript else R.string.use_raw_transcript,
+            when {
+                recovery?.shortened == true && copies -> R.string.copy_edited_result
+                recovery?.shortened == true -> R.string.use_shortened_edit
+                copies -> R.string.copy_original_transcript
+                else -> R.string.use_raw_transcript
+            },
         )
         rawBubble.tooltipText = rawBubble.contentDescription
         positionRawBubble()
@@ -2249,7 +2270,10 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private enum class PreviewInput { OPEN, STOPPED, OVERFLOW }
 
-    private data class UndoSnapshot(val after: FieldSnapshot, val before: FieldSnapshot, val raw: OriginalTranscriptRecovery?)
+    private data class UndoSnapshot(
+        val after: FieldSnapshot, val before: FieldSnapshot, val raw: OriginalTranscriptRecovery?,
+        val shortened: Boolean,
+    )
 
     private class DictationSession(
         val config: SpeakConfig,
@@ -2274,6 +2298,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val cleanup = LiveTextCleanup()
         var cleanupVerificationJob: Job? = null
         var keepOriginal: CompletableDeferred<Unit>? = null
+        var shortenedEdit: String? = null
 
         fun needsPreviewSamples(): Boolean = previewInput.get() == PreviewInput.OPEN
 
@@ -2298,6 +2323,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)
+        internal val shortenedFinalCleanupForTest = AtomicReference<String?>(null)
         internal val measureNextLiveCleanupForTest = AtomicBoolean(false)
         internal val deferCleanupVerificationForTest = AtomicBoolean(false)
         private var retiredServiceScope: Job? = null

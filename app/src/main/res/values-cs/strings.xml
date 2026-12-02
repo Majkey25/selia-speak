@@ -234,6 +234,7 @@
     <string name="unsupported_field">V tomto poli je diktování blokováno.</string>
     <string name="undo_last_insertion">Vrátit poslední vložení</string>
     <string name="use_raw_transcript">Použít původní přepis</string>
+    <string name="use_shortened_edit">Použít zkrácenou úpravu</string>
     <string name="cancel_recording">Zrušit nahrávání</string>
     <string name="recording_cancelled">Nahrávání zrušeno.</string>
     <string name="copy_result_title">Zkopírovat výsledek diktování?</string>
@@ -257,6 +258,7 @@
     <string name="dictation_undo_blocked">Pole se změnilo, proto bylo vrácení zablokováno.</string>
     <string name="dictation_undo_failed">Vrácení se nepodařilo dokončit. Zkontrolujte text a kurzor.</string>
     <string name="dictation_raw_failed">Původní přepis se nepodařilo obnovit. Zkontrolujte text a kurzor.</string>
+    <string name="dictation_shortened_failed">Zkrácenou úpravu se nepodařilo vložit. Zkontrolujte text a kurzor.</string>
     <string name="dictation_route_failed">Jazyk se nepodařilo určit. Zkuste mluvit déle nebo zapněte náhradní přepis.</string>
     <string name="dictation_route_unconfigured">Detektor vybral jazyk %1$s. Zkontrolujte přiřazení jazyků v pokročilém nastavení.</string>
     <string name="dictation_route_model_missing">Model %1$s pro jazyk %2$s není dostupný. Zkontrolujte ho v sekci Modely.</string>
