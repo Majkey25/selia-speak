@@ -81,6 +81,23 @@ debug app. The test validates the fixture SHA-256, actual native partials and fi
 text. It does not prove word accuracy or microphone capture. Neither public
 fixture nor model weights are committed.
 
+## Score device transcriptions
+
+Write a UTF-8 TSV with one sample ID and one manually checked reference transcript
+per line, separated by a tab, without a header. Make a second TSV with the same
+IDs and the recognizer's final text. For the public fixture above, use the text
+after `; text=` in the `SeliaSpeakQA` log as the hypothesis. A sample with no
+words still needs its ID and tab. Keep audio and transcripts in `.reference/tmp`.
+
+```sh
+python tools/score_transcripts.py .reference/tmp/reference.tsv .reference/tmp/phone.tsv
+```
+
+Word error rate (WER) is the total word insertions, deletions and substitutions
+divided by the total number of reference words. Scoring folds case, ignores
+punctuation outside words and keeps accents. Compare runs using the same sample
+IDs and references. A score from one fixture describes only that recording.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing
