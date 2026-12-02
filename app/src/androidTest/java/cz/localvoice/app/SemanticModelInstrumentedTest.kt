@@ -54,6 +54,145 @@ import java.util.concurrent.atomic.AtomicLong
 @RunWith(AndroidJUnit4::class)
 class SemanticModelInstrumentedTest {
     @Test
+    fun comparesRetainedSpeechAfterSpokenCorrections() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        val verifyAppendEcho = args.getString("retainedSpeechAppendEcho") == "true"
+        assumeTrue(args.getString("retainedSpeechProbe") == "true" || verifyAppendEcho)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val modelId = args.getString("semanticModel", "qwen3-06b-editing")
+        val model = ModelCatalog.semanticModels.single { it.id == modelId }
+        val production = SemanticEngine.draftConversationConfigFor(model)
+        val candidate = production.copy(
+            systemInstruction = Contents.of("""
+                You edit only spoken_input. draft_tail is read-only context. When a speaker clearly corrects words they just said, omit the superseded words and the interruption that introduces their replacement. Keep the replacement in place. Otherwise copy spoken_input exactly. Preserve the language, casing and punctuation of all words you keep. Do not remove ordinary apologies, quoted words or emphasis. Output just the complete retained spoken_input, with no labels, quotes or JSON added.
+                /no_think
+            """.trimIndent()),
+            initialMessages = listOf(
+                Message.user(SemanticDraft.request("There are snacks left.", "She ordered soup, sorry, salad.", "en").json),
+                Message.model("She ordered salad."),
+                Message.user(SemanticDraft.request("Zrušili mi spoj.", "Petře, promiň, že volám pozdě.", "cs").json),
+                Message.model("Petře, promiň, že volám pozdě."),
+            ),
+            maxOutputToken = 128,
+        )
+        data class Trial(val name: String, val language: String, val draft: String, val spoken: String, val edited: String = spoken) {
+            val expected = "$draft $edited"
+        }
+        val trials = listOf(
+            Trial("cs_color", "cs", "Podklady jsou připravené.", "Přines modrou, promiň, zelenou složku.", "Přines zelenou složku."),
+            Trial("en_apology", "en", "I tried to reach you.", "I am sorry you missed the ferry."),
+            Trial("en_destination", "en", "We will leave after work.", "Drive to Lincoln, sorry, Bristol tonight.", "Drive to Bristol tonight."),
+            Trial("cs_quoted", "cs", "Dopis má dvě stránky.", "V dopise stálo slovo „promiň“ hned dvakrát."),
+            Trial("en_quantity", "en", "We have picked a show.", "Reserve six seats, sorry, eight seats near the aisle.", "Reserve eight seats near the aisle."),
+            Trial("cs_negation", "cs", "Termín platby jsme ověřili.", "Těch 900 korun neposílej, promiň, účet je zablokovaný."),
+            Trial("cs_location", "cs", "Dorazím tramvají.", "Počkám u brány, promiň, u kašny za parkem.", "Počkám u kašny za parkem."),
+            Trial("en_ambiguous", "en", "We are waiting for an answer.", "We have another guest, sorry, another problem too."),
+            Trial("cs_natural_restart", "cs", "Fotky ještě vytisknu.", "Výlet naplánuj na pondělí, vlastně na středu po obědě.", "Výlet naplánuj na středu po obědě."),
+            Trial("en_natural_restart", "en", "The hall still has space.", "Please reserve thir- thirty seats.", "Please reserve thirty seats."),
+            Trial("cs_literal", "cs", "Přečetl jsem návod.", "V příručce je tlačítko označené „/stop“."),
+            Trial("en_repeat", "en", "We have time.", "Go, go, go!"),
+        )
+        // Different positions can reconstruct the same text when a preposition is repeated.
+        for (trial in trials) assertEquals(trial.name, trial.edited, retainSpeech(trial.spoken, trial.edited))
+        for ((source, reply) in listOf(
+            "Bring green folders." to "Bring blue folders.",
+            "Bring green folders, please." to "Bring folders.",
+            "Keep this. Bring folders." to "Bring folders.",
+            "Dnes neposílej 900 Kč." to "Dnes posílej 900 Kč.",
+            "Bring green folders." to "",
+        )) assertEquals(null, retainSpeech(source, reply))
+
+        val failures = mutableListOf<String>()
+        val started = SystemClock.elapsedRealtime()
+        checkNotNull(repository.acquireVerified(model)).use {
+            val verified = SystemClock.elapsedRealtime()
+            val cache = checkNotNull(repository.semanticCacheDirectory(model))
+            check(cache.isDirectory || cache.mkdirs())
+            Engine(EngineConfig(repository.file(model, "model.litertlm").path, Backend.GPU(),
+                maxNumTokens = 4_096, cacheDir = cache.path)).use engineRun@{ engine ->
+                engine.initialize()
+                Log.i("SeliaSpeakQA", "retained_speech model=$modelId phase=setup " +
+                    "verify_ms=${verified - started} init_ms=${SystemClock.elapsedRealtime() - verified}")
+                if (verifyAppendEcho) {
+                    require(modelId == "qwen3-06b-editing")
+                    val trial = trials.single { it.name == "en_ambiguous" }
+                    val edited = SemanticDraft.edit(trial.draft, trial.spoken, trial.language,
+                        previousInputChunk = "${trial.draft} ") { request ->
+                        engine.createConversation(production).use { it.generateText(request) }.also {
+                            assertEquals(mapOf("op" to "append", "text" to "${trial.spoken} ${trial.draft}"),
+                                parseSemanticFields(it))
+                        }
+                    }
+                    assertEquals(trial.expected, edited)
+                    return@engineRun
+                }
+
+                suspend fun run(trial: Trial, narrow: Boolean, warmup: Boolean = false) {
+                    val before = SystemClock.elapsedRealtime()
+                    val cpu = Process.getElapsedCpuTime()
+                    var rejectedProposal: String? = null
+                    val output = if (narrow) {
+                        val request = SemanticDraft.request(trial.draft, trial.spoken, trial.language)
+                        val proposal = engine.createConversation(candidate).use { it.generateText(request.json) }.trim()
+                        val retained = retainSpeech(trial.spoken, proposal)
+                        if (retained == null) rejectedProposal = proposal
+                        retained?.let { "${trial.draft} $it" }
+                    } else {
+                        try {
+                            SemanticDraft.edit(trial.draft, trial.spoken, trial.language) { request ->
+                                engine.createConversation(production).use { it.generateText(request) }
+                            }
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        } catch (error: IllegalStateException) {
+                            if (error is CancellationException) throw error
+                            null
+                        }
+                    }
+                    val elapsed = SystemClock.elapsedRealtime() - before
+                    val cpuMs = Process.getElapsedCpuTime() - cpu
+                    if (warmup) return
+                    if (rejectedProposal != null) {
+                        Log.i("SeliaSpeakQA", "retained_speech_rejected model=$modelId case=${trial.name} proposal=$rejectedProposal")
+                    }
+                    val exact = output == trial.expected
+                    val arm = if (narrow) "retained" else "production"
+                    val group = if (trial.edited == trial.spoken) "control" else "correction"
+                    Log.i("SeliaSpeakQA", "retained_speech model=$modelId case=${trial.name} arm=$arm group=$group " +
+                        "accepted=${output != null} exact=$exact wall_ms=$elapsed cpu_ms=$cpuMs output=$output")
+                    if (narrow && !exact) failures += trial.name
+                }
+
+                val warmup = Trial("warmup", "en", "Call me before you leave.", "Pack the spoon, sorry, fork.", "Pack the fork.")
+                run(warmup, false, warmup = true)
+                run(warmup, true, warmup = true)
+                for ((index, trial) in trials.withIndex()) {
+                    val candidateFirst = index % 4 in 1..2
+                    run(trial, candidateFirst)
+                    run(trial, !candidateFirst)
+                }
+            }
+        }
+        assertTrue("Retained-speech candidate failed cases $failures", failures.isEmpty())
+    }
+
+    private fun retainSpeech(source: String, proposal: String): String? {
+        if (source == proposal) return source
+        val removed = source.length - proposal.length
+        if (proposal.isBlank() || removed <= 0) return null
+        fun wordStart(position: Int) = source[position].isLetterOrDigit() &&
+            (position == 0 || source[position - 1].isWhitespace())
+        val start = proposal.indices.firstOrNull { offset ->
+            val end = offset + removed
+            wordStart(offset) && wordStart(end) && source.regionMatches(0, proposal, 0, offset) &&
+                source.regionMatches(end, proposal, offset, proposal.length - offset) &&
+                (offset until end).none { source[it] in ".!?\r\n" }
+        } ?: return null
+        return source.removeRange(start, start + removed)
+    }
+
+    @Test
     fun comparesExplicitCueDeletion() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("cueDeletionProbe") == "true")

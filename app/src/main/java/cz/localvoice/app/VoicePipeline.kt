@@ -429,8 +429,10 @@ object SemanticDraft {
             val visibleTail = previousDraft.substring(editRequest.tailStart)
             val trimmed = spokenInput.trim()
             val spoken = when (first.getValue("text")) {
-                appendText(visibleTail, spokenInput, !contiguousChunk) -> spokenInput
-                appendText(visibleTail, trimmed, !contiguousChunk) -> trimmed
+                appendText(visibleTail, spokenInput, !contiguousChunk),
+                appendText(spokenInput, visibleTail, separate = true) -> spokenInput
+                appendText(visibleTail, trimmed, !contiguousChunk),
+                appendText(trimmed, visibleTail, separate = true) -> trimmed
                 else -> null
             }
             // A verbatim echo of the visible draft and new speech would insert the draft twice.

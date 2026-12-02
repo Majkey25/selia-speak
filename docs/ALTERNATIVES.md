@@ -466,3 +466,56 @@ adb -s DEVICE shell am instrument -w -e cueDeletionProbe true -e semanticModel q
 ```
 
 Add `-e cueDeletionSplit true` to test separate fields.
+
+### Returning the words to keep
+
+A second comparison asked each installed Qwen model to return the complete
+new passage after a spoken correction, with the preceding draft available as
+context. The test only accepted the original text or a result reconstructed by
+removing one contiguous span at word boundaries within a sentence. The earlier
+draft stayed unchanged in this arm. The comparator used the production prompt
+and edit parser with the same draft and new speech. It scored the entire result,
+including the earlier draft.
+
+| Model and request | Exact corrections / 6 | Controls kept / 6 | Rejected replies | Warm median wall / process CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 0.6B, general editor | 0 | 5 | 1 | 7.314 / 1.279 s |
+| Qwen3 0.6B, retained text | 2 | 2 | 7 | 2.802 / 0.530 s |
+| Qwen3 1.7B, general editor | 0 | 4 | 1 | 14.096 / 1.605 s |
+| Qwen3 1.7B, retained text | 0 | 4 | 2 | 7.492 / 1.215 s |
+
+The 0.6B candidate fixed the Czech folder color and meeting place. It also
+deleted the requested verb in `Výlet naplánuj na pondělí, vlastně na středu po
+obědě` and left `Výlet na středu po obědě.` The 1.7B candidate removed
+only `promiň` from the folder example, preserving both colors. It emitted an
+escaped slash for the literal `/stop` control and changed the final punctuation
+of a deliberate repetition. Both proposals failed validation. Neither candidate
+passed the accuracy assertion, and both remain outside production.
+
+The general 1.7B arm also lost the preceding draft in three Czech cases.
+The test recorded the applied text for those cases. The native operation
+responsible for the loss was not captured.
+
+Both runs used the installed models on the offline Huawei YAL-L21 GPU with
+USB power, one warmup per arm and balanced request order. Medians include
+rejected outputs and cover a fresh native conversation through validation.
+Model initialization took 6.704 s and 13.044 s, respectively, after
+verification. The tests supplied text directly, without microphone capture,
+editor insertion or battery discharge measurement.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e retainedSpeechProbe true -e semanticModel qwen3-06b-editing -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesRetainedSpeechAfterSpokenCorrections' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+In the English ambiguous case, the general 0.6B model returned an append
+containing the unchanged spoken words followed by the earlier draft.
+The old assembler therefore repeated the earlier sentence. Preview 59
+recognizes this exact echo at a chunk boundary and appends the spoken
+words once. On Huawei, the focused test first asserted that the native
+model returned the same echo on both builds. It then failed the old
+assembler and passed the corrected one. A JVM test also checks that the
+guard preserves deliberate repetition and an edited append.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e retainedSpeechAppendEcho true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesRetainedSpeechAfterSpokenCorrections' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```

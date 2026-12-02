@@ -239,11 +239,12 @@ class SemanticDraftTest {
         val repeated = "Bring the red folder."
         val previous = "Earlier draft. ".repeat(100) + repeated
 
-        for (echoedInput in listOf(repeated, "$repeated ")) {
+        for ((echoedInput, echoAfterSpeech) in listOf(repeated to false, "$repeated " to false, "$repeated " to true)) {
             val actual = SemanticDraft.edit(previous, "$repeated ", "en", previousInputChunk = "$repeated ") { request ->
                 val tail = JSONObject(request).getString("draft_tail")
                 assertTrue(tail.length < previous.length)
-                JSONObject().put("op", "append").put("text", "$tail $echoedInput").toString()
+                val text = if (echoAfterSpeech) echoedInput + tail else "$tail $echoedInput"
+                JSONObject().put("op", "append").put("text", text).toString()
             }
             assertEquals("$previous $echoedInput", actual)
         }
