@@ -380,18 +380,32 @@ class SpeechModelBenchmarkInstrumentedTest {
 
     @Test
     fun comparesCzechModelsOnTheSameMicrophoneCaptures() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("czechAcousticDecoders") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("czechAcousticDecoders") == "true")
+        val compareOmnilingual = arguments.getString("czechAcousticOmnilingual") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.filesDir, "asr-benchmark")
         val manifestHash = sha256(File(directory, "cases.tsv"))
+        if (compareOmnilingual) {
+            assertEquals("Pinned Czech acoustic benchmark",
+                "552452d397dc111cf266e31a00115a784c54dfa55c9d58894f08895109042d29", manifestHash)
+        }
         val cases = loadCases(directory, mapOf("cs" to 12))
         val control = BenchmarkCase("cs", "control-start", CZECH_REFERENCE.normalizedWords(),
             pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256))
         val inputs = listOf(control) + cases + control.copy(name = "control-end")
+        val repository = ModelRepository(context)
+        val comparison = if (compareOmnilingual) "omnilingual-300m-int8" else "nemotron-3-5-streaming-560ms-int8"
+        val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, "parakeet-tdt-v3-int8", comparison).map { id ->
+            requireNotNull(ModelCatalog.byId(id)).also {
+                assertTrue("Install $id in the model library", repository.isInstalled(it))
+            }
+        }
         val gate = SpeechGate()
         val maxGain = 10f.pow(10f / 20f)
         Log.i(TAG, "czech_acoustic_corpus manifest=$manifestHash captures=${inputs.size}")
-        val captures = ActivityScenario.launch(MainActivity::class.java).use {
+        val captures = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             inputs.map { case ->
                 val peak = case.samples.maxOf(::abs)
                 check(peak > 0f)
@@ -402,21 +416,21 @@ class SpeechModelBenchmarkInstrumentedTest {
                 Triple(case, pcm, bounds)
             }
         }
-        val repository = ModelRepository(context)
-        val ids = listOf(ModelCatalog.ORUKEET_MODEL_ID, "parakeet-tdt-v3-int8", "nemotron-3-5-streaming-560ms-int8")
-        for (id in ids) {
-            val model = requireNotNull(ModelCatalog.byId(id))
+        for (model in models) {
             checkNotNull(repository.acquireVerified(model)).use {
                 LocalRecognizer(context, model, "cs".takeIf { model.manualLanguage }).use { recognizer ->
                     for ((case, pcm, bounds) in captures) {
                         if (bounds == null) continue
+                        val cpuStarted = Process.getElapsedCpuTime()
                         val started = SystemClock.elapsedRealtime()
-                        val words = recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = bounds.audio)
-                            .text.normalizedWords()
+                        val result = recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = bounds.audio)
                         val elapsed = SystemClock.elapsedRealtime() - started
-                        Log.i(TAG, "czech_acoustic_case model=$id fixture=${case.name} " +
+                        val cpuMs = Process.getElapsedCpuTime() - cpuStarted
+                        val words = result.text.normalizedWords()
+                        Log.i(TAG, "czech_acoustic_case model=${model.id} fixture=${case.name} " +
                             "ref_words=${case.reference.size} edits=${align(case.reference, words).total} " +
-                            "last_word_matches=${words.lastOrNull() == case.reference.last()} decode_ms=$elapsed")
+                            "last_word_matches=${words.lastOrNull() == case.reference.last()} decode_ms=$elapsed " +
+                            "process_cpu_ms=$cpuMs")
                     }
                 }
             }

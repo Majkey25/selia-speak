@@ -8911,6 +8911,29 @@ adb -s DEVICE shell am instrument -w -e czechAcousticDecoders true -e class 'cz.
 adb -s DEVICE logcat -d -s SeliaSpeakAsrBench:I '*:S'
 ```
 
+The follow-up used the same pinned corpus and playback settings on the
+offline Huawei. It compared Orukeet and Parakeet TDT v3 with the catalog's
+Omnilingual CTC 300M INT8. All 14 captures passed the ordinary gate and
+the test completed. One Orukeet row rolled out of logcat before collection.
+Only the 11 corpus clips with rows for all three models enter this table.
+
+| Model | Word edits on 174 reference words | Correct last word | Total loaded decode time | Process CPU during decode |
+| --- | ---: | ---: | ---: | ---: |
+| Orukeet v0.1.0 INT8 | 85 | 5/11 | 15.20 s | 30.47 s |
+| Parakeet TDT v3 INT8 | 84 | 5/11 | 25.10 s | 25.12 s |
+| Omnilingual CTC 300M INT8 | 98 | 5/11 | 84.79 s | 84.78 s |
+
+The start and end controls had 1 and 11 edits with Orukeet, 2 and 9 with
+Parakeet, and 4 and 12 with Omnilingual. The different scores on the same
+playback fixture illustrate variation in the acoustic captures. Within each
+capture every recognizer received the same samples and bounds. Omnilingual
+had more edits and a longer decode time than either paired recognizer.
+The phone was on USB, and the test kept recordings in memory.
+
+Install Omnilingual CTC 300M INT8 from the model catalog and add
+`-e czechAcousticOmnilingual true` to substitute it for Nemotron. Collect the
+`SeliaSpeakAsrBench` log during the run to avoid losing early rows.
+
 In a separate run through the floating microphone and keyboard editor,
 VoxLingua selected Zipformer, Parakeet v3 and Zipformer for English,
 Czech and English. Both English recordings matched all 17 words.
