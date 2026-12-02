@@ -7381,6 +7381,15 @@ If the Huawei leaves the service in `Binding services` after a previous
 instrumentation run, reinstall the same debug app and test APKs with the
 service off before starting the next run.
 
+The Preview 61 source build repeated both model selections in the offline
+external editor. With pinned PCM both inserted all 17 words after `Before`
+and Undo restored the text and caret. In the separate speaker-to-microphone
+run Orukeet passed. Zipformer inserted an extra `to` at the start and the
+exact transcript assertion failed after Undo restored the field. The first
+setup attempt had stopped before recording because Android left the service
+unbound. Reinstalling the debug APKs and enabling the service after the
+external editor opened allowed the next run to record.
+
 ```powershell
 adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsAfterWord true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
@@ -7766,6 +7775,40 @@ The test clears the previous report for the chosen mode before checking
 the installed models. In a separate Huawei regression check, both builds
 rejected an invalid Czech model ID at validation. The old build left
 the seeded report in place, and the updated build removed it.
+
+#### Preview 61 Czech and English power diagnostic
+
+The Preview 61 source build at `c1e98e5` ran the 14-stage comparison above
+on Huawei YAL-L21 with no default network, Gboard, and speaker volume
+10 of 15. It used Zipformer for direct and routed English, and VoxLingua
+with Parakeet TDT v3 for routed Czech. Live preview was enabled and
+text cleanup was disabled. The debug app and test APK SHA-256 values were
+`17d626b7533ed694283479c3608bb8477e5a816ed0474cd08d298b2e4e9c0201` and
+`0c4436506c234860e103959d7e5501ccb47bf2a011719938cca77047c6354228`.
+
+The first round verified the speech and detector files, matched all 17
+English words in both dictations, and selected the assigned Czech model.
+The Czech recording had one edit in 11 words, at the end of the sentence.
+Undo restored the text and caret after each dictation. The first seven
+stages recorded 40 current readings each.
+
+| Workload, first round | Process CPU per 20 s | Stop to confirmed editor insertion |
+| --- | ---: | ---: |
+| Paused with the keyboard visible | 108 ms | |
+| Ready with the keyboard visible | 119 ms | |
+| English speaker control | 175 ms | |
+| Direct English, Zipformer | 3,878 ms | 500 ms |
+| Routed English, Zipformer | 4,206 ms | 952 ms |
+| Czech speaker control | 154 ms | |
+| Routed Czech, Parakeet TDT v3 | 9,164 ms | 7,146 ms |
+
+On the next Czech take Parakeet reached the editor with two edits and
+an incorrect last word. The test stopped at the one-edit accuracy limit.
+Run `14682cd9-b508-4fb7-934f-7655029690e8` ended with
+`event=invalid battery_only=false stages=7`. These rows are provisional.
+USB supplied power throughout. The energy counter was unsupported, and
+the current integral and charge-counter delta disagreed. This run gives
+no unplugged power or energy measurement.
 
 #### Matching model-file checks across power stages
 
@@ -8926,6 +8969,29 @@ reproduced the editor text on all three. It made three word edits in
 sentence and show a decoder-dependent difference on identical input.
 The earlier Parakeet editor run still provides an example of an
 incorrect ending with that model.
+
+On the Preview 61 source build at `c1e98e5`, VoxLingua selected Parakeet
+TDT v3 for all three new Czech captures. Both English controls selected
+Zipformer and matched all 17 words. Each recording committed to the editor
+and passed Undo. The test failed its Czech accuracy check on two takes.
+The recorded PCM stayed in memory. Replaying the exact production span
+reproduced the editor text each time.
+
+| Decoder and input | Czech edits by take, 11 reference words each | Correct last word |
+| --- | ---: | ---: |
+| Parakeet TDT v3, production span | 2, 2, 0 | 1/3 |
+| Parakeet TDT v3, full capture | 4, 2, 0 | 1/3 |
+| Parakeet TDT v3, start 20 ms earlier | 3, 2, 1 | 0/3 |
+| Orukeet, same production span | 6, 5, 1 | 1/3 |
+
+The two missed endings already included the entire recorded tail.
+Keeping all the recorded audio or switching the decoder did not restore
+either ending. Starting 20 ms earlier changed a correct ending into an
+incorrect one in the third capture. Both models separately matched all
+11 Czech and 17 English words on the original digital WAVs. These
+checks reproduce an error on speaker-to-microphone audio. They give no
+evidence for a production change to the speech boundaries or the default
+model. The Huawei stayed offline and on USB power.
 
 #### Search and recorded tail on the same microphone captures
 
