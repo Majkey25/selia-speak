@@ -2086,6 +2086,33 @@ during playback and keeps the text, route and Undo checks at Stop.
 adb -s DEVICE shell am instrument -w -e finalOpeningRecovery true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#checksTheEndingAfterRecoveringTheOpeningRoute' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Reporting an unavailable assignment found by the ending retry
+
+On the offline USB-powered Huawei YAL-L21, both builds passed the same
+pinned English and Czech PCM through final routing with VoxLingua. The
+opening was English with no assignment. The four-second retry was Czech,
+assigned to the absent Omnilingual ASR 300M INT8. Orukeet was installed and
+selected as automatic fallback. The Preview 53 routing code returned
+an Orukeet transcript. The fixed build reported the Czech assignment and
+missing model. This check exercises native inference and the final routing
+decision using file audio.
+
+The JVM regression also checks the same assignment with fallback off and
+confirms that automatic fallback remains available when both labels lack
+an assignment. A separate routing case covers an opening model that
+already supports the language detected at the end.
+
+Use the pinned `files/parakeet-en.wav` and `files/parakeet-cs.wav`. Install
+VoxLingua and Orukeet. Leave Omnilingual ASR 300M INT8 uninstalled.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e missingEndingRoute true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#endingRetryReportsTheMissingAssignedModel' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Baseline and fixed debug app SHA-256 values were
+`16a2b8b0dae4b18aecf18629ef8bbfa312fbc2b999603f6108ad23c71a4974c5` and
+`d6044f10d2c1d267b8022022532ccbc83cbf0ddf273cc0442417e56c91620d9b`.
+
 #### Checking the ending with Orukeet already open
 
 The offline Huawei used the same recordings and loaded Orukeet before final

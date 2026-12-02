@@ -1617,6 +1617,36 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun endingRetryReportsTheMissingAssignedModel() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("missingEndingRoute") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val missing = requireNotNull(ModelCatalog.byId("omnilingual-300m-int8"))
+        assertTrue("The test needs an absent Czech model", !repository.isInstalled(missing))
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        assertTrue("Install Orukeet to exercise automatic fallback", repository.isInstalled(fallback))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val gap = FloatArray(AudioCapture.SAMPLE_RATE / 2)
+        val audio = english + gap + english + gap + english + gap + czech
+        val bounds = SpeechGate().speechRange(audio, AudioCapture.SAMPLE_RATE)
+        val config = SpeakConfig(activeModelId = fallback.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to missing.id),
+            routingAutomaticFallback = true, routingFallbackModelId = fallback.id)
+        DictationModelFiles(repository::acquireVerified).use { models ->
+            val result = runCatching {
+                DictationRecognition(context).finish(config, null, false, audio, bounds, models::verify, retireLiveCleanup = {})
+            }
+            val failure = result.exceptionOrNull() as? MissingLanguageRouteException
+                ?: throw AssertionError("Expected the assigned model error, got ${result.getOrNull()?.choice?.model?.id}",
+                    result.exceptionOrNull())
+            assertEquals("cs", failure.detectedLanguage)
+            assertEquals(missing.id, failure.configuredModelId)
+            Log.i("SeliaSpeakQA", "missing_ending_route language=${failure.detectedLanguage} model=${failure.configuredModelId}")
+        }
+    }
+
+    @Test
     fun unmatchedDetectorCanUseLocalAutomaticRecognizer() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("routingFallbackCheck") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

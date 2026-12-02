@@ -409,11 +409,7 @@ internal class DictationRecognition(
                 }
                 if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected")
                 if (retry in config.routes) {
-                    try {
-                        return FinalRoute(selectModel(config, retry, previewLanguage = previewLanguage))
-                    } catch (_: MissingLanguageRouteException) {
-                        // Keep the original refusal or automatic fallback if the retried route is unavailable.
-                    }
+                    return FinalRoute(selectModel(config, retry, previewLanguage = previewLanguage))
                 }
             }
         }
