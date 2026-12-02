@@ -438,6 +438,75 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesCzechDecoderSearchOnTheSameInputs() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("czechDecoderSearch") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        fun installed(id: String) = checkNotNull(ModelCatalog.byId(id)).also {
+            assertTrue("Install $id in the model library", repository.isInstalled(it))
+        }
+        val orukeet = installed(ModelCatalog.ORUKEET_MODEL_ID)
+        val parakeet = installed("parakeet-tdt-v3-int8")
+        val whisper = installed("whisper-base-int8")
+        val directory = File(context.filesDir, "czech-search-corpus")
+        assertEquals("Pinned Czech development subset",
+            "8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f", sha256(File(directory, "cases.tsv")))
+        val cases = loadCases(directory, mapOf("cs" to 12))
+        val control = BenchmarkCase("cs", "control-start", CZECH_REFERENCE.normalizedWords(),
+            pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256))
+        data class Input(val case: BenchmarkCase, val source: String, val speech: CapturedSpeech?)
+        val gate = SpeechGate()
+        suspend fun input(case: BenchmarkCase, source: String, pcm: FloatArray): Input {
+            val ordinary = gate.findSpeechRange(pcm, AudioCapture.SAMPLE_RATE)
+            val bounds = ordinary ?: recoverQuietSpeech(context, pcm)
+            val admission = if (ordinary != null) "ordinary" else if (bounds != null) "quiet" else "rejected"
+            Log.i(TAG, "czech_search_input fixture=${case.name} source=$source gate=$admission")
+            return Input(case, source, bounds?.let { CapturedSpeech(pcm, it) })
+        }
+        val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            (listOf(control) + cases + control.copy(name = "control-end")).flatMap { case ->
+                val gain = minOf(10f.pow(10f / 20f), 0.75f / case.samples.maxOf(::abs))
+                val playback = FloatArray(case.samples.size) { case.samples[it] * gain }
+                val recorded = recordPublicFixture(context, playback)
+                listOf(input(case, "digital", playback), input(case, "microphone", recorded))
+            }
+        }
+        val rows = mutableListOf<String>()
+        suspend fun compare(model: ModelSpec, mode: String, beam: Boolean = false) {
+            val language = "cs".takeIf { model.manualLanguage }
+            checkNotNull(repository.acquireVerified(model)).use {
+                val recognizer = if (beam) LocalRecognizer(context, model, language, 1, nemoBeamSearchForTest = true)
+                    else LocalRecognizer(context, model, language)
+                recognizer.use {
+                    for ((case, source, speech) in inputs) {
+                        val cpuStart = Process.getElapsedCpuTime()
+                        val start = SystemClock.elapsedRealtimeNanos()
+                        val words = speech?.let {
+                            recognizer.transcribe(it.samples, splitOrukeetAtPauses = true, span = it.bounds.audio)
+                        }?.text?.normalizedWords().orEmpty()
+                        val wallUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
+                        val cpuMs = Process.getElapsedCpuTime() - cpuStart
+                        val edits = align(case.reference, words)
+                        val row = "czech_search_case fixture=${case.name} source=$source model=${model.id} mode=$mode " +
+                            "words=${case.reference.size} edits=${edits.total} empty=${words.isEmpty()} " +
+                            "first=${words.firstOrNull() == case.reference.first()} last=${words.lastOrNull() == case.reference.last()} " +
+                            "wall_us=$wallUs cpu_ms=$cpuMs"
+                        rows.add(row)
+                        Log.i(TAG, row)
+                    }
+                }
+            }
+        }
+        compare(orukeet, "greedy")
+        compare(parakeet, "greedy")
+        compare(parakeet, "beam2", beam = true)
+        compare(whisper, "greedy")
+        assertEquals(112, rows.size)
+        File(context.cacheDir, "czech-decoder-search.log").writeText(rows.joinToString("\n", postfix = "\n"))
+    }
+
+    @Test
     fun comparesCzechRoutingOnVoxPopuliCaptures() = runBlocking<Unit>(Dispatchers.Default) {
         val manifestHash = InstrumentationRegistry.getArguments().getString("voxPopuliAcousticSha256")
         assumeTrue("VoxPopuli microphone comparison is opt-in", manifestHash != null)
@@ -714,7 +783,7 @@ class SpeechModelBenchmarkInstrumentedTest {
             for ((block, indices) in cases.indices.chunked(cases.size / 2).withIndex()) {
                 val modes = if (block == 0) listOf(false, true) else listOf(true, false)
                 for (beam in modes) {
-                    LocalRecognizer(context, model, null, threads, orukeetBeamSearch = beam).use { recognizer ->
+                    LocalRecognizer(context, model, null, threads, nemoBeamSearchForTest = beam).use { recognizer ->
                         for (index in indices) {
                             val case = cases[index]
                             val capture = captures[index]

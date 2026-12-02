@@ -9345,6 +9345,70 @@ routed editor.
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Czech decoder search on identical digital and microphone inputs
+
+On Huawei YAL-L21, the test replayed every clip once through the built-in
+speaker at media volume 10/15. It capped digital gain at +10 dB and peak
+amplitude at 0.75. The digital inputs used the same buffers as playback.
+All 28 inputs, including the two controls per source, passed the ordinary
+speech gate. All four decoder configurations received the same samples
+and speech bounds for each input. Parakeet v3 used one thread in both modes,
+and Whisper Base used the explicit Czech language hint.
+
+| Model and search | Digital edits / 198 | Microphone edits / 198 | Correct microphone first / last words | Microphone wall time | Microphone process CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Orukeet greedy | 30 | 49 | 8/12 and 8/12 | 11.555 s | 23.490 s |
+| Parakeet v3 greedy | 36 | 46 | 9/12 and 7/12 | 21.108 s | 21.128 s |
+| Parakeet v3 beam, two paths | 34 | 46 | 9/12 and 7/12 | 21.930 s | 21.927 s |
+| Whisper Base greedy | 161 | 168 | 1/12 and 1/12 | 47.303 s | 47.292 s |
+
+The table excludes the two controls. No decode returned an empty transcript.
+On the microphone corpus, two-path search improved one case and worsened
+one, with ten ties by word edit count. The two v3 modes both got all 11
+words right in each microphone control. Orukeet made one edit in the first
+control and zero in the second. Compared with Orukeet, greedy v3 improved
+two microphone clips and worsened five, with five ties. Its aggregate
+improvement was three edits.
+
+Keep greedy v3 in normal dictation. Two-path search added 0.822 s of wall
+time and 0.799 s of process CPU without reducing microphone errors. Orukeet
+was faster on this sample and had similar microphone accuracy. Whisper Base
+was slower and had more errors than either on both sources.
+This was one fixed-order run with models already loaded for the decode
+timers. The measurements cover recognition and text normalization, without
+model loading, routing or editor insertion. The Huawei had no default
+network and USB power stayed connected. Battery temperature was 27.0 °C
+before and 30.0 °C afterward. These timings do not measure battery discharge.
+
+Instrumentation passed in 414.167 s. All 112 rows matched the expected
+fixture, source and model combinations. Debug APK SHA-256
+`29c07da4d1072a34a3df170917d340691247f621775f29655d852a9490f2075d`.
+Instrumentation APK SHA-256
+`7bed4602a9fc7ea174a591acc27e9bdfa5f1a061eaded978f0c672fec2211d4`.
+The original APKs, preference files, network settings and media volume
+were restored and verified.
+
+The corpus uses the pinned [FLEURS Czech development metadata and audio](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cs_cz)
+under CC BY 4.0. Select the first 12 distinct sentence IDs in WAV basename
+SHA-256 order, omitting the sentence of the pinned Czech control. The metadata
+labels all development recordings in this subset `MALE`. The selection has
+198 reference words and 130.140 s of audio. The metadata SHA-256 is
+`0f49f3fadd4e4d44ef2b36fee059b48424a83bfb2f4f37d9774ac057b100e806`.
+The development audio archive SHA-256 is
+`a4befac721e3decca3e3a882dbf2e6731c49a73a2052de5926dd04865754d7b5`.
+
+Use the bitexact WAV conversion and manifest layout from the model benchmark.
+Use UTF-8 with LF, write the original sentence in the reference field, and
+stage the files in `files/czech-search-corpus`. The manifest SHA-256 is
+`8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f`.
+Also stage the pinned `files/parakeet-cs.wav`, install Orukeet, Parakeet TDT v3,
+and Whisper Base, and grant microphone access.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechDecoderSearch true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesCzechDecoderSearchOnTheSameInputs' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/czech-decoder-search.log
+```
+
 #### Czech routing and transcription on 12 VoxPopuli speakers
 
 On the USB-powered Huawei YAL-L21 without a default network, VoxLingua
