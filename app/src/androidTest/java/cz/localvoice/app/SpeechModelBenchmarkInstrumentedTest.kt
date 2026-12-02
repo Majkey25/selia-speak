@@ -525,6 +525,81 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesFinalRoutesOnTheSameMicrophoneCaptures() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("pairedFinalRoutes") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val recognition = DictationRecognition(context)
+        val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val zipformer = "zipformer-en-streaming"
+        val routes = mapOf("cs" to orukeet, "en" to zipformer)
+        val alternatives = mapOf("cs" to "parakeet-tdt-v3-int8", "en" to "parakeet-tdt-v2-int8")
+        val strict = SpeakConfig(activeModelId = zipformer, language = "en", routingEnabled = true,
+            detectorModelId = detector.id, routes = routes, livePreview = false)
+        val fallback = strict.copy(routingAutomaticFallback = true, routingFallbackModelId = orukeet)
+        val selected = setOf("cs-4844243567685415206.wav", "cs-10536307417697686214.wav",
+            "cs-9505050723297396822.wav", "cs-17255481229945333283.wav",
+            "en-6351367445025505944.wav", "en-13070914954918539330.wav", "en-16702780028313283623.wav")
+        val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark")).filter { it.name in selected }
+        assertEquals(selected, cases.map { it.name }.toSet())
+        for (id in (routes.values + alternatives.values + detector.id).distinct()) {
+            assertTrue("Install $id in the model library", repository.isInstalled(checkNotNull(ModelCatalog.byId(id))))
+        }
+
+        val captures = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            cases.map { case ->
+                val peak = case.samples.maxOf(::abs)
+                check(peak > 0f)
+                val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
+                val playback = FloatArray(case.samples.size) { case.samples[it] * gain }
+                Triple(case, publicFixturePcm16(playback).normalizedPcm16(), recordPublicFixture(context, playback))
+            }
+        }
+
+        val gate = SpeechGate()
+        DictationModelFiles(repository::acquireVerified).use { files ->
+            for ((case, digital, microphone) in captures) {
+                val expected = routes.getValue(case.language)
+                val alternate = alternatives.getValue(case.language)
+                for ((source, pcm) in listOf("digital" to digital, "microphone" to microphone)) {
+                    val ordinary = gate.findSpeechRange(pcm, AudioCapture.SAMPLE_RATE)
+                    val bounds = ordinary ?: recoverQuietSpeech(context, pcm)
+                    checkNotNull(bounds) { "The speech gate refused ${case.name} $source" }
+                    val phase = if (ordinary != null) "ordinary" else "quiet"
+                    Log.i(TAG, "paired_final_input fixture=${case.name} source=$source gate=$phase " +
+                        "samples=${pcm.size} span=${bounds.audio.first}..${bounds.audio.last}")
+                    fun direct(id: String): SpeakConfig {
+                        val model = checkNotNull(ModelCatalog.byId(id))
+                        return SpeakConfig(activeModelId = id, language = case.language.takeIf { model.manualLanguage })
+                    }
+                    for ((mode, settings) in listOf("strict" to strict, "fallback" to fallback,
+                        "direct" to direct(expected), "alternate" to direct(alternate))) {
+                        val fields = "fixture=${case.name} source=$source mode=$mode"
+                        Log.i(TAG, "paired_final_start $fields")
+                        val result = try {
+                            recognition.finish(settings, preview = null, overflow = false, pcm, bounds,
+                                verifyModel = files::verify,
+                                retireLiveCleanup = { error("Text cleanup is disabled for this test") },
+                            )
+                        } catch (error: MissingLanguageRouteException) {
+                            check(mode == "strict" && error.configuredModelId == null)
+                            Log.i(TAG, "paired_final_refused $fields label=${error.detectedLanguage}")
+                            null
+                        }
+                        val words = result?.let { checkNotNull(it.result).text }.orEmpty().normalizedWords()
+                        val edits = align(case.reference, words).total
+                        Log.i(TAG, "paired_final_case $fields " +
+                            "model=${result?.choice?.model?.id} language=${result?.choice?.language} " +
+                            "ref_words=${case.reference.size} words=${words.size} edits=$edits")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesOrukeetGainOnIdenticalMicrophoneSamples() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetMicrophoneGain") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

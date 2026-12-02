@@ -5175,6 +5175,79 @@ the service unbound. Reinstalling the same debug and test packages with the
 service off, then enabling it after `stage=waiting_for_service`, allowed the
 test to start.
 
+#### Paired routing and recognizer comparison
+
+On the offline Huawei YAL-L21, the test recorded one speaker playback for
+each of four Czech and three English clips from the pinned FLEURS corpus.
+It used both the digital playback PCM and the microphone capture. All 14
+inputs passed the ordinary speech gate. Android reported an active built-in
+microphone patch at 16 kHz with the `VOICE_RECOGNITION` source. The phone
+was on USB power at media volume 10 of 15.
+
+For each input, production finalization used the same samples and speech
+bounds in strict routing, routing with automatic Orukeet fallback, direct
+selection of the assigned model, and direct selection of the alternative.
+The test ran without live preview or cleanup. Models can apply their own
+decode bounds within the shared capture. The recordings stayed in memory.
+
+| Source | Language | Strict routing | Routing with fallback | Direct assigned model | Direct Parakeet |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Digital | Czech | 30/74 (1 refused) | 22/74 | 22/74 | 26/74 |
+| Microphone | Czech | 60/74 (2 refused) | 44/74 | 44/74 | 43/74 |
+| Digital | English | 15/49 | 15/49 | 15/49 | 1/49 |
+| Microphone | English | 22/49 | 22/49 | 22/49 | 6/49 |
+
+The table counts word edits per reference word, including whole-utterance
+deletions on strict refusal. The direct assigned models were Czech Orukeet
+and English Zipformer. The alternatives were Czech Parakeet TDT v3 and
+English Parakeet TDT v2. English routing chose Zipformer on all six inputs.
+Parakeet v2 improved all three microphone scores. Czech scores varied by
+clip, with two results worse, one better and one tied on microphone PCM.
+
+On `cs-4844243567685415206.wav`, both sources started with `sl` and the
+retry stayed unassigned. On `cs-10536307417697686214.wav`, the digital
+input selected `cs` and the microphone capture returned `sk`.
+`cs-9505050723297396822.wav` reached the Czech route on both sources,
+with Orukeet at 3 edits digitally and 23 on the microphone samples. The
+microphone transcript had substantial errors even on the Czech route.
+This targeted sample measures failure mechanisms on these recordings.
+
+Stage the pinned bilingual manifest and clips as above, grant microphone
+access, and install VoxLingua, Orukeet, Zipformer and both Parakeet models.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e pairedFinalRoutes true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesFinalRoutesOnTheSameMicrophoneCaptures' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakAsrBench:I SeliaSpeakRouting:D '*:S'
+```
+
+#### Parakeet v2 as the English editor route
+
+With the same debug app and pin, a separate English editor run used
+Parakeet TDT v2 in the `en` route. VoxLingua selected it on all 12 English
+clips. Every result reached the editor with the expected caret, and all
+12 Undo operations restored the initial text and selection.
+
+| English model | Word edits / 260 words | Insert and Undo | Visible text at Stop | Median Stop to insert |
+| --- | ---: | ---: | ---: | ---: |
+| Zipformer, alternating bilingual run above | 103 | 12/12 | 11/12 | 0.983 s |
+| Parakeet v2, English-only repeat | 25 | 12/12 | 0/12 | 5.628 s |
+
+Both runs used new microphone captures on the same offline Huawei at
+media volume 10 of 15, with the same English playback fixtures. The
+Parakeet run omitted the interleaved Czech captures. This measures the
+accuracy and waiting time observed for each route on this setup. The
+paired experiment above compares model output with identical PCM on three
+English clips. USB supplied power in both editor runs.
+
+The paired and English editor runs used debug app SHA-256
+`92d1def7c00ecaa5d059760c7405cbd8c7cdfa62e2ebe5a9ab6a638e91b033bc` and
+test APK SHA-256
+`8513c1650f6da658a97fd3264249fdc357ceebcbdeb1b5b986e0dd8d1b059ccc`.
+For the editor run, use the routed corpus command with
+`-e routedEnglishModel parakeet-tdt-v2-int8`, `-e routedCorpusFallback true`
+and `-e routedCorpusFixtures` set to the comma-separated English basenames
+from the pinned manifest.
+
 #### Retrying a refused route and testing automatic fallback
 
 The Preview 33 source build reproduced the refused Czech recording with
