@@ -727,7 +727,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             val applied = applyDraft(running, preview, lengthFallback = original.takeUnless { it == preview })
             if (session !== running || state != State.LISTENING) return
-            if (applied == DraftWrite.REFUSED) {
+            if (applied == DraftWrite.REFUSED || applied == DraftWrite.PREVIEW_SETTLED_LATE) {
                 val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
                 if (current != null && running.draft.canRestore(current)) {
                     running.previewWritesBlocked = true
@@ -738,7 +738,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             when (applied) {
                 DraftWrite.PREVIEW_TOO_LONG -> if (running.orukeetPreview) running.stopPreviewInput()
-                DraftWrite.REFUSED, DraftWrite.REJECTED, DraftWrite.TIMED_OUT -> {
+                DraftWrite.REFUSED, DraftWrite.REJECTED, DraftWrite.TIMED_OUT, DraftWrite.PREVIEW_SETTLED_LATE -> {
                     cancelSession()
                     resetTargetState()
                     toast(getString(R.string.target_lost))
@@ -751,7 +751,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private enum class DraftWrite { APPLIED, REFUSED, REJECTED, PREVIEW_TOO_LONG, TIMED_OUT }
+    private enum class DraftWrite { APPLIED, REFUSED, REJECTED, PREVIEW_TOO_LONG, TIMED_OUT, PREVIEW_SETTLED_LATE }
     private enum class AckTimeout { REJECT, DICTATION, SETTLE_FOR_ROLLBACK }
 
     private suspend fun applyDraft(
@@ -774,11 +774,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (result == null) return DraftWrite.REJECTED
         val write = PendingFieldWrite(draft, result.text, result.cursor, result.cursor)
         val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, AckTimeout.DICTATION)
-        if (status != DraftWrite.APPLIED) return status
+        if (status != DraftWrite.APPLIED && status != DraftWrite.PREVIEW_SETTLED_LATE) return status
         draft.acknowledge(result)
         val raw = alternative?.let { draft.originalRecovery(it, result, node.maxTextLength) }
         undo = UndoSnapshot(after = draft.expected, before = draft.original, raw = raw, shortened = alternativeIsShortened)
-        return DraftWrite.APPLIED
+        return status
     }
 
     internal fun setField(
@@ -815,14 +815,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                 status == WriteStatus.APPLIED
             }
             if (applied == null && timeout != AckTimeout.REJECT) {
-                if (timeout == AckTimeout.DICTATION && state == State.LISTENING) {
-                    // Cancellation must capture the pending write before rolling back a late acknowledgement.
-                    cancelSession()
-                    resetTargetState()
-                    toast(getString(R.string.target_lost))
-                } else {
-                    // Stop can arrive while a live write is waiting. Settle it before the final editor write.
-                    settlePendingWrite(write, owner = running)
+                val livePreview = timeout == AckTimeout.DICTATION && running != null && state == State.LISTENING
+                if (settlePendingWrite(write, owner = running, finishPreview = livePreview)) {
+                    return DraftWrite.PREVIEW_SETTLED_LATE
                 }
             }
             when (applied) {
@@ -948,24 +943,33 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Editors can publish an accepted SET_TEXT after its acknowledgement deadline or after Cancel.
-    private suspend fun settlePendingWrite(write: PendingFieldWrite, owner: DictationSession? = null) {
-        withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
-            while (session === owner) {
-                val node = focusedEditable() ?: return@withTimeoutOrNull
-                if (!node.refresh()) return@withTimeoutOrNull
-                val current = node.toFacts(excludedPackages()) ?: return@withTimeoutOrNull
-                if (!write.accepts(current)) return@withTimeoutOrNull
-                val settled = FieldTargetPolicy.isFresh(write.destination, current) ||
-                    !write.selectionRequested && FieldTargetPolicy.isFresh(write.textAtEnd, current)
-                if (settled) {
+    // Continue a late preview only after the editor confirms both its text and caret.
+    private suspend fun settlePendingWrite(
+        write: PendingFieldWrite, owner: DictationSession? = null, finishPreview: Boolean = false,
+    ): Boolean = withTimeoutOrNull(FIELD_ACK_TIMEOUT_MS) {
+        while (session === owner) {
+            val node = focusedEditable() ?: return@withTimeoutOrNull false
+            if (!node.refresh()) return@withTimeoutOrNull false
+            val excluded = excludedPackages()
+            val current = node.toFacts(excluded) ?: return@withTimeoutOrNull false
+            if (!write.accepts(current)) return@withTimeoutOrNull false
+            val settled = FieldTargetPolicy.isFresh(write.destination, current) ||
+                !write.selectionRequested && FieldTargetPolicy.isFresh(write.textAtEnd, current)
+            if (settled) {
+                if (!finishPreview || state != State.LISTENING) {
                     write.draft.acknowledgeTextWrite(current.text, current)
-                    return@withTimeoutOrNull
+                    return@withTimeoutOrNull false
                 }
-                awaitFrame()
+                when (observeWrite(write, node, excluded, immediate = false)) {
+                    WriteStatus.APPLIED -> return@withTimeoutOrNull true
+                    WriteStatus.REJECTED -> return@withTimeoutOrNull false
+                    WriteStatus.WAITING -> Unit
+                }
             }
+            awaitFrame()
         }
-    }
+        false
+    } ?: false
 
     private suspend fun verifyModel(
         running: DictationSession, model: ModelSpec, invalidateOnMismatch: Boolean = true,

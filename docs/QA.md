@@ -6800,19 +6800,42 @@ the second playback, so the test scores only the complete first passage.
 The phone used USB power and had no default network.
 
 ```powershell
-adb -s DEVICE shell am instrument -w -e delayedLiveWriteOverlay true -e stopDuringLatePreview true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#rollsBackALateWriteDuringLivePreview' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e delayedLiveWriteOverlay true -e stopDuringLatePreview true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsRecordingWhenTheEditorAcknowledgesALiveWriteLate' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-Omit `stopDuringLatePreview` to check rollback when the write times out
-during recording. This control also passed and restored the original
-text and caret. Both cases use the one-second acknowledgement deadline
-and the existing additional settling window. The runner restored the
-installed APKs, preferences, network settings and media volume.
+The original control on that build cancelled dictation and restored the
+original text and caret when the preview reached the editor after the
+one-second acknowledgement deadline. The runner restored the installed
+APKs, preferences, network settings and media volume.
 
 Fixed debug app SHA-256
 `396eea8bcbb2e5c09b9dc54ecc0b96130a17cdf2a11ed8247e8cc0f39b61c31e`.
 Debug test APK SHA-256
 `fe7aaad0e1d0d781bfaa0e882027b2ff9e1cbaf420fb6a386b8e09c480c39a3c`.
+
+#### Keeping a recording after the editor acknowledges a live write late
+
+On the offline Huawei YAL-L21 with USB power, the same pinned English
+speaker fixture and editor delayed the first preview by 1,300 ms. Preview
+51's source build cancelled recording and the test lost the Stop control.
+The fixed build confirmed both the delayed text and its caret within the
+existing settling window, then paused further preview writes. Stop used
+the recording and committed all 17 reference words through Zipformer.
+Undo restored the surrounding text and caret. A separate Cancel run
+restored the editor after the late preview. With Stop pressed while the
+write was still pending, processing began 132 ms after the editor accepted
+it, and Undo restored the field after the commit.
+The separate late final-write control still restored the editor before
+offering the recognized words to copy.
+
+For Stop after the acknowledgement, omit `stopDuringLatePreview` in the
+command above. For Cancel after the acknowledgement, replace that option
+with `-e cancelAfterLatePreview true`. Use the same pinned English WAV,
+installed VoxLingua and Zipformer, and the same media volume. These are
+single acoustic replays in the debug editor on the Huawei.
+
+Fixed debug app SHA-256
+`423d54472d3c027093b0867c990933501a0fb35a726e1addac9b37ac96f3f36c`.
 
 #### A final editor write after its acknowledgement deadline
 

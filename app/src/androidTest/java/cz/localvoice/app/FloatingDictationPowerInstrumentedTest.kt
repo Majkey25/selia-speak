@@ -1657,7 +1657,7 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Test
-    fun rollsBackALateWriteDuringLivePreview() = runBlocking<Unit>(Dispatchers.Default) {
+    fun keepsRecordingWhenTheEditorAcknowledgesALiveWriteLate() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("delayedLiveWriteOverlay") == "true")
         checkConfiguredOverlay(routes = mapOf("en" to "zipformer-en-streaming"), delayLiveWrite = true)
     }
@@ -2614,6 +2614,7 @@ class FloatingDictationPowerInstrumentedTest {
                 }, { it.announces(OverlayPowerEditorActivity.DEFER_WRITE) }, 5_000).recycle()
             }
             val stopDuringWrite = auditArguments.getString("stopDuringLatePreview") == "true"
+            val cancelAfterWrite = auditArguments.getString("cancelAfterLatePreview") == "true"
             val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
             suspend fun play() = withTimeout(fixture.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
                 playPublicFixture(fixture)
@@ -2645,10 +2646,22 @@ class FloatingDictationPowerInstrumentedTest {
                     insertedWords(it).trim().startsWith(LOOPBACK_ENGLISH_REFERENCE)
                 })
                 undo.click()
+            } else {
+                playback.await()
+                val control = automation.awaitControl(if (cancelAfterWrite) cancelLabel else stopLabel,
+                    timeoutMs = 3_000, editorMatches = { insertedWords(it).isNotBlank() })
+                automation.tap(control)
+                if (!cancelAfterWrite) {
+                    val undo = automation.awaitControl(undoLabel, editorMatches = {
+                        insertedWords(it).trim() == LOOPBACK_ENGLISH_REFERENCE
+                    })
+                    automation.tap(undo)
+                }
             }
             playback.await()
             automation.awaitControl(startLabel, 5_000, without = undoLabel, editorMatches = ::restored)
-            Log.i("SeliaSpeakQA", "routed_overlay stage=late_live_restored stop_during_write=$stopDuringWrite original_text_and_caret=true")
+            Log.i("SeliaSpeakQA", "routed_overlay stage=late_live_restored stop_during_write=$stopDuringWrite " +
+                "cancel_after_write=$cancelAfterWrite original_text_and_caret=true")
         }
 
         @Suppress("DEPRECATION") // Android 9–12 still pool accessibility events.
