@@ -773,6 +773,47 @@ English and Czech fixtures to Parakeet, Zipformer and Parakeet. All nine
 transcripts matched their references after punctuation and case normalization.
 Four dashboard and two native editor tests passed on the same build.
 
+### Recovering speech after recording is interrupted
+
+Floating dictation now keeps the recorded samples when an interruption
+ends capture. If the audio passes the existing speech gate, Selia warns
+that capture stopped early and routes the captured audio normally.
+It decodes from the retained samples because a failed preview delivery
+may have missed audio already accepted by capture. Cancellation still
+discards the recording, and model trials still reject an interrupted run.
+
+On the offline, USB-powered Huawei YAL-L21, both builds ran the same
+instrumentation test with the real floating control and a native editor.
+The recorder received the pinned English PCM fixture at its read cadence.
+The debug replay callback injected an interruption after the last fixture
+chunk. The Preview 50 source build showed the failure toast and left the selected text
+untouched. The candidate showed the interruption notice, selected
+English Zipformer through VoxLingua, and inserted all 17 reference words.
+The test verified the inserted caret position and used Undo to restore
+the original text and selection at offsets `7..15`.
+
+The device test used PCM replay with live preview and semantic cleanup
+disabled. It did not physically interrupt the microphone. The JVM
+regressions separately simulate a recorder error return and a thrown
+read exception, check the exact retained PCM, and cover failures with
+no audio and strict model trials.
+
+The baseline debug APK SHA-256 was
+`09c1f8d01fb4d3795d14cea409728cdf97e42844c29160ff8a68a9aeb424e547`.
+The candidate was
+`dcdb45f9881b346db997e383c3e3053cf7e22b8fbfc9748d73f891560e93072d`.
+Both used test APK
+`213ce3f6ed2bf2ebc5cf37d0b3d0d75aa94c4d57d67d747653efb990921f10af`.
+
+Stage `files/parakeet-en.wav` and install VoxLingua, Zipformer English and
+Parakeet TDT v3. Grant microphone permission and enable the accessibility
+service after the `interrupted_capture` log shows `stage=waiting_for_service`. Use
+`baseline` on Preview 50 and `candidate` on the updated build.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e interruptedCaptureOverlay candidate -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsCapturedSpeechWhenRecordingIsInterrupted' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Final decoding from the captured audio range
 
 Final batch recognition now passes the original PCM array and the selected

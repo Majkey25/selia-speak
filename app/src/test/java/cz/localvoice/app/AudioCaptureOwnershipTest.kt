@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -70,6 +71,66 @@ class AudioCaptureOwnershipTest {
 
     @Test
     fun scopeCancellationDiscardsTheRecordingAndAllowsReuse() = verifyCancelledCapture(cancelScope = true)
+
+    @Test
+    fun interruptedDictationReturnsAcceptedSamplesAndReleasesTheMicrophone() =
+        verifyReadFailure(acceptedAudio = true, throws = false, recover = true)
+
+    @Test
+    fun unexpectedReadExceptionAlsoCompletesInterruptedDictation() =
+        verifyReadFailure(acceptedAudio = true, throws = true, recover = true)
+
+    @Test
+    fun anInterruptionWithoutAcceptedAudioStillFails() =
+        verifyReadFailure(acceptedAudio = false, throws = false, recover = true)
+
+    @Test
+    fun strictModelTrialsStillRejectInterruptedCaptures() =
+        verifyReadFailure(acceptedAudio = true, throws = false, recover = false)
+
+    private fun verifyReadFailure(acceptedAudio: Boolean, throws: Boolean, recover: Boolean) = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val capture = AudioCapture(30) { 8_000 }
+        val recorder = AtomicReference<AudioRecord?>()
+        val hasRead = AtomicBoolean(!acceptedAudio)
+        var accepted = 0
+        ShadowAudioRecord.setSourceProvider { audioRecord ->
+            recorder.set(audioRecord)
+            object : ShadowAudioRecord.AudioRecordSource {
+                override fun readInShortArray(audioData: ShortArray, offsetInShorts: Int, sizeInShorts: Int, isBlocking: Boolean): Int {
+                    if (hasRead.getAndSet(true)) {
+                        if (throws) throw IllegalStateException("Recorder disappeared")
+                        return AudioRecord.ERROR_DEAD_OBJECT
+                    }
+                    audioData.fill(1_000.toShort(), offsetInShorts, offsetInShorts + sizeInShorts)
+                    accepted = sizeInShorts
+                    return sizeInShorts
+                }
+            }
+        }
+        try {
+            capture.start(context, scope) {}
+            withTimeout(5_000) { while (capture.isRunning) yield() }
+            if (recover && acceptedAudio) {
+                val stopped = capture.stopDictation()
+                assertTrue(stopped.interrupted)
+                assertEquals(accepted, stopped.samples.size)
+                assertTrue(stopped.samples.all { it == 1_000 / 32_768f })
+            } else {
+                val error = assertFailsWith<IllegalStateException> {
+                    if (recover) capture.stopDictation() else capture.stop()
+                }
+                assertEquals("Microphone audio could not be read", error.message)
+            }
+            assertEquals(AudioRecord.STATE_UNINITIALIZED, recorder.get()?.state)
+        } finally {
+            capture.cancel()
+            scope.cancel()
+            ShadowAudioRecord.clearSource()
+        }
+    }
 
     @Test
     fun endingThePreviewLeavesLaterAudioAvailableAtStop() = runBlocking<Unit> {

@@ -63,6 +63,97 @@ class FloatingDictationPowerInstrumentedTest {
     private enum class RawWriteFailure { REJECTED, DELAYED }
 
     @Test
+    @Suppress("DEPRECATION") // The notification event is pooled on the physical test device.
+    fun keepsCapturedSpeechWhenRecordingIsInterrupted() = runBlocking<Unit>(Dispatchers.Default) {
+        val mode = InstrumentationRegistry.getArguments().getString("interruptedCaptureOverlay")
+        assumeTrue(mode == "baseline" || mode == "candidate")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val rate = AudioCapture.SAMPLE_RATE
+        val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val pcm = publicFixturePcm16(FloatArray(rate / 2) + fixture + FloatArray(rate / 2))
+        var offset = 0
+        val replay: (ShortArray) -> Unit = { chunk ->
+            check(offset < pcm.size) { "Injected interruption after the complete fixture" }
+            val count = minOf(chunk.size, pcm.size - offset)
+            pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+            chunk.fill(0, fromIndex = count)
+            offset += count
+        }
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val (originalConfig, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                activeModelId = "zipformer-en-streaming", language = "en", enabled = true, livePreview = false,
+                routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, semanticEnabled = false,
+                routes = mapOf("en" to "zipformer-en-streaming", "cs" to "parakeet-tdt-v3-int8"),
+                routingAutomaticFallback = false, routingFallbackOnLanguageChange = false,
+            ))
+            stored to checkNotNull(prefs.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        val start = context.getString(R.string.dictation_start)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val original = "Before selected After"
+        val intent = Intent(context, OverlayPowerEditorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
+            field.textSelectionStart == 7 && field.textSelectionEnd == 15
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(intent)
+            Log.i("SeliaSpeakQA", "interrupted_capture mode=$mode stage=waiting_for_service")
+            automation.awaitControl(start, 120_000L)
+            val field = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+            check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, original)
+            }))
+            automation.awaitControl(start, editorMatches = { it.text.toString() == original })
+            checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                .also { editor ->
+                    check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 7)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 15)
+                    }))
+                }
+            val ready = automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+            val expectedToast = context.getString(if (mode == "baseline") R.string.dictation_failed
+                else R.string.dictation_capture_interrupted)
+            val logStart = System.currentTimeMillis()
+            automation.executeAndWaitForEvent({ automation.tap(ready) }, { event ->
+                event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                    event.packageName?.toString() == context.packageName &&
+                    event.text.any { it.toString() == expectedToast }
+            }, 25_000).recycle()
+            if (mode == "candidate") {
+                val inserted = "before $LOOPBACK_ENGLISH_REFERENCE after"
+                val undoAction = automation.awaitControl(undo, 30_000L, editorMatches = {
+                    it.text.toString().wordsOnly() == inserted && it.textSelectionStart == it.textSelectionEnd &&
+                        it.textSelectionEnd == it.text.toString().lastIndexOf(" After")
+                })
+                automation.awaitRoutingLog(logStart, "final model=zipformer-en-streaming language=en")
+                automation.tap(undoAction)
+            }
+            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            Log.i("SeliaSpeakQA", "interrupted_capture mode=$mode stage=finished editor_restored=true")
+        } finally {
+            VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
+            context.startActivity(Intent(intent).putExtra(OverlayPowerEditorActivity.CLOSE, true))
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (prefs.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(prefs.edit().putString(SpeakSettings.CONFIGURATION_KEY, originalConfig).commit())
+                }
+            }
+        }
+    }
+
+    @Test
     fun routesDictationIntoALocalWebEditor() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("webDictation") == "true")

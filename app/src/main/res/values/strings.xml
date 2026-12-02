@@ -246,6 +246,7 @@
     <string name="dictation_model_required">Choose and install a model first.</string>
     <string name="dictation_microphone_required">Allow microphone access in Selia Speak.</string>
     <string name="dictation_microphone_failed">The microphone could not start. Check permission and try again.</string>
+    <string name="dictation_capture_interrupted">Recording was interrupted. Transcribing the audio already captured.</string>
     <string name="dictation_failed">Dictation failed. Check the model and try again.</string>
     <string name="dictation_settings_invalid">Dictation settings are invalid. Open Selia Speak and select a model again.</string>
     <string name="dictation_semantic_failed">Text cleanup failed. The raw transcript is available to copy.</string>

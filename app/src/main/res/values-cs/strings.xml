@@ -246,6 +246,7 @@
     <string name="dictation_model_required">Nejdříve vyberte a nainstalujte model.</string>
     <string name="dictation_microphone_required">Povolte mikrofon v Selia Speak.</string>
     <string name="dictation_microphone_failed">Mikrofon nelze spustit. Zkontrolujte oprávnění a zkuste to znovu.</string>
+    <string name="dictation_capture_interrupted">Nahrávání se přerušilo. Přepisuji dosud zachycený zvuk.</string>
     <string name="dictation_failed">Diktování selhalo. Zkontrolujte model a zkuste to znovu.</string>
     <string name="dictation_settings_invalid">Nastavení diktování není platné. Otevřete Selia Speak a znovu vyberte model.</string>
     <string name="dictation_semantic_failed">Úprava textu selhala. Původní přepis lze zkopírovat.</string>

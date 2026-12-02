@@ -114,7 +114,11 @@ class AudioCapture internal constructor(
                 val buffer = ShortArray(max(minBuffer / 2, 4_096))
                 var samples = 0
                 while (captured.running.get() && coroutineContext.isActive) {
-                    val read = audioRecord.read(buffer, 0, buffer.size)
+                    val read = try {
+                        audioRecord.read(buffer, 0, buffer.size)
+                    } catch (_: RuntimeException) {
+                        AudioRecord.ERROR
+                    }
                     if (read <= 0) {
                         if (captured.running.get()) finishCapture(captured, "Microphone audio could not be read", scope, onLimit)
                         break
@@ -153,7 +157,13 @@ class AudioCapture internal constructor(
         }
     }
 
-    suspend fun stop(): FloatArray {
+    internal data class StoppedDictation(val samples: FloatArray, val interrupted: Boolean)
+
+    suspend fun stop(): FloatArray = stopCapture(acceptInterruption = false).samples
+
+    internal suspend fun stopDictation(): StoppedDictation = stopCapture(acceptInterruption = true)
+
+    private suspend fun stopCapture(acceptInterruption: Boolean): StoppedDictation {
         val captured = synchronized(audioLock) {
             checkNotNull(active) { "Recording is not active" }.also {
                 check(!it.stopping && !it.cancelled) { "Recording is already stopping" }
@@ -165,12 +175,15 @@ class AudioCapture internal constructor(
             return withContext(Dispatchers.Default) {
                 runCatching { captured.recorder.stop() }
                 captured.job?.join()
-                val chunks = synchronized(audioLock) {
+                val (chunks, captureError) = synchronized(audioLock) {
                     if (captured.cancelled) throw CancellationException("Recording was cancelled")
-                    captured.error?.let { error(it) }
-                    captured.chunks.toList().also { captured.chunks.clear() }
+                    if (!acceptInterruption) captured.error?.let { error(it) }
+                    val recorded = captured.chunks.toList()
+                    captured.chunks.clear()
+                    recorded to captured.error
                 }
                 val sampleCount = chunks.sumOf { it.size }
+                if (captureError != null && sampleCount <= SAMPLE_RATE / 4) error(captureError)
                 require(sampleCount > SAMPLE_RATE / 4) { "No speech audio captured" }
                 val output = FloatArray(sampleCount)
                 var offset = 0
@@ -182,7 +195,7 @@ class AudioCapture internal constructor(
                 synchronized(audioLock) {
                     if (captured.cancelled) throw CancellationException("Recording was cancelled")
                 }
-                output
+                StoppedDictation(output, interrupted = captureError != null)
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {

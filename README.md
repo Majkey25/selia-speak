@@ -140,6 +140,8 @@ Choose the active cleanup model separately from the speech model. Several can be
 installed; only the selected cleanup model runs. This feature remains experimental
 and off by default. Review the result.
 Recording is bounded to 15 minutes and the transcript to 50,000 UTF-16 code units.
+If recording is interrupted, Selia shows a notice and can transcribe the
+speech already captured.
 Hardware memory, latency, battery use, and language accuracy require device checks.
 
 ## Privacy and safe insertion

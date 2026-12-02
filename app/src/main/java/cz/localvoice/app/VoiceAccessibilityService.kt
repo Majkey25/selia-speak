@@ -453,31 +453,34 @@ class VoiceAccessibilityService : AccessibilityService() {
                     running.keepOriginal = CompletableDeferred()
                     showRawBubble()
                 }
-                val samples: FloatArray
+                val stopped: AudioCapture.StoppedDictation
                 val reusePreview: Boolean
                 val range = try {
-                    samples = capture.stop()
+                    stopped = capture.stopDictation()
+                    val samples = stopped.samples
                     running.input.close()
                     val ordinary = withContext(Dispatchers.Default) {
                         speechGate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE)
                     }
-                    reusePreview = ordinary != null
-                    ordinary ?: run {
+                    // A failed preview callback may have missed samples already saved by capture.
+                    reusePreview = ordinary != null && !stopped.interrupted
+                    if (!reusePreview) {
                         val preview = running.recognition
                         if (preview != null) {
                             // Let the editor acknowledge any write already in flight before cancelling.
                             running.fieldWork.withLock { preview.cancel() }
                             preview.join()
                         }
-                        withContext(Dispatchers.Default) { recoverQuietSpeech(this@VoiceAccessibilityService, samples) }
-                            ?: throw IllegalArgumentException("No speech detected")
                     }
+                    ordinary ?: withContext(Dispatchers.Default) { recoverQuietSpeech(this@VoiceAccessibilityService, samples) }
+                        ?: throw IllegalArgumentException("No speech detected")
                 } catch (_: IllegalArgumentException) {
                     toast(getString(R.string.no_speech_detected))
                     restoreSessionDraft(running)
                     return@launch
                 }
-                val recognition = finishRecognition(running, samples, range, reusePreview)
+                if (stopped.interrupted) toast(getString(R.string.dictation_capture_interrupted))
+                val recognition = finishRecognition(running, stopped.samples, range, reusePreview)
                 val result = checkNotNull(recognition.result)
                 if (BuildConfig.DEBUG && running.config.routingEnabled) {
                     Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
