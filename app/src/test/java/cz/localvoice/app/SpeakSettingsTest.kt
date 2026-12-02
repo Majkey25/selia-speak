@@ -297,9 +297,10 @@ class SpeakSettingsTest {
         val pauseEnd = pauseStart + rate * 2 / 5
         val recognition = DictationRecognition(context)
 
-        suspend fun prepare(paused: Boolean, vararg labels: String): Int? {
+        suspend fun prepare(paused: Boolean, vararg labels: String, offset: Float = 0f): Int? {
             val audio = FloatArray(pauseEnd + 6 * rate) { index ->
-                if (paused && index in pauseStart until pauseEnd) 0f else if (index % 2 == 0) 0.1f else -0.1f
+                val signal = if (paused && index in pauseStart until pauseEnd) 0f else if (index % 2 == 0) 0.1f else -0.1f
+                signal + offset
             }
             val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
             val detected = labels.iterator()
@@ -315,8 +316,9 @@ class SpeakSettingsTest {
         }
 
         assertEquals((pauseStart + pauseEnd) / 2, prepare(true, "cs", "ja", "cs", "ja"))
+        assertEquals((pauseStart + pauseEnd) / 2, prepare(true, "cs", "ja", "cs", "ja", offset = 0.02f))
         assertNull(prepare(true, "cs", "ja", "cs", "cs"))
-        assertNull(prepare(false, "cs", "ja"))
+        assertNull(prepare(false, "cs", "ja", offset = 0.02f))
     }
 
     @Test fun failedFirstSegmentGoesStraightToTheCompleteRecording() = runBlocking<Unit> {

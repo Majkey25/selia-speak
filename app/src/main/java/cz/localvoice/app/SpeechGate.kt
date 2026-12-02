@@ -41,12 +41,16 @@ class SpeechGate(
         for (start in search.first..search.last + 1 - frame step frame) {
             checkpoint()
             val end = start + frame
+            var sum = 0.0
             var energy = 0.0
             for (index in start until end) {
                 val sample = samples[index].toDouble()
+                sum += sample
                 energy += sample * sample
             }
-            quiet = if (energy < quietLimit) quiet + frame else 0
+            // Use the same offset-independent energy as the speech gate.
+            val centeredEnergy = energy - sum * sum / frame
+            quiet = if (centeredEnergy < quietLimit) quiet + frame else 0
             if (quiet > longest) {
                 longest = quiet
                 midpoint = end - quiet / 2

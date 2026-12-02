@@ -2235,6 +2235,54 @@ pressure, or unplugged power. The debug APK SHA-256 was
 Add `-e finalOpeningWithOrukeet true` to the command above to exercise this
 path. Install VoxLingua, Zipformer English and Orukeet.
 
+#### Finding a Nemotron language pause with microphone offset
+
+The ordinary speech gate already subtracted each frame's mean. The
+separate pause scan for a confirmed language change used raw energy,
+so constant offset above the RMS threshold hid the pause. It now
+uses centered energy at the same threshold. VoxLingua must still
+confirm the two languages around the pause before Nemotron can use
+separate decoding windows. The focused JVM regression failed on the
+old scan and passed after the change, including the uninterrupted
+speech and disagreed-language controls.
+
+On the offline Huawei YAL-L21, both builds ran local VoxLingua and
+Nemotron on identical fixture PCM. Three copies of the pinned English
+WAV preceded the pinned Czech WAV. The mixed recording included an
+800 ms gap and the quiet lead in the Czech fixture. The second input
+added a constant 0.02 of full scale to every sample. The speech gate
+returned identical bounds for both inputs.
+
+| Input | Prepared split before / after | Word edits before / after, 62 reference words |
+| --- | --- | ---: |
+| Original | Sample 216,320 in both builds | 4 / 4 |
+| Offset | None / sample 216,320 | 5 / 4 |
+
+Both builds chose automatic Nemotron and retained the English opening
+and Czech ending anchors for both inputs. With the fix, the offset case
+also made both adjacent-window checks, which returned English and Czech.
+JUnit took 28.554 s and 29.188 s for the paired runs. The first attempt's
+test assertion was restricted to the inserted silence, although the pause
+also extended into the quiet Czech lead. The corrected test accounts for
+both portions. This verifies native routing and decoding on fixture PCM
+with a deliberately added offset. It does not measure live microphone
+offset, field insertion, or unplugged battery use. The original APKs,
+preferences and network settings were restored.
+
+App debug APK SHA-256 before
+`29c07da4d1072a34a3df170917d340691247f621775f29655d852a9490f2075d`,
+after `2e0c04ecfcaab33c62226bd144573b9fbfb502f412d99aec6dbcbd3189811143`.
+Test APK SHA-256
+`c0f41ada6755a5b58fe8399c76a226c7064ae7d96f5803a47c0b59b240e92255`.
+
+Install VoxLingua, Zipformer English, Orukeet and Nemotron. Stage the
+pinned `files/parakeet-en.wav` and `files/parakeet-cs.wav`. Add
+`-e nemotronOffsetSplit false` for the baseline.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e nemotronOffsetPause true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#routesBothLanguagesAcrossAnOffsetPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Checking a short ending that overlaps the final language window
 
 With live preview and language-change fallback enabled, VoxLingua can

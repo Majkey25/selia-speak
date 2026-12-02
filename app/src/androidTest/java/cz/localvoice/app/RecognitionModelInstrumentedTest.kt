@@ -1600,6 +1600,71 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun routesBothLanguagesAcrossAnOffsetPause() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("nemotronOffsetPause") == "true")
+        val expectOffsetSplit = arguments.getString("nemotronOffsetSplit", "true") == "true"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val englishModel = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czechModel = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val fallback = checkNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))
+        val config = SpeakConfig(activeModelId = englishModel.id, routingEnabled = true, detectorModelId = detector.id,
+            routes = mapOf("en" to englishModel.id, "cs" to czechModel.id), routingFallbackModelId = fallback.id,
+            routingFallbackOnLanguageChange = true)
+        assertTrue(listOf(englishModel, czechModel, fallback, detector).all(repository::isInstalled))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val gap = FloatArray(AudioCapture.SAMPLE_RATE / 4)
+        val opening = english + gap + english + gap + english
+        val pause = FloatArray(AudioCapture.SAMPLE_RATE * 4 / 5)
+        val original = opening + pause + czech
+        val reference = "$ENGLISH_REFERENCE $ENGLISH_REFERENCE $ENGLISH_REFERENCE $CZECH_REFERENCE".wordsOnly()
+        val recognition = DictationRecognition(context)
+        val gate = SpeechGate()
+        val czechSpeechStart = gate.speechRange(czech, AudioCapture.SAMPLE_RATE).audio.first
+        val pauseRange = opening.size until opening.size + pause.size + czechSpeechStart
+        val originalBounds = gate.speechRange(original, AudioCapture.SAMPLE_RATE)
+        DictationModelFiles(repository::acquireVerified).use { files ->
+            files.verify(detector)
+            for (offset in listOf(0f, 0.02f)) {
+                val samples = FloatArray(original.size) { original[it] + offset }
+                val bounds = gate.speechRange(samples, AudioCapture.SAMPLE_RATE)
+                assertEquals(originalBounds, bounds)
+                val speech = CapturedSpeech(samples, bounds)
+                val start = bounds.routingStart
+                val window = samples.copyOfRange(start, start + ROUTING_FINAL_SAMPLES)
+                val labels = mutableListOf<String?>()
+                val prepared = SpeechLanguageDetector(context, detector).use { engine ->
+                    checkNotNull(recognition.prepareRoutedOrukeet(config, null, { window },
+                        verifyModel = { error("The fallback is opened at Stop") },
+                        detectLanguage = { engine.detect(it).also(labels::add) },
+                        verifyCandidate = { error("Orukeet is not the selected model") },
+                        finalAudio = { speech }))
+                }
+                val result = recognition.finish(config, prepared, false, samples, bounds,
+                    verifyModel = { files.verify(it) }, retireLiveCleanup = {})
+                val words = checkNotNull(result.result).text.wordsOnly()
+                val englishOpening = words.startsWith("ask not what your country can do for you")
+                val ending = words.endsWith("rozhodnutí soudu")
+                Log.i("SeliaSpeakQA", "nemotron_offset offset=$offset labels=$labels split=${prepared.splitAt} " +
+                    "model=${result.choice.model.id} words=${reference.split(' ').size} edits=${wordEdits(reference, words)} " +
+                    "english_opening=$englishOpening czech_ending=$ending")
+                assertEquals(RecognitionChoice(fallback, null), result.choice)
+                assertEquals("Both detector windows must agree with their respective passages",
+                    listOf("en", "cs"), labels.take(2))
+                if (offset == 0f || expectOffsetSplit) {
+                    assertEquals(listOf("en", "cs", "en", "cs"), labels)
+                    assertTrue("The split must precede the Czech speech", checkNotNull(prepared.splitAt) in pauseRange)
+                    assertTrue(englishOpening)
+                    assertTrue(ending)
+                } else assertNull(prepared.splitAt)
+            }
+        }
+    }
+
+    @Test
     fun preparedParakeetFollowsTheFinalRouteAndMatchesFreshRecognition() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetPreparedRoute") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
