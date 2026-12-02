@@ -54,6 +54,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -72,6 +73,52 @@ internal const val CZECH_LOOPBACK_GAIN = 3.1622777f
 
 @RunWith(AndroidJUnit4::class)
 class DictationPowerInstrumentedTest {
+    @Test
+    fun savesTheTerminalPowerReport() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val report = AtomicFile(File.createTempFile("power-report", ".txt", context.cacheDir))
+        try {
+            val failure = IllegalStateException("work failed")
+            for (succeeds in listOf(true, false)) {
+                val error = runCatching {
+                    DictationPowerMeter(context, false, report = report).runPhases {
+                        if (!succeeds) throw failure
+                    }
+                }.exceptionOrNull()
+                assertTrue(error === if (succeeds) null else failure)
+                val lines = report.baseFile.readLines()
+                val id = lines.first().substringBefore(' ')
+                UUID.fromString(id.removePrefix("run_id="))
+                val terminal = if (succeeds) "completed" else "invalid"
+                assertEquals(listOf("$id event=started battery_only=false stages=0",
+                    "$id event=$terminal battery_only=false stages=0"), lines)
+            }
+        } finally {
+            report.delete()
+        }
+    }
+
+    @Test
+    fun reportsPowerReportWriteFailures() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val parentFile = File.createTempFile("power-report-parent", ".txt", context.cacheDir)
+        val report = AtomicFile(File(parentFile, "report.txt"))
+        try {
+            val writeError = runCatching {
+                DictationPowerMeter(context, false, report = report).runPhases { }
+            }.exceptionOrNull()
+            assertTrue("A completed workload must report an unwritable artifact", writeError is java.io.IOException)
+            val failure = IllegalStateException("work failed")
+            val workError = runCatching {
+                DictationPowerMeter(context, false, report = report).runPhases { throw failure }
+            }.exceptionOrNull()
+            assertTrue(workError === failure)
+            assertTrue(failure.suppressed.singleOrNull() is java.io.IOException)
+        } finally {
+            parentFile.delete()
+        }
+    }
+
     @Test
     fun measuresModelReadinessDuringRouteSelection() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("routeReadinessProbe") == "true")
@@ -442,17 +489,24 @@ internal class DictationPowerMeter(
                 powerMonitor = monitor
                 requireBatteryPower("before the run")
             }
-            logRun("started")
+            logMeasurement(runRecord("started"))
             work()
             if (batteryOnly) withContext(Dispatchers.Main.immediate) { requireBatteryPower("at the end of the run") }
-            logRun("completed")
+            val completed = runRecord("completed")
+            report?.let { saveReport(it, completed) }
+            Log.i("SeliaSpeakPower", completed)
         } catch (error: Throwable) {
-            logRun("invalid")
+            val invalid = runRecord("invalid")
+            Log.i("SeliaSpeakPower", invalid)
+            try {
+                report?.let { saveReport(it, invalid) }
+            } catch (reportError: Exception) {
+                error.addSuppressed(reportError)
+            }
             throw error
         } finally {
             powerMonitor?.let(context::unregisterReceiver)
             powerMonitor = null
-            report?.let(::saveReport)
         }
     }
 
@@ -528,26 +582,28 @@ internal class DictationPowerMeter(
             "models=${modelIds.sorted().joinToString(",")}")
     }
 
-    private fun logRun(event: String) =
-        logMeasurement("run_id=$runId event=$event battery_only=$batteryOnly stages=$emittedStages")
+    private fun runRecord(event: String) =
+        "run_id=$runId event=$event battery_only=$batteryOnly stages=$emittedStages"
 
     private fun logMeasurement(message: String) {
         if (report != null) reportLines += message
         Log.i("SeliaSpeakPower", message)
     }
 
-    private fun saveReport(file: AtomicFile) {
+    private fun saveReport(file: AtomicFile, terminal: String) {
+        val bytes = (reportLines + terminal).joinToString(separator = "\n", postfix = "\n").toByteArray()
+        val output = file.startWrite()
         try {
-            val output = file.startWrite()
-            try {
-                output.write(reportLines.joinToString(separator = "\n", postfix = "\n").toByteArray())
-                file.finishWrite(output)
-            } catch (error: java.io.IOException) {
-                file.failWrite(output)
-                throw error
-            }
-        } catch (error: java.io.IOException) {
-            Log.w("SeliaSpeakPower", "The power report could not be saved", error)
+            output.write(bytes)
+            output.fd.sync()
+        } catch (error: IOException) {
+            file.failWrite(output)
+            throw error
+        }
+        file.finishWrite(output)
+        // AtomicFile can log a commit failure without throwing. Reopen the result before announcing completion.
+        if (!file.readFully().contentEquals(bytes)) {
+            throw IOException("The saved power report does not match the run")
         }
     }
 

@@ -7589,6 +7589,15 @@ until both rounds complete. Check that the retrieved rows have all the
 `stage_index` values from 1 through the completion record's `stages` count.
 A run with missing stages, `event=invalid`, a missing completion record,
 or only `battery_only=false` rows gives no unplugged result.
+For a run that requests a report file, the meter checks that it can reopen
+the exact report before announcing completion. On Huawei Android 10, an
+unwritable report path previously returned success and logged
+`event=completed` without creating a report. The regression checks that
+this now fails the run and that a separate workload failure remains the
+primary error. A writable path produced exactly one terminal record in
+both the completed and invalid cases.
+[Android 10 AtomicFile implementation](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-10.0.0_r47/core/java/android/util/AtomicFile.java)
+
 The completion record validates power conditions for the run. Sensor
 readings marked `unsupported` still give no data for that property.
 The sampler targets one current reading every 500 ms. `coverage_ms` sums
