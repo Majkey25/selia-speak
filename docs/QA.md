@@ -9569,6 +9569,49 @@ adb -s DEVICE shell am instrument -w -e czechDecoderSearch true -e class 'cz.loc
 adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/czech-decoder-search.log
 ```
 
+#### Parakeet v3 thread comparison
+
+The Huawei YAL-L21 test used the same pinned Czech development subset
+and controls. It played each fixture once at volume 10/15 and kept
+both the digital buffer and the microphone capture. All 28 inputs
+passed the ordinary speech gate. The four passes used identical samples
+and decoder bounds in thread order 1, 2, 2, 1. Each pass opened a fresh
+recognizer with verified Parakeet v3 weights, the default CPU provider,
+and greedy search. All four passed exact result equality for each input,
+including punctuation and returned language.
+
+| Input, 12 corpus clips per pass | Threads | Word edits / 198 | Decode wall, passes 1 / 2 | Process CPU, passes 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Digital | 1 | 36 | 20.805 / 20.502 s | 20.833 / 20.531 s |
+| Digital | 2 | 36 | 12.796 / 12.867 s | 26.615 / 26.815 s |
+| Microphone | 1 | 48 | 21.410 / 21.154 s | 21.440 / 21.147 s |
+| Microphone | 2 | 48 | 13.269 / 13.396 s | 27.613 / 27.816 s |
+
+Two threads reduced microphone decode wall time by 36.7% to 38.0% and
+increased process CPU time by 28.8% to 31.5%. The microphone controls
+had zero and one edit in both modes. Model opening was measured
+separately. It took 2.755 and 2.439 s on one thread and 2.443 and 2.501 s
+on two. The first open was in the one-thread arm.
+
+Keep the single-thread default given the added CPU work. This comparison
+measured loaded-model decode and normalization, with no routing or editor
+insertion. The phone had no default network, remained connected to USB
+and warmed from 26.0 to 28.0 °C. Process CPU is a proxy for computation.
+Unplugged battery consumption remains unverified.
+
+JUnit completed in 342.179 s with 112 reported decodes and no empty result.
+An independent review recomputed the counts and timings from the saved
+report. The original APKs, dictation preferences, network settings and
+media volume were restored and verified.
+The app source was `8aa3699`. The app and instrumentation APK SHA-256
+values were `774459f0cbf6f72aa0d3d3862eb42b605a680e03b2eab780579c91f83bf4f201`
+and `11ec9f15970bcf90eda725898e003e70ab7b15cdac51e462ee9d2a72754d2b6d`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechThreadComparison true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesCzechDecoderSearchOnTheSameInputs' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell run-as com.majkeylab.seliaspeak cat cache/czech-parakeet-threads.log
+```
+
 #### Czech routing and transcription on 12 VoxPopuli speakers
 
 On the USB-powered Huawei YAL-L21 without a default network, VoxLingua

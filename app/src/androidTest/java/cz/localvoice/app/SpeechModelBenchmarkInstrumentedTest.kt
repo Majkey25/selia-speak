@@ -439,15 +439,17 @@ class SpeechModelBenchmarkInstrumentedTest {
 
     @Test
     fun comparesCzechDecoderSearchOnTheSameInputs() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("czechDecoderSearch") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        val compareThreads = arguments.getString("czechThreadComparison") == "true"
+        assumeTrue(compareThreads || arguments.getString("czechDecoderSearch") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         fun installed(id: String) = checkNotNull(ModelCatalog.byId(id)).also {
             assertTrue("Install $id in the model library", repository.isInstalled(it))
         }
-        val orukeet = installed(ModelCatalog.ORUKEET_MODEL_ID)
         val parakeet = installed("parakeet-tdt-v3-int8")
-        val whisper = installed("whisper-base-int8")
+        val orukeet = if (compareThreads) null else installed(ModelCatalog.ORUKEET_MODEL_ID)
+        val whisper = if (compareThreads) null else installed("whisper-base-int8")
         val directory = File(context.filesDir, "czech-search-corpus")
         assertEquals("Pinned Czech development subset",
             "8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f", sha256(File(directory, "cases.tsv")))
@@ -473,37 +475,62 @@ class SpeechModelBenchmarkInstrumentedTest {
             }
         }
         val rows = mutableListOf<String>()
-        suspend fun compare(model: ModelSpec, mode: String, beam: Boolean = false) {
+        val results = mutableMapOf<Pair<String, String>, RecognitionResult>()
+        suspend fun compare(model: ModelSpec, mode: String, beam: Boolean = false, threads: Int? = null, round: Int = 0) {
             val language = "cs".takeIf { model.manualLanguage }
             checkNotNull(repository.acquireVerified(model)).use {
-                val recognizer = if (beam) LocalRecognizer(context, model, language, 1, nemoBeamSearchForTest = true)
-                    else LocalRecognizer(context, model, language)
+                val openCpuStart = Process.getElapsedCpuTime()
+                val openStart = SystemClock.elapsedRealtimeNanos()
+                val recognizer = when {
+                    threads != null -> LocalRecognizer(context, model, language, threads)
+                    beam -> LocalRecognizer(context, model, language, 1, nemoBeamSearchForTest = true)
+                    else -> LocalRecognizer(context, model, language)
+                }
                 recognizer.use {
+                    if (threads != null) {
+                        val wallUs = (SystemClock.elapsedRealtimeNanos() - openStart) / 1_000
+                        val cpuMs = Process.getElapsedCpuTime() - openCpuStart
+                        Log.i(TAG, "czech_threads_open threads=$threads round=$round wall_us=$wallUs cpu_ms=$cpuMs")
+                    }
                     for ((case, source, speech) in inputs) {
                         val cpuStart = Process.getElapsedCpuTime()
                         val start = SystemClock.elapsedRealtimeNanos()
-                        val words = speech?.let {
+                        val result = speech?.let {
                             recognizer.transcribe(it.samples, splitOrukeetAtPauses = true, span = it.bounds.audio)
-                        }?.text?.normalizedWords().orEmpty()
+                        }
+                        val words = result?.text?.normalizedWords().orEmpty()
                         val wallUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
                         val cpuMs = Process.getElapsedCpuTime() - cpuStart
+                        if (threads != null) {
+                            check(result != null && words.isNotEmpty()) { "No recognized words for ${case.name} $source" }
+                            check(results.getOrPut(case.name to source) { result } == result) {
+                                "Thread count or repeat changed recognition for ${case.name} $source"
+                            }
+                        }
                         val edits = align(case.reference, words)
                         val row = "czech_search_case fixture=${case.name} source=$source model=${model.id} mode=$mode " +
                             "words=${case.reference.size} edits=${edits.total} empty=${words.isEmpty()} " +
                             "first=${words.firstOrNull() == case.reference.first()} last=${words.lastOrNull() == case.reference.last()} " +
-                            "wall_us=$wallUs cpu_ms=$cpuMs"
+                            "wall_us=$wallUs cpu_ms=$cpuMs" + if (threads == null) "" else " threads=$threads round=$round"
                         rows.add(row)
                         Log.i(TAG, row)
                     }
                 }
             }
         }
-        compare(orukeet, "greedy")
-        compare(parakeet, "greedy")
-        compare(parakeet, "beam2", beam = true)
-        compare(whisper, "greedy")
+        if (compareThreads) {
+            for ((round, order) in listOf(listOf(1, 2), listOf(2, 1)).withIndex()) {
+                for (threads in order) compare(parakeet, "greedy", threads = threads, round = round)
+            }
+        } else {
+            compare(checkNotNull(orukeet), "greedy")
+            compare(parakeet, "greedy")
+            compare(parakeet, "beam2", beam = true)
+            compare(checkNotNull(whisper), "greedy")
+        }
         assertEquals(112, rows.size)
-        File(context.cacheDir, "czech-decoder-search.log").writeText(rows.joinToString("\n", postfix = "\n"))
+        val report = if (compareThreads) "czech-parakeet-threads.log" else "czech-decoder-search.log"
+        File(context.cacheDir, report).writeText(rows.joinToString("\n", postfix = "\n"))
     }
 
     @Test
