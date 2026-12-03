@@ -31,12 +31,15 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CloudServiceInstrumentedTest {
     private enum class Review {
-        AUTOMATIC, APPROVE_BOTH, DECLINE_AUDIO, DECLINE_TEXT, CHANGE_SELECTION, TRANSCRIPT_ONLY, WITH_LANGUAGE, ON_DEVICE
+        AUTOMATIC, APPROVE_BOTH, DECLINE_AUDIO, DECLINE_TEXT, CHANGE_SELECTION, TRANSCRIPT_ONLY, WITH_LANGUAGE,
+        ON_DEVICE, RECOVER_ON_DEVICE, CANCEL_RECOVERY, NO_LOCAL_MODEL
     }
 
     @Test
     fun sendsOnlyFinalDictationAndRestoresSelection() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("cloudOverlay") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("cloudOverlay") == "true")
+        val recoverCloudSpeech = arguments.getString("cloudRecovery") == "true"
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val settings = CloudSettings(context)
@@ -56,10 +59,16 @@ class CloudServiceInstrumentedTest {
         val paths = CopyOnWriteArrayList<String>()
         val cleanInputs = CopyOnWriteArrayList<String>()
         val languageHints = CopyOnWriteArrayList<String>()
+        val livePath = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val path = request.url.encodedPath
             paths.add(path)
+            if (path == livePath) {
+                check(request.body == null)
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(429).message("Fixture quota reached").body("".toResponseBody()).build()
+            }
             val body = when (path) {
                 "/v1/audio/transcriptions" -> JSONObject().put("text", transcript).toString()
                 "/v1/chat/completions" -> {
@@ -79,9 +88,12 @@ class CloudServiceInstrumentedTest {
         }.build()
         val transport = CloudDictation(settings::authorizedKey, settings::finishRequest, client)
         val profile = CloudProfile("custom", "https://dictation.invalid/v1", "fixture", enabled = false)
+        val translate = GeminiLiveModel.TRANSLATION
+        val liveProfile = CloudProfile(translate.id, GeminiLiveModel.BASE_URL, translate.id, false, targetLanguage = "cs")
         val owned = mutableMapOf<CloudTask, String>()
         fun save(task: CloudTask, enabled: Boolean, review: Review = Review.AUTOMATIC, shareLanguage: Boolean = false) {
-            settings.save(task, profile.copy(enabled = enabled, askBeforeSending = review != Review.AUTOMATIC,
+            val selected = if (task == CloudTask.TRANSCRIPTION && recoverCloudSpeech) liveProfile else profile
+            settings.save(task, selected.copy(enabled = enabled, askBeforeSending = !recoverCloudSpeech && review != Review.AUTOMATIC,
                 shareLanguage = shareLanguage),
                 if (task in owned) null else "fixture-key",
                 expectedRevision = owned[task])
@@ -141,6 +153,13 @@ class CloudServiceInstrumentedTest {
             val localInstalled = ModelRepository(context).isInstalled(local)
             val both = CloudTask.entries.toSet()
             val stages = buildList {
+                if (recoverCloudSpeech) {
+                    check(localInstalled) { "Install Zipformer for the on-device recovery check" }
+                    add(both to Review.NO_LOCAL_MODEL)
+                    add(both to Review.RECOVER_ON_DEVICE)
+                    add(both to Review.CANCEL_RECOVERY)
+                    return@buildList
+                }
                 add(setOf(CloudTask.TRANSCRIPTION) to Review.AUTOMATIC)
                 for (review in listOf(Review.AUTOMATIC, Review.APPROVE_BOTH, Review.DECLINE_AUDIO,
                     Review.DECLINE_TEXT, Review.CHANGE_SELECTION)) add(both to review)
@@ -155,11 +174,11 @@ class CloudServiceInstrumentedTest {
                 Log.i("SeliaCloudQA", "review=$review tasks=$stagesEnabled")
                 val cleanup = CloudTask.CLEANUP in stagesEnabled
                 val cloudSpeech = CloudTask.TRANSCRIPTION in stagesEnabled
-                val onDevice = review == Review.ON_DEVICE
+                val onDevice = review == Review.ON_DEVICE || review == Review.RECOVER_ON_DEVICE
                 save(CloudTask.CLEANUP, cleanup, if (onDevice) Review.AUTOMATIC else review,
                     shareLanguage = review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE)
                 save(CloudTask.TRANSCRIPTION, cloudSpeech, review)
-                if (!cloudSpeech || onDevice) {
+                if (!cloudSpeech || onDevice || review == Review.CANCEL_RECOVERY) {
                     SpeakSettings.save(context, SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
                 }
                 var offset = 0
@@ -179,7 +198,27 @@ class CloudServiceInstrumentedTest {
                     val stop = automation.awaitControl(finish, editorMatches = ::restored)
                     check(paths.isEmpty())
                     automation.tap(stop)
-                    if (cloudSpeech && review != Review.AUTOMATIC) {
+                    if (recoverCloudSpeech) {
+                        if (review == Review.NO_LOCAL_MODEL) {
+                            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                            check(paths.toList() == listOf(livePath))
+                            Log.i("SeliaCloudQA", "passed review=$review tasks=$stagesEnabled")
+                            paths.clear()
+                            continue
+                        }
+                        val recoveryLabel = if (onDevice) R.string.cloud_transcribe_on_device else R.string.cancel
+                        val recover = reviewButton(recoveryLabel, context.getString(R.string.cloud_recover_audio))
+                        check(reviewNodes(context.getString(R.string.cloud_recover_rate_limit_title)).isNotEmpty())
+                        check(paths.toList() == listOf(livePath))
+                        automation.tap(recover)
+                        if (!onDevice) {
+                            automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                            check(paths.toList() == listOf(livePath))
+                            Log.i("SeliaCloudQA", "passed review=$review tasks=$stagesEnabled")
+                            paths.clear()
+                            continue
+                        }
+                    } else if (cloudSpeech && review != Review.AUTOMATIC) {
                         val sendAudio = reviewButton(R.string.cloud_review_send_audio, profile.baseUrl)
                         check(paths.isEmpty())
                         if (review == Review.CHANGE_SELECTION) {
@@ -231,7 +270,8 @@ class CloudServiceInstrumentedTest {
                     } catch (error: IllegalStateException) {
                         throw IllegalStateException("Insertion failed for $review with $stagesEnabled and requests $paths", error)
                     }
-                    val expected = listOfNotNull("/v1/audio/transcriptions".takeIf { cloudSpeech && !onDevice },
+                    val expected = if (recoverCloudSpeech) listOf(livePath) else
+                        listOfNotNull("/v1/audio/transcriptions".takeIf { cloudSpeech && !onDevice },
                         "/v1/chat/completions".takeIf { cleaned })
                     check(paths.toList() == expected)
                     check(languageHints.toList() == if (cleaned) {

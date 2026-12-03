@@ -107,6 +107,37 @@ The test tapped the quota button and intercepted the HTTPS intent to Google
 AI Studio's `/rate-limit` page, so it opened no browser and sent no data.
 All 14 JVM cloud tests passed, including the local HTTPS WebSocket cases.
 
+### On-device recovery after a cloud rate limit
+
+On the offline Huawei YAL-L21, the editor test replayed the pinned English PCM
+into the floating microphone flow. The selected cloud configuration was Gemini
+4 Live Translate targeting Czech, with cloud cleanup enabled. The injected
+transport returned 429 during the WebSocket handshake. The original build failed
+because the local recovery button never appeared. The candidate passed all three
+scenarios in 22.02 seconds.
+
+* With local Zipformer selected, **Transcribe on device** inserted all 17
+  original English words. Undo restored the exact editor text and selection.
+* Cancel left the text and selection unchanged.
+* With no local model configured, the editor returned to Ready with no insertion.
+
+Each scenario made zero requests before Stop, one handshake attempt, and no
+cloud cleanup call. APKs, dictation settings, Wi-Fi and accessibility settings
+matched their original values after restoration. The test did not use a real
+Google key or exercise a failure after uploading audio.
+
+The existing consent test also passed all ten scenarios in a separate run of
+92.633 seconds. The first run timed out at editor insertion after declining
+cleanup. The timeout did not recur with the same APKs. All 265 JVM tests,
+Android lint, and debug, instrumentation, and release assembly passed.
+
+Stage the pinned `files/parakeet-en.wav`, install Zipformer, and use the same
+permissions and isolated cloud settings store as in the cloud editor test.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cloudOverlay true -e cloudRecovery true -e class cz.localvoice.app.CloudServiceInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision

@@ -3,4 +3,8 @@
     <string name="cloud_transcription_failed">Cloud transcription failed. Check your connection and provider settings.</string>
     <string name="cloud_cleanup_failed">Cloud text cleanup failed. You can copy the original transcript.</string>
     <string name="cloud_rate_limited">Cloud rate limit reached. Try later or dictate on your device.</string>
+    <string name="cloud_recover_title">Cloud transcription unavailable</string>
+    <string name="cloud_recover_rate_limit_title">Cloud rate limit reached</string>
+    <string name="cloud_recover_audio">Transcribe this recording in its original language on your device? Selia will send nothing else.</string>
+    <string name="cloud_transcribe_on_device">Transcribe on device</string>
 </resources>

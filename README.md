@@ -192,7 +192,10 @@ Google lists free-tier limits of 65,000 tokens per minute for
 [Gemini 4 Live](https://aistudio.google.com/docs/rate-limits#gemini-4-live)
 and 20,000 for [Gemini 4 Live Translate](https://aistudio.google.com/docs/rate-limits#gemini-4-live-translate).
 Check your project's active quota in [Google AI Studio](https://aistudio.google.com/rate-limit).
-If the connection returns HTTP 429, Selia reports the limit without retrying.
+If cloud transcription fails and a local speech model is ready, Selia offers
+to transcribe the same recording on the device in the spoken language. This
+option skips cloud cleanup and makes no further upload. A Gemini Live HTTP 429
+shows the provider limit.
 Google may use audio submitted to free services to improve its products. Its
 terms require Paid Services when making API clients available to users in the
 EEA, Switzerland, or the UK. See the [Gemini API terms](https://aistudio.google.com/docs/terms).
