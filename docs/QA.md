@@ -1034,6 +1034,47 @@ latency during an actual 900-second dictation remain unmeasured.
 adb -s DEVICE shell am instrument -w -e captureScanCancellation true -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#comparesCpuForCancelledAndCompletedCaptureScans' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Streaming result reuse
+
+The streaming recognizer reuses its last result while it buffers audio.
+Decoding invalidates that result, and Stop always reads the native result
+after flushing the stream. The pinned sherpa-onnx implementation reads
+the stored decoder hypothesis for [Zipformer](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/online-recognizer-transducer-impl.h#L330-L340),
+[Nemotron](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/online-recognizer-transducer-nemo-impl.h#L93-L109)
+and [Parakeet Unified](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/online-recognizer-transducer-nemo-parakeet-unified-impl.h#L83-L91).
+
+On the USB-connected Huawei YAL-L21 with no default network, the baseline
+and candidate used the same instrumentation APK and pinned
+`files/parakeet-en.wav` samples. Zipformer and Nemotron ran twice on three
+copies of the clip separated by 500 ms pauses. Parakeet Unified ran once
+on the single clip. Both builds used the 4,096-sample PCM16 capture path
+and flushed the final result. Each of the five pairs had the same SHA-256
+digest for the ordered partial and final text and languages.
+
+| Model | Native result reads per run, before → after | Process CPU, baseline (ms) | Process CPU, candidate (ms) |
+| --- | ---: | ---: | ---: |
+| Zipformer English | 62 → 50 | 2,266–2,294 | 2,283–2,289 |
+| Nemotron streaming | 62 → 29 | 7,483–7,486 | 7,516–7,533 |
+| Parakeet Unified | 20 → 19 | 33,947 | 34,131 |
+
+These runs establish fewer JNI result reads. CPU and elapsed times were
+within 1% in each pair. The USB replay gives no battery discharge measurement.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e streamingResultReads candidate -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#countsStreamingNativeResultReadsOnTheSameAudio' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For comparison, use `streamingResultReads baseline` on a build that has
+the getter counter and reads the native result for every chunk. Match
+`stream_result_reads` rows by model and trial, then compare their digests.
+The instrumented assertions check read counts and a nonempty final result.
+
+The candidate also passed `routesCzechAndEnglishThroughTheFloatingMicrophone`
+with `routedOverlay=true` and `routedCzechModel=parakeet-tdt-v3-int8`.
+On the offline Huawei, speaker-to-microphone Czech selected Parakeet TDT v3
+and English selected Zipformer. Both clips reached the editor with zero word
+edits. Undo restored the text and caret after each recording.
+
 ### Routed Stop and English formatting
 
 On the Huawei, a short speaker-to-microphone trial on the older build started

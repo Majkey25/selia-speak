@@ -863,6 +863,53 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun countsStreamingNativeResultReadsOnTheSameAudio() = runBlocking<Unit>(Dispatchers.Default) {
+        val mode = InstrumentationRegistry.getArguments().getString("streamingResultReads")
+        assumeTrue(mode in listOf("baseline", "candidate"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val clip = publicFixturePcm16(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256))
+        val models = listOf("zipformer-en-streaming", "nemotron-3-5-streaming-560ms-int8", "parakeet-unified-en-560ms-int8")
+        for (id in models) {
+            val spec = checkNotNull(ModelCatalog.byId(id))
+            val unified = spec.family == ModelFamily.PARAKEET_UNIFIED
+            val gap = AudioCapture.SAMPLE_RATE / 2
+            val joined = ShortArray(if (unified) clip.size else clip.size * 3 + gap * 2)
+            repeat(if (unified) 1 else 3) { clip.copyInto(joined, it * (clip.size + gap)) }
+            val chunks = joined.indices.step(4_096).map { joined.copyOfRange(it, minOf(it + 4_096, joined.size)) }
+            checkNotNull(repository.acquireVerified(spec)).use {
+                LocalRecognizer(context, spec, "en".takeIf { spec.manualLanguage }).use { recognizer ->
+                    check(LocalRecognizer.observeStreamingResultReadForTest == null)
+                    var reads = 0
+                    LocalRecognizer.observeStreamingResultReadForTest = { reads++ }
+                    try {
+                        repeat(if (unified) 1 else 2) { trial ->
+                            reads = 0
+                            val (results, wallMs, cpuMs) = recognizer.openStream().use { stream ->
+                                val cpu = Process.getElapsedCpuTime()
+                                val start = SystemClock.elapsedRealtime()
+                                val partials = chunks.map(stream::acceptPcm16)
+                                val results = partials + stream.finish()
+                                Triple(results, SystemClock.elapsedRealtime() - start, Process.getElapsedCpuTime() - cpu)
+                            }
+                            val content = results.joinToString("\u0000") { "${it.language.orEmpty()}\u0001${it.text}" }
+                            val digest = MessageDigest.getInstance("SHA-256").digest(content.toByteArray())
+                                .joinToString("") { "%02x".format(it) }
+                            Log.i("SeliaSpeakQA", "stream_result_reads mode=$mode model=$id trial=$trial " +
+                                "chunks=${chunks.size} reads=$reads wall_ms=$wallMs cpu_ms=$cpuMs digest=$digest")
+                            assertTrue(results.last().text.isNotBlank())
+                            if (mode == "baseline") assertEquals(chunks.size + 1, reads)
+                            else assertTrue("$id should reuse the result when no audio was decoded", reads in 2..chunks.size)
+                        }
+                    } finally {
+                        LocalRecognizer.observeStreamingResultReadForTest = null
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun failedRoutedPreviewStillAllowsFinalModelSwitch() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("failedRoutedPreview") == "true")

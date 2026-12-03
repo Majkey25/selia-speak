@@ -459,6 +459,7 @@ class LocalRecognizer internal constructor(
         private var finished = false
         private var released = false
         private var punctuation: OnlinePunctuation? = null
+        private var resultNeedsRefresh = true
         private var previousRaw: String? = null
         private var previousResult: RecognitionResult? = null
 
@@ -494,6 +495,7 @@ class LocalRecognizer internal constructor(
             ensureActive()
             check(!finished) { "Streaming dictation is already finished" }
             finished = true
+            resultNeedsRefresh = true
             // Parakeet Unified pads its final window internally once inputFinished() is signalled.
             if (spec.family != ModelFamily.PARAKEET_UNIFIED) {
                 val padding = if (spec.family == ModelFamily.NEMOTRON) NEMOTRON_TAIL_PADDING_SAMPLES else TAIL_PADDING_SAMPLES
@@ -533,17 +535,25 @@ class LocalRecognizer internal constructor(
 
         private fun decodeReady() {
             val recognizer = requireNotNull(online)
-            while (recognizer.isReady(stream)) recognizer.decode(stream)
+            while (recognizer.isReady(stream)) {
+                resultNeedsRefresh = true
+                recognizer.decode(stream)
+            }
         }
 
         private fun result(): RecognitionResult {
+            // Buffered samples can change the hypothesis once the recognizer decodes them.
+            val cached = previousResult
+            if (!resultNeedsRefresh && cached != null) return cached
+            if (BuildConfig.DEBUG) observeStreamingResultReadForTest?.invoke()
             val raw = requireNotNull(online).getResult(stream).text.trim()
             check(raw.length <= MAX_TRANSCRIPT_CHARS) { "Dictation text exceeds the supported limit" }
-            previousResult?.let { if (previousRaw == raw) return it }
-            return RecognitionResult(format(raw), language ?: spec.languages.singleOrNull()).also {
-                previousRaw = raw
-                previousResult = it
-            }
+            val current = cached?.takeIf { previousRaw == raw }
+                ?: RecognitionResult(format(raw), language ?: spec.languages.singleOrNull())
+            previousRaw = raw
+            previousResult = current
+            resultNeedsRefresh = false
+            return current
         }
 
         private fun format(raw: String): String {
@@ -560,6 +570,7 @@ class LocalRecognizer internal constructor(
     }
 
     companion object {
+        @Volatile internal var observeStreamingResultReadForTest: (() -> Unit)? = null
         const val MAX_TRANSCRIPT_CHARS = 50_000
         private const val MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 900
         private const val WHISPER_CHUNK_SAMPLES = AudioCapture.SAMPLE_RATE * 29
