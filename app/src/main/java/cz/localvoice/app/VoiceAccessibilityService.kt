@@ -1228,7 +1228,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private suspend fun retryUnmatchedRoute(
         running: DictationSession, samples: FloatArray, bounds: SpeechGate.Bounds, error: MissingLanguageRouteException,
     ): SessionRecognition? {
-        if (running.usesCloud || running.config.routingAutomaticFallback || error.configuredModelId != null) throw error
+        if (running.config.routingAutomaticFallback || error.configuredModelId != null) throw error
         val model = SpeakSettings.automaticFallbackModel(running.config) ?: throw error
         if (!withContext(Dispatchers.IO) { ModelRepository(this@VoiceAccessibilityService).isInstalled(model) }) throw error
         restoreSessionDraft(running)
@@ -1237,6 +1237,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             R.string.dictation_route_retry, R.string.cancel, null, title = R.string.dictation_route_retry_title)
         if (retry != OverlayDecision.ACCEPT) return null
         requireCurrentDictation(running)
+        running.cloudBypassed = true
         val config = running.config.copy(activeModelId = model.id, language = null, routingEnabled = false)
         return finishRecognition(running, samples, bounds, reusePreview = false, config = config).also {
             requireCurrentDictation(running)

@@ -68,6 +68,31 @@ verified with touch. Hardware keyboard navigation does not reach that window.
 The prompt expires after one minute. Live vendor requests and screen reader
 navigation were not exercised.
 
+### Retrying an unmatched local route with cloud options enabled
+
+On the offline Huawei YAL-L21, the test replayed the pinned English PCM into
+the floating microphone with only Czech assigned and Orukeet installed as the
+automatic model. Automatic fallback remained off. Before the fix, VoxLingua
+reported English and the editor never received the one-time retry offer when
+cloud cleanup was enabled.
+
+On the fixed build, the offer appeared both with local recognition and cloud
+cleanup enabled, and after **Keep on device** with both cloud tasks enabled.
+Cloud cleanup was set to send without prompting in both cases. Accepting
+**Transcribe this recording** selected automatic Orukeet. Both cases inserted
+all 17 reference words at the selection, preserved the surrounding text and
+landed the caret before the suffix. Undo restored the exact original selection
+and text. The injected transport observed zero requests and the saved routes
+were unchanged. The two cases completed in 33.295 s on USB power. The test
+replayed PCM through the capture path and used no Google key or microphone input.
+
+Stage the pinned `files/parakeet-en.wav`, install VoxLingua and Orukeet, and
+use the isolated cloud settings and editor setup described above.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cloudOverlay true -e cloudUnmatchedRoute true -e class cz.localvoice.app.CloudServiceInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Language choice at confirmation
 
 The same device command passed both tests in 85.599 seconds on the offline

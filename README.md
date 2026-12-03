@@ -74,8 +74,9 @@ Advanced settings are collapsed by default:
   check an ending of at least two seconds after a pause beyond the opening.
   An enabled automatic fallback can handle an unmatched language. With local
   dictation and automatic fallback off, Selia can offer **Transcribe this
-  recording** using the selected, installed automatic model. The choice applies
-  to that recording. You can enable **Use automatic transcription if no route
+  recording** using the selected, installed automatic model. The retry stays on
+  the device, including when cloud cleanup is enabled, and applies to that recording.
+  You can enable **Use automatic transcription if no route
   matches** to apply the fallback automatically.
   The fallback also tries short recordings when the detector returns no language.
   With live preview available and VoxLingua, an enabled Orukeet fallback can

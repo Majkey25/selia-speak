@@ -40,6 +40,8 @@ class CloudServiceInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("cloudOverlay") == "true")
         val recoverCloudSpeech = arguments.getString("cloudRecovery") == "true"
+        val retryUnmatched = arguments.getString("cloudUnmatchedRoute") == "true"
+        require(!(recoverCloudSpeech && retryUnmatched))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val settings = CloudSettings(context)
@@ -150,9 +152,22 @@ class CloudServiceInstrumentedTest {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 15)
             }))
             val local = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
-            val localInstalled = ModelRepository(context).isInstalled(local)
+            val repository = ModelRepository(context)
+            val localInstalled = repository.isInstalled(local)
             val both = CloudTask.entries.toSet()
+            val unmatchedConfig = if (retryUnmatched) {
+                val batch = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+                val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+                check(listOf(batch, detector).all(repository::isInstalled)) { "Install Orukeet and VoxLingua for the route retry" }
+                SpeakConfig(activeModelId = batch.id, routingEnabled = true, routes = mapOf("cs" to batch.id),
+                    detectorModelId = detector.id, enabled = true)
+            } else null
             val stages = buildList {
+                if (retryUnmatched) {
+                    add(setOf(CloudTask.CLEANUP) to Review.AUTOMATIC)
+                    add(both to Review.ON_DEVICE)
+                    return@buildList
+                }
                 if (recoverCloudSpeech) {
                     check(localInstalled) { "Install Zipformer for the on-device recovery check" }
                     add(both to Review.NO_LOCAL_MODEL)
@@ -174,12 +189,12 @@ class CloudServiceInstrumentedTest {
                 Log.i("SeliaCloudQA", "review=$review tasks=$stagesEnabled")
                 val cleanup = CloudTask.CLEANUP in stagesEnabled
                 val cloudSpeech = CloudTask.TRANSCRIPTION in stagesEnabled
-                val onDevice = review == Review.ON_DEVICE || review == Review.RECOVER_ON_DEVICE
+                val onDevice = retryUnmatched || review == Review.ON_DEVICE || review == Review.RECOVER_ON_DEVICE
                 save(CloudTask.CLEANUP, cleanup, if (onDevice) Review.AUTOMATIC else review,
                     shareLanguage = review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE)
                 save(CloudTask.TRANSCRIPTION, cloudSpeech, review)
                 if (!cloudSpeech || onDevice || review == Review.CANCEL_RECOVERY) {
-                    SpeakSettings.save(context, SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
+                    SpeakSettings.save(context, unmatchedConfig ?: SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
                 }
                 var offset = 0
                 val delivered = CompletableDeferred<Unit>()
@@ -259,12 +274,25 @@ class CloudServiceInstrumentedTest {
                         check(paths.isEmpty())
                         automation.tap(if (review == Review.WITH_LANGUAGE) sendWithLanguage else sendText)
                     }
+                    if (retryUnmatched) {
+                        val model = checkNotNull(ModelCatalog.byId(checkNotNull(unmatchedConfig).activeModelId))
+                        val label = context.getString(R.string.dictation_route_retry)
+                        val message = context.getString(R.string.dictation_route_retry_message, model.name)
+                        val retry = reviewButton(R.string.dictation_route_retry, message)
+                        check(paths.isEmpty()) { "$label must be offered before any upload" }
+                        automation.tap(retry)
+                    }
                     val cleaned = cleanup && review != Review.DECLINE_TEXT && !onDevice
                     val result = if (cleaned) edited else transcript
                     val inserted = try {
                         automation.awaitControl(undo, editorMatches = {
                             val text = it.text.toString()
-                            if (onDevice) text.wordsOnly() == "before $english after"
+                            if (retryUnmatched) {
+                                val caret = text.length - " After".length
+                                caret > 7 && text.startsWith("Before ") && text.endsWith(" After") &&
+                                    text.substring(7, caret).wordsOnly() == english &&
+                                    it.textSelectionStart == caret && it.textSelectionEnd == caret
+                            } else if (onDevice) text.wordsOnly() == "before $english after"
                             else text == "Before $result After"
                         })
                     } catch (error: IllegalStateException) {
@@ -277,13 +305,14 @@ class CloudServiceInstrumentedTest {
                     check(languageHints.toList() == if (cleaned) {
                         listOf(if (review == Review.WITH_LANGUAGE) "en" else "")
                     } else emptyList())
-                    if (cloudSpeech) {
+                    if (cloudSpeech || onDevice) {
                         check(cleanInputs.toList() == if (cleaned) listOf(transcript) else emptyList())
                     } else {
                         check(cleanInputs.single().wordsOnly() == english)
                     }
                     automation.tap(inserted)
                     automation.awaitControl(start, without = undo, editorMatches = ::restored)
+                    if (unmatchedConfig != null) check(SpeakSettings.load(context) == unmatchedConfig)
                     Log.i("SeliaCloudQA", "passed review=$review tasks=$stagesEnabled")
                     paths.clear()
                     cleanInputs.clear()
