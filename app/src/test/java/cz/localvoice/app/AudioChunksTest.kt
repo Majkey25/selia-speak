@@ -180,6 +180,25 @@ class AudioChunksTest {
         assertEquals(listOf(0 until cleanSplit, cleanSplit until samples.size), orukeetRanges(samples).toList())
     }
 
+    @Test
+    fun orukeetMergesOnlyTheFirstPauseWhenTheOpeningHasNoSpeech() {
+        val second = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(5 * second)
+        samples.fillActivity(0, second)
+        samples.fillActivity(2 * second, 3 * second)
+        samples.fillActivity(4 * second, samples.size)
+        val original = orukeetRanges(samples).toList()
+        assertEquals(3, original.size)
+        val checked = mutableListOf<IntRange>()
+        val merged = orukeetRanges(samples, checkLeadingSpeech = { opening ->
+            checked += opening
+            false
+        }).toList()
+        assertEquals(listOf(original.first()), checked)
+        assertEquals(listOf(0..original[1].last, original.last()), merged)
+        assertEquals(original, orukeetRanges(samples, checkLeadingSpeech = { true }).toList())
+    }
+
     private fun FloatArray.fillActivity(from: Int, to: Int) {
         for (index in from until to) this[index] = if (index % 2 == 0) 0.1f else -0.1f
     }

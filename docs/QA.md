@@ -8706,6 +8706,42 @@ successful bilingual and omitted-clause controls.
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechModel parakeet-tdt-v3-int8 -e routedCzechEndingAudit true -e routedCzechReplayModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+##### Confirming speech before Orukeet's first pause
+
+An audible sound before speech can satisfy the energy threshold and create
+a separate decode. If a pause proposes a first segment of up to 20 seconds,
+Orukeet checks it with the bundled Silero model. If the check finds no speech,
+Orukeet decodes the first two segments together, retaining every sample and
+the 20-second chunk limit. If VAD cannot complete the check, it keeps the
+original split.
+
+On the offline Huawei YAL-L21, the pinned ESC-50 snoring clip followed by
+1.3 seconds of silence and the pinned Czech WAV reproduced one error in
+the last word. On identical PCM, the speech check merged the initial split
+and retained all 11 words. The check fixed both repetitions with omission
+recovery disabled. The ordinary recognition call also matched the reference.
+Across ten noise cases, clean Czech, English to Czech, and repeated Czech,
+the other twelve cases kept their word-edit counts. The two speech-join
+controls retained two decodes. The mixed control matched all 28 words.
+The separate constant-offset probe passed in both language orders with one
+edit in 28 words, both with and without the offset.
+
+Two repetitions per case yielded 42.58 s versus 45.49 s total wall time and
+85.60 s versus 89.00 s process CPU. The five merged cases added 264 ms of
+wall time per replay on average. These results time inference with the model
+already loaded. They leave live-preview latency, the earlier microphone
+failures, and unplugged power open.
+
+Use the inputs and SHA-256 values in
+`RecognitionModelInstrumentedTest.comparesOrukeetPauseDecodingWithLeadingNoise`.
+Convert the [pinned ESC-50 WAVs](https://github.com/karolpiczak/ESC-50/tree/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio)
+to 16 kHz mono PCM16 as above and stage them under `files/orukeet-leading`.
+The test scales each noise prefix to a peak of 0.20.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetLeadingNoise true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#comparesOrukeetPauseDecodingWithLeadingNoise' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Preview 61 Czech and English power diagnostic
 
 The Preview 61 source build at `c1e98e5` ran the 14-stage comparison above

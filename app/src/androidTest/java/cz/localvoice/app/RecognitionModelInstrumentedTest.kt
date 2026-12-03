@@ -2298,6 +2298,71 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun comparesOrukeetPauseDecodingWithLeadingNoise() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetLeadingNoise") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val rate = AudioCapture.SAMPLE_RATE
+        val gap = FloatArray(rate * 13 / 10)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val noiseFiles = mapOf(
+            "1-100210-A-36.wav" to "351f7fa9ee5cb3c3ccccb76eea86d0b314f49e0b921244b566040e30c448776f",
+            "1-17367-A-10.wav" to "a8a44b69235172c45443596bb2e651558825836d392bc14da860097b77054f38",
+            "1-1791-A-26.wav" to "3eed0511dcf252308a43602155d76757883f3531bd47f9f9a869c2f82ea67efb",
+            "1-18631-A-23.wav" to "6a7556411b561525d1f0933f216fd866e00a16247fb57fbe0b5c833f7310642a",
+            "1-19111-A-24.wav" to "465aed65bad449f620eea7395dcd1bbfb6e971c424608f45c4579661ada48612",
+            "1-20545-A-28.wav" to "82c2edee8d090ca940b269cc51a45f0224b5736c5d039711479a2b5faf961990",
+            "1-21934-A-38.wav" to "56707e4e1ef7a4894a91808cd4ed352d27fb2de1fc146aadcda4299d49446c6e",
+            "1-26143-A-21.wav" to "ab7a047cc0d33f5b7d4cb06bb11862799ce9e1f07f2a4e07c9338fb37b7e86a0",
+            "1-36393-A-23.wav" to "4e01b66b23aa090f030c30d94cacee324e21e248b316a566e99bc24ff5b0ee25",
+            "1-39937-A-28.wav" to "5d79a83f16f844c0ddb3b954b81d7261f60e514a7382b7dc5d2ff41469674cfd",
+        )
+        val repository = ModelRepository(context)
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                suspend fun compare(name: String, audio: FloatArray, reference: String) {
+                    val ranges = orukeetRanges(audio).toList()
+                    val speech = ranges.map { supportsOrukeetSpeechRetry(context.assets, audio, it, requireValidScore = true) {} }
+                    val expected = reference.wordsOnly()
+                    val scores = mutableMapOf<Boolean, Int>()
+                    for (verify in listOf(false, true, true, false)) {
+                        val started = SystemClock.elapsedRealtime()
+                        val cpu = Process.getElapsedCpuTime()
+                        var decodes = 0
+                        val words = recognizer.transcribe(audio, splitOrukeetAtPauses = true,
+                            recoverOrukeetOmissions = false, verifyOrukeetPauseOpening = verify,
+                            onDecodeForTest = { decodes++ }).text.wordsOnly()
+                        val elapsed = SystemClock.elapsedRealtime() - started
+                        val cpuMs = Process.getElapsedCpuTime() - cpu
+                        val edits = wordEdits(expected, words)
+                        Log.i("SeliaSpeakQA", "orukeet_leading_noise case=$name verify=$verify " +
+                            "ends=${ranges.joinToString(",") { (it.last + 1).toString() }} speech=${speech.joinToString(",")} " +
+                            "decodes=$decodes elapsed_ms=$elapsed cpu_ms=$cpuMs edits=$edits " +
+                            "expected_ending=${words.endsWith(CZECH_REFERENCE.wordsOnly())}")
+                        assertEquals("$name changed between repeats", scores.getOrPut(verify) { edits }, edits)
+                    }
+                    assertTrue("$name gained word errors", scores.getValue(true) <= scores.getValue(false))
+                    if (name == "1-20545-A-28.wav") {
+                        assertTrue("The baseline must reproduce the lost ending", scores.getValue(false) > 0)
+                        assertEquals("The verified opening must preserve all words", 0, scores.getValue(true))
+                        assertEquals(expected, recognizer.transcribe(audio).text.wordsOnly())
+                    }
+                }
+                compare("clean", czech, CZECH_REFERENCE)
+                compare("en_cs", english + gap + czech, "$ENGLISH_REFERENCE $CZECH_REFERENCE")
+                compare("cs_cs", czech + gap + czech, "$CZECH_REFERENCE $CZECH_REFERENCE")
+                for ((name, hash) in noiseFiles) {
+                    val noise = pinnedFixture(context, "orukeet-leading/$name", hash)
+                    val gain = 0.20f / noise.maxOf { kotlin.math.abs(it) }
+                    for (index in noise.indices) noise[index] *= gain
+                    compare(name, noise + gap + czech, CZECH_REFERENCE)
+                }
+            }
+        }
+    }
+
+    @Test
     fun orukeetKeepsTheBilingualPauseWithAConstantSignalOffset() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetOffsetProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

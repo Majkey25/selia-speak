@@ -235,6 +235,7 @@ class LocalRecognizer internal constructor(
         rememberOrukeetPreview: Boolean = false,
         onOrukeetRecoveryForTest: ((String) -> Unit)? = null,
         onDecodeForTest: (() -> Unit)? = null,
+        verifyOrukeetPauseOpening: Boolean = true,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
             coroutineContext.ensureActive()
@@ -264,8 +265,18 @@ class LocalRecognizer internal constructor(
             var attemptedRecovery = false
             var recoveredText: Pair<Int, String>? = null
             val ranges = when {
-                isOrukeet && splitOrukeetAtPauses ->
-                    orukeetRanges(samples, tolerateOrukeetClicks, span) { caller.ensureActive() }
+                isOrukeet && splitOrukeetAtPauses -> orukeetRanges(samples, tolerateOrukeetClicks, span,
+                    checkLeadingSpeech = if (verifyOrukeetPauseOpening) { opening ->
+                        try {
+                            supportsOrukeetSpeechRetry(assets, samples, opening, checkpoint = caller::ensureActive)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            // Keep the proposed split when optional VAD could not check it.
+                            true
+                        }
+                    } else null, checkpoint = caller::ensureActive,
+                )
                 spec.family == ModelFamily.PARAKEET -> parakeetRanges(samples, span)
                 else -> AudioChunks.ranges(sampleCount, WHISPER_CHUNK_SAMPLES).asSequence().map { range ->
                     (span.first + range.first)..(span.first + range.last)
@@ -691,18 +702,23 @@ internal fun orukeetRanges(
     samples: FloatArray,
     tolerateClicks: Boolean = true,
     span: IntRange = samples.indices,
+    checkLeadingSpeech: ((IntRange) -> Boolean)? = null,
     checkpoint: () -> Unit = {},
 ): Sequence<IntRange> = sequence {
-    val clean = orukeetClauses(samples, span, tolerateClicks = false, checkpoint).iterator()
-    if (!clean.hasNext()) return@sequence
-    val first = clean.next()
+    var clauses = orukeetClauses(samples, span, tolerateClicks = false, checkpoint).iterator()
+    if (!clauses.hasNext()) return@sequence
+    var first = clauses.next()
     // Keep confirmed breaks. Extra cuts inside those clauses can cost words on microphone audio.
     if (tolerateClicks && first.last == span.last) {
-        yieldAll(orukeetClauses(samples, span, tolerateClicks = true, checkpoint).flatMap { parakeetRanges(samples, it) })
-    } else {
-        yieldAll(parakeetRanges(samples, first))
-        while (clean.hasNext()) yieldAll(parakeetRanges(samples, clean.next()))
+        clauses = orukeetClauses(samples, span, tolerateClicks = true, checkpoint).iterator()
+        first = clauses.next()
     }
+    if (first.last < span.last && first.last - first.first < PARAKEET_MAX_SAMPLES && checkLeadingSpeech?.invoke(first) == false) {
+        // An active sound before the speaker need not have its own decode.
+        first = first.first..clauses.next().last
+    }
+    yieldAll(parakeetRanges(samples, first))
+    while (clauses.hasNext()) yieldAll(parakeetRanges(samples, clauses.next()))
 }
 
 // A new decoder stream can choose a different language after an audible break.
