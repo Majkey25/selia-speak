@@ -8101,6 +8101,31 @@ The app source was `7fabebf`. App APK SHA-256 was
 The test APK SHA-256 was
 `c7323d0a860df9a6cb96472e35793fc40ec79556bcca79c4cb7f9f3ba50bb79a`.
 
+The routing reuse build at `73adf44` repeated both checks with USB power
+and no default network. VoxLingua routed the acoustic English, Czech
+and English fixtures to Zipformer, Parakeet TDT v3 and Zipformer.
+All 45 reference words matched. Undo restored the text and caret after
+all three recordings. JUnit took 33.765 s.
+
+In the first manual switch run Orukeet inserted all 17 expected English
+words and four extra words. Undo restored the editor before the exact
+transcript assertion failed, before switching to Zipformer. A second run
+on the same app APK used the optional audit below. All three recordings
+matched the reference and passed Undo. For both Orukeet takes the audit
+replayed each recording's actual decode range with and without omission
+recovery. All four replay transcripts matched the editor and neither
+take used recovery. The first failing recording was not available for
+replay, so the extra words have no confirmed source. The audit keeps audio
+in memory and logs ranges, counts and recovery decisions.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsAfterWord true -e manualModelsMicrophone true -e manualModelsOrukeetAudit true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The app and audit test APK SHA-256 values were
+`71ec0e710ad565061069887dfbf514b573d3379ff3d9f86f70006c476a0418c0` and
+`799435b49a69a1c0fc4038ad7a3be48d3e9c44a0530b1e8145fb93cbb7babb3c`.
+
 #### Routing with an unavailable default model
 
 On the offline Huawei, the test temporarily hid only the Moonshine default

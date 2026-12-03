@@ -210,6 +210,8 @@ class DashboardInstrumentedTest {
         assumeTrue(args.getString("manualModelsExternal") == "true")
         val acoustic = args.getString("manualModelsMicrophone") == "true"
         val afterWord = args.getString("manualModelsAfterWord") == "true"
+        val auditOrukeet = args.getString("manualModelsOrukeetAudit") == "true"
+        require(!auditOrukeet || acoustic)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val owner = instrumentation.context.packageName
@@ -250,7 +252,8 @@ class DashboardInstrumentedTest {
                     automation.serviceInfo = info
                     Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service model=${model.id}")
                     runBlocking(Dispatchers.Default) {
-                        exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord)
+                        exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord,
+                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID)
                     }
                 } finally {
                     info.flags = flags
@@ -269,7 +272,7 @@ class DashboardInstrumentedTest {
 
     private suspend fun exerciseExternalModel(
         automation: UiAutomation, context: Context, owner: String, model: ModelSpec, audio: FloatArray,
-        acoustic: Boolean, afterWord: Boolean,
+        acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean,
     ) {
         val start = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
@@ -291,8 +294,13 @@ class DashboardInstrumentedTest {
             if (offset == pcm.size) finished.complete(Unit)
         }
         check(ModelRepository.observeVerificationForTest == null)
+        if (auditOrukeet) check(DictationRecognition.observeBatchAudioForTest == null)
         ModelRepository.observeVerificationForTest = observe
+        val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>().takeIf { auditOrukeet }
         try {
+            if (captured != null) {
+                DictationRecognition.observeBatchAudioForTest = { choice, speech -> captured.complete(choice to speech) }
+            }
             if (!acoustic) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
             automation.tap(ready)
             val stop = context.getString(R.string.dictation_finish)
@@ -310,14 +318,38 @@ class DashboardInstrumentedTest {
             assertTrue("${model.name} must separate the preceding word from dictation: '$actual'", actual.startsWith("Before "))
             val suffix = if (afterWord) "" else " After"
             assertTrue("${model.name} must preserve the text after the caret: '$actual'", actual.endsWith(suffix))
-            assertEquals(ENGLISH_REFERENCE.wordsOnly(), actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly())
+            val words = actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly()
             assertEquals(actual.length - suffix.length, selectionStart)
             assertEquals(selectionStart, selectionEnd)
             assertEquals("Verified ASR files during this recording", setOf(model.id), verified.toSet())
+            if (captured != null) {
+                val (choice, speech) = withTimeout(1_000) { captured.await() }
+                assertEquals(model, choice.model)
+                auditManualOrukeet(context, choice, speech, words)
+            }
+            assertEquals(ENGLISH_REFERENCE.wordsOnly(), words)
             Log.i("SeliaSpeakQA", "manual_external model=${model.id} acoustic=$acoustic after_word=$afterWord words=17 undo=true")
         } finally {
             VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)
+            if (captured != null) DictationRecognition.observeBatchAudioForTest = null
             ModelRepository.observeVerificationForTest = null
+        }
+    }
+
+    private suspend fun auditManualOrukeet(context: Context, choice: RecognitionChoice, speech: CapturedSpeech, words: String) {
+        val span = orukeetDecodeSpan(speech)
+        val reference = ENGLISH_REFERENCE.wordsOnly()
+        val recoveries = mutableListOf<String>()
+        DictationRecognition(context).openSpeechModel(choice).use { recognizer ->
+            val replay = recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = span,
+                onOrukeetRecoveryForTest = recoveries::add).text.wordsOnly()
+            val primary = recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = span,
+                recoverOrukeetOmissions = false).text.wordsOnly()
+            Log.i("SeliaSpeakQA", "manual_orukeet_audit editor_edits=${wordEdits(reference, words)} " +
+                "replay_matches_editor=${replay == words} replay_edits=${wordEdits(reference, replay)} " +
+                "primary_edits=${wordEdits(reference, primary)} recoveries=${recoveries.joinToString(",")} " +
+                "start=${span.first} end=${span.last + 1} samples=${speech.samples.size}")
+            assertEquals(words, replay)
         }
     }
 
