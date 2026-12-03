@@ -63,6 +63,15 @@ private const val ORUKEET_OPENING_MS = 80
 private const val ORUKEET_LOOKBACK_MS = 320
 private val orukeetOpeningGate = SpeechGate(minimumSpeechMs = ORUKEET_OPENING_MS)
 
+internal fun CapturedSpeech.unmatchedEndingAfterPause(opening: IntRange, end: Int, checkpoint: () -> Unit): IntRange? {
+    val start = maxOf(opening.last + 1, end - ROUTING_TAIL_SAMPLES)
+    val limit = end - VOX_MIN_ROUTING_TAIL_SAMPLES
+    val gate = SpeechGate()
+    val pause = gate.languagePauseMidpoint(samples, AudioCapture.SAMPLE_RATE, start until limit, checkpoint) ?: return null
+    return gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
+        startInclusive = pause, checkpoint = checkpoint)?.takeIf { it.routingSamples >= VOX_MIN_ROUTING_TAIL_SAMPLES }?.audio
+}
+
 /** The session dispatcher owns these leases. Each open native engine takes its own lease. */
 internal class DictationModelFiles(
     private val acquireVerified: suspend (ModelSpec) -> AutoCloseable?,
@@ -452,9 +461,17 @@ internal class DictationRecognition(
             bounds.routingSamples > ROUTING_FINAL_SAMPLES) {
             val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, samples.size)
             if (end > range.last + 1) {
-                for (seconds in unmatchedRouteSuffixSeconds) {
+                val caller = coroutineContext
+                val windows = sequence {
+                    for (seconds in unmatchedRouteSuffixSeconds) {
+                        yield((end - seconds * AudioCapture.SAMPLE_RATE until end) to "window_s=$seconds")
+                    }
+                    // Fixed windows can mix the last short utterance with the previous language.
+                    speech.unmatchedEndingAfterPause(range, end, caller::ensureActive)?.let { yield(it to "after_pause") }
+                }
+                for ((window, source) in windows) {
                     val retry = try {
-                        detectLanguage(samples.copyOfRange(end - seconds * AudioCapture.SAMPLE_RATE, end))
+                        detectLanguage(samples.copyOfRange(window.first, window.last + 1))
                     } catch (error: LanguageDetectorException) {
                         if (propagateDetectorFailure) throw error
                         break
@@ -462,7 +479,7 @@ internal class DictationRecognition(
                         break
                     }
                     if (BuildConfig.DEBUG) {
-                        Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected window_s=$seconds")
+                        Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected $source")
                     }
                     if (retry in config.routes) {
                         return FinalRoute(selectModel(config, retry, previewLanguage = previewLanguage))

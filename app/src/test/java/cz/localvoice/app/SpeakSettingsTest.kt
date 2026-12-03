@@ -124,10 +124,15 @@ class SpeakSettingsTest {
         val audio = FloatArray(14 * rate) { if (it < ROUTING_FINAL_SAMPLES) 0.1f else 0.2f }
         val routingEnd = 13 * rate
         val bounds = SpeechGate.Bounds(audio.indices, audio.size, routingEndLimit = routingEnd)
+        val tailSpeech = 10 * rate + 600 * rate / 1_000
 
         suspend fun finish(
             settings: SpeakConfig, vararg labels: String?, expectMissingCzech: Boolean = false, failOnCheck: Int = 0,
+            afterPause: Boolean = false,
         ): RecognitionChoice? {
+            val input = if (afterPause) audio.copyOf().apply {
+                for (i in tailSpeech until size) this[i] = if (i % 2 == 0) 0.2f else -0.2f
+            } else audio
             val chosen = IllegalStateException("Reached selected speech model")
             var selection: RecognitionChoice? = null
             var calls = 0
@@ -136,12 +141,13 @@ class SpeakSettingsTest {
                 throw chosen
             }
             try {
-                recognizer.finish(settings, null, false, audio, bounds, verifyModel = {},
+                recognizer.finish(settings, null, false, input, bounds, verifyModel = {},
                     detectLanguage = { samples ->
                         val expected = when (calls) {
-                            0 -> audio.copyOf(ROUTING_FINAL_SAMPLES)
-                            1 -> audio.copyOfRange(routingEnd - 4 * rate, routingEnd)
-                            2 -> audio.copyOfRange(routingEnd - 8 * rate, routingEnd)
+                            0 -> input.copyOf(ROUTING_FINAL_SAMPLES)
+                            1 -> input.copyOfRange(routingEnd - 4 * rate, routingEnd)
+                            2 -> input.copyOfRange(routingEnd - 8 * rate, routingEnd)
+                            3 -> input.copyOfRange(tailSpeech - 120 * rate / 1_000, routingEnd)
                             else -> error("Unexpected language check")
                         }
                         assertTrue(expected.contentEquals(samples))
@@ -168,6 +174,10 @@ class SpeakSettingsTest {
         assertEquals(RecognitionChoice(czech, "cs"), finish(config, "pl", "cs"))
         assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "cs"))
         assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "hu", "cs"))
+        assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "hu", "sk", "cs", afterPause = true))
+        assertEquals(RecognitionChoice(czech, null), finish(withFallback, "pl", "hu", "sk", "sk", afterPause = true))
+        assertEquals(RecognitionChoice(czech, null), finish(withFallback, "pl", "hu", "sk", "cs",
+            failOnCheck = 4, afterPause = true))
         assertEquals(RecognitionChoice(english, "en".takeIf { english.manualLanguage }),
             finish(config, "en"))
         assertNull(finish(config, "sk", "sl", "pl"))

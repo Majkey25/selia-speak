@@ -233,6 +233,7 @@ class SpeechModelBenchmarkInstrumentedTest {
     fun comparesEndingRetriesOnLanguageChanges() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("endingRetryLanguageChanges") == "true")
+        val pauseProbe = arguments.getString("endingRetryAfterPause") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val controls = File(context.filesDir, "routing-unconfigured")
         assertEquals("Pinned Slovak and Slovenian controls",
@@ -252,7 +253,8 @@ class SpeechModelBenchmarkInstrumentedTest {
                 fun measure(name: String, audio: FloatArray, configured: String, expected: String?) {
                     val pcm = publicFixturePcm16(audio + gap).normalizedPcm16()
                     val bounds = checkNotNull(gate.findSpeechRange(pcm, rate)) { "Speech gate rejected $name" }
-                    val openingRange = CapturedSpeech(pcm, bounds).routingRange(spec)
+                    val speech = CapturedSpeech(pcm, bounds)
+                    val openingRange = speech.routingRange(spec)
                     val opening = detector.detect(pcm.copyOfRange(openingRange.first, openingRange.last + 1))
                     val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, pcm.size)
                     val retry = opening != configured && bounds.routingSamples > ROUTING_FINAL_SAMPLES &&
@@ -263,8 +265,15 @@ class SpeechModelBenchmarkInstrumentedTest {
                     val long = if (retry && baseline == null) detector.detect(pcm.copyOfRange(end - 8 * rate, end)) else null
                     val candidate = baseline ?: long?.takeIf { it == configured }
                     val addedMs = if (retry && baseline == null) SystemClock.elapsedRealtime() - started else 0L
+                    val pauseStarted = SystemClock.elapsedRealtime()
+                    val isolated = if (pauseProbe && retry && candidate == null) {
+                        speech.unmatchedEndingAfterPause(openingRange, end) {}
+                    } else null
+                    val paused = isolated?.let { detector.detect(pcm.copyOfRange(it.first, it.last + 1)) }
+                    val pauseMs = if (isolated == null) 0L else SystemClock.elapsedRealtime() - pauseStarted
                     Log.i(TAG, "ending_retry case=$name expected=$expected configured=$configured opening=$opening " +
-                        "suffix4=$short suffix8=$long baseline=$baseline candidate=$candidate added_ms=$addedMs")
+                        "suffix4=$short suffix8=$long baseline=$baseline candidate=$candidate added_ms=$addedMs " +
+                        "pause_samples=${isolated?.let { it.last - it.first + 1 }} pause_label=$paused pause_ms=$pauseMs")
                 }
 
                 for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) {
@@ -285,6 +294,20 @@ class SpeechModelBenchmarkInstrumentedTest {
                     val ending = FloatArray(clip.samples.size) { clip.samples[it] * gain }
                     measure(clip.name, ending, "cs", null)
                     measure("en_${clip.name}", englishOpening + ending, "cs", null)
+                    if (pauseProbe) {
+                        for (seconds in listOf(3, 4)) {
+                            measure("en_${clip.name}_${seconds}s", englishOpening + ending.copyOf(seconds * rate), "cs", null)
+                        }
+                    }
+                }
+                if (pauseProbe) {
+                    val holdout = File(context.filesDir, "short-czech-endings")
+                    assertEquals(requireNotNull(arguments.getString("endingRetryHoldoutSha256")), sha256(File(holdout, "cases.tsv")))
+                    for (clip in loadCases(holdout, mapOf("cs" to 12))) {
+                        for (seconds in listOf(3, 4)) {
+                            measure("en_${clip.name}_${seconds}s", englishOpening + clip.samples.copyOf(seconds * rate), "cs", "cs")
+                        }
+                    }
                 }
             }
         }

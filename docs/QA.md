@@ -2282,6 +2282,54 @@ same checks with Czech resolved at four seconds. The Huawei stayed on USB.
 Add `-e missingEndingAmplifiedPcm true` to the `missingEndingOverlay`
 command above to exercise the eight-second path with the pinned replay.
 
+#### Checking a short ending after a pause
+
+Fixed windows can include earlier speech when the ending is short. After
+both windows return unassigned languages, the new retry looks for a pause
+after the opening, within the last six seconds of routing audio. It checks
+the gated ending only if its routing span is at least two seconds. A match
+uses the saved assignment. An unassigned result keeps the original fallback
+decision. An earlier match skips the pause search.
+
+A paired run on USB-powered Huawei YAL-L21 added 12 Czech FLEURS development
+clips to the 65 inputs above. It appended the first three and four seconds of
+each clip to the same English opening. It also appended the same durations of
+the 24 Slovak and Slovenian controls, for 137 inputs in total.
+
+| Inputs | Four and eight seconds | Additional check after a pause |
+| --- | ---: | ---: |
+| Short Czech endings from 12 clips | 17/24 | 19/24 |
+| Short Czech endings from the original clip | 0/6 | 0/6 |
+| Unconfigured controls assigned a route | 0/98 | 0/98 |
+
+The two additional matches were three-second endings from
+`cs-18396573793589802425.wav` and `cs-7207726747038356745.wav`. A repeat with
+the production pause search returned the same labels and sample counts on
+all 137 inputs. It ran 63 extra checks, with a median of 92 ms and a range
+of 61 to 183 ms for the pause scan, gating, and inference on those inputs.
+The probe uses public PCM and keeps the detector loaded. Speech from live
+speakers and battery use remain unmeasured by this probe.
+
+Stage `parakeet-en.wav`, `parakeet-cs.wav`, and `routing-unconfigured` as above.
+Build `files/short-czech-endings` from `cs_cz` development data using the same
+selection and conversion as the unconfigured controls. Exclude
+`9393482181865594846.wav`, write original references, and verify manifest
+SHA-256 `ca372ee5c90282f963e5615ef9cb0d501038e76eb646137e777bfcbe13f67dc6`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e endingRetryLanguageChanges true -e endingRetryAfterPause true -e endingRetryHoldoutSha256 ca372ee5c90282f963e5615ef9cb0d501038e76eb646137e777bfcbe13f67dc6 -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesEndingRetriesOnLanguageChanges' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The production editor replay used the three-second ending from
+`cs-18396573793589802425.wav`. The opening returned English, the four-second
+window Croatian, and the eight-second window English. The isolated ending
+returned Czech. Selia reported the absent Czech model and preserved the
+field and caret. The next English recording committed all 17 reference
+words with automatic Orukeet, and Undo restored the field and caret. The
+editor and native comparison tests both passed on the same APKs.
+Add `-e missingEndingAfterPause true` to the `missingEndingOverlay` command
+to repeat the editor test with the short Czech fixture.
+
 #### Reporting an unavailable automatic fallback
 
 The offline Huawei used an English-only Zipformer route and a separate

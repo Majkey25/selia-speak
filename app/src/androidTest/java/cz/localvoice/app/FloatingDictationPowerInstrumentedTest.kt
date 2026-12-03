@@ -1487,7 +1487,8 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue(arguments.getString("missingEndingOverlay") == "true")
         val microphone = arguments.getString("missingEndingMicrophone") == "true"
         val amplifiedPcm = arguments.getString("missingEndingAmplifiedPcm") == "true"
-        require(!(microphone && amplifiedPcm))
+        val shortEnding = arguments.getString("missingEndingAfterPause") == "true"
+        require(listOf(microphone, amplifiedPcm, shortEnding).count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val cloud = CloudSettings(context)
         check(CloudTask.entries.none { cloud.active(it) != null }) { "Turn off cloud dictation for the local routing test" }
@@ -1514,7 +1515,7 @@ class FloatingDictationPowerInstrumentedTest {
                 applied = stored
                 check(SpeakSettings.load(context) == config.copy(routes = mapOf("cs" to missing.id)))
             }
-            exerciseMissingEndingModel(context, missing, microphone, amplifiedPcm)
+            exerciseMissingEndingModel(context, missing, microphone, amplifiedPcm, shortEnding)
         } finally {
             synchronized(ModelRepository.mutationLock) {
                 if (applied != null && prefs.getString(key, null) == applied) {
@@ -1526,10 +1527,14 @@ class FloatingDictationPowerInstrumentedTest {
 
     @Suppress("DEPRECATION") // The Huawei reports toast text through pooled accessibility events.
     private suspend fun exerciseMissingEndingModel(
-        context: Context, missing: ModelSpec, microphone: Boolean, amplifiedPcm: Boolean,
+        context: Context, missing: ModelSpec, microphone: Boolean, amplifiedPcm: Boolean, shortEnding: Boolean,
     ) {
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+        val czech = if (shortEnding) {
+            pinnedFixture(context, "short-czech-endings/cs-18396573793589802425.wav",
+                "0f6d8f3eff7fe7a10fc90556d507e879533d5b37456d0213988f66da315e39b6")
+                .copyOf(3 * AudioCapture.SAMPLE_RATE)
+        } else pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
             if (microphone || amplifiedPcm) {
                 for (index in indices) this[index] = (this[index] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f)
             }
@@ -1593,7 +1598,7 @@ class FloatingDictationPowerInstrumentedTest {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caret)
             }))
             val mixed = english + gap + english + gap + english + gap + czech
-            val mixedStop = record(if (amplifiedPcm) mixed + gap else mixed)
+            val mixedStop = record(if (amplifiedPcm || shortEnding) mixed + gap else mixed)
             val since = System.currentTimeMillis()
             val language = Locale.forLanguageTag("cs").getDisplayLanguage(context.resources.configuration.locales[0])
             val message = context.getString(R.string.dictation_route_model_missing, missing.name, language)
@@ -1602,8 +1607,12 @@ class FloatingDictationPowerInstrumentedTest {
                     event.packageName?.toString() == context.packageName && event.text.any { it.toString() == message }
             }, 30_000).recycle()
             val czechRetry = "unmatched route retry language=cs opening=en"
-            val expectedSeconds = if (amplifiedPcm) 8 else 4
-            automation.awaitRoutingLog(since, "$czechRetry window_s=$expectedSeconds",
+            val expectedWindow = when {
+                shortEnding -> "after_pause"
+                amplifiedPcm -> "window_s=8"
+                else -> "window_s=4"
+            }
+            automation.awaitRoutingLog(since, "$czechRetry $expectedWindow",
                 alternative = "$czechRetry window_s=8".takeIf { microphone })
             val englishStop = record(english)
             val controlSince = System.currentTimeMillis()
