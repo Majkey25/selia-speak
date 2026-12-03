@@ -216,6 +216,7 @@
     <string name="accessibility_disclosure_continue">Souhlasit a otevřít nastavení</string>
     <string name="accessibility_disclosure_open">Zkontrolovat přístup plovoucího mikrofonu</string>
     <string name="no_speech_detected">Nebyla rozpoznána řeč.</string>
+    <string name="dictation_no_words">Nepodařilo se rozpoznat slova. Mluvte blíž k mikrofonu.</string>
     <string name="model_trial_open">Změřit rychlost modelu</string>
     <string name="model_trial_record">Začít nahrávat</string>
     <string name="model_trial_stop">Zastavit a přepsat</string>

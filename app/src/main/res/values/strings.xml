@@ -216,6 +216,7 @@
     <string name="accessibility_disclosure_continue">Agree and open settings</string>
     <string name="accessibility_disclosure_open">Review floating microphone access</string>
     <string name="no_speech_detected">No speech was detected.</string>
+    <string name="dictation_no_words">No words recognized. Try speaking closer to the microphone.</string>
     <string name="model_trial_open">Benchmark model</string>
     <string name="model_trial_record">Start recording</string>
     <string name="model_trial_stop">Stop and transcribe</string>

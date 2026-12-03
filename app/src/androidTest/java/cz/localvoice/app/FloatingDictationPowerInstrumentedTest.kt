@@ -56,7 +56,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.PI
 import kotlin.math.pow
+import kotlin.math.sin
 
 private const val LOOPBACK_ENGLISH_REFERENCE =
     "ask not what your country can do for you ask what you can do for your country"
@@ -64,6 +66,103 @@ private const val LOOPBACK_ENGLISH_REFERENCE =
 @RunWith(AndroidJUnit4::class)
 class FloatingDictationPowerInstrumentedTest {
     private enum class RawWriteFailure { REJECTED, DELAYED }
+
+    @Test
+    @Suppress("DEPRECATION") // Android 9–12 pool accessibility events.
+    fun keepsTheExternalFieldWhenRecognitionReturnsNoWords() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("emptyRecognitionOverlay") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val owner = instrumentation.context.packageName
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val info = automation.serviceInfo
+        val flags = info.flags
+        val intent = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val noSpeech = context.getString(R.string.no_speech_detected)
+        val noWords = context.getString(R.string.dictation_no_words)
+        val technicalError = context.getString(R.string.dictation_failed)
+        val rate = AudioCapture.SAMPLE_RATE
+        val knownSpeech = publicFixturePcm16(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256))
+        val tone = publicFixturePcm16(FloatArray(4 * rate) { (0.03 * sin(2 * PI * 180 * it / rate)).toFloat() })
+        check(SpeechGate().findSpeechRange(tone.normalizedPcm16(), rate) != null)
+        check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
+        check(CloudTask.entries.none { CloudSettings(context).active(it) != null })
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val (originalConfig, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = preferences.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(
+                activeModelId = ModelCatalog.ORUKEET_MODEL_ID, language = null, enabled = true, livePreview = false,
+                routingEnabled = false, semanticEnabled = false, correctionCue = null,
+            ))
+            stored to checkNotNull(preferences.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        fun unchanged(editor: AccessibilityNodeInfo) = editor.text.toString() == "Before After" &&
+            editor.textSelectionStart == 7 && editor.textSelectionEnd == 7
+        suspend fun record(pcm: ShortArray, finish: (AccessibilityNodeInfo) -> Unit) {
+            val replayed = CompletableDeferred<Unit>()
+            var offset = 0
+            val supply: (ShortArray) -> Unit = { chunk ->
+                val count = minOf(chunk.size, pcm.size - offset)
+                pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+                chunk.fill(0, fromIndex = count)
+                offset += count
+                if (offset == pcm.size) replayed.complete(Unit)
+            }
+            val ready = automation.awaitControl(start, without = undo, editorOwner = owner, editorMatches = ::unchanged)
+            check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
+            try {
+                automation.tap(ready)
+                withTimeout(15_000) { replayed.await() }
+                finish(automation.awaitControl(stop, editorOwner = owner))
+            } finally {
+                VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)
+            }
+        }
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            context.startActivity(intent)
+            Log.i("SeliaSpeakQA", "empty_recognition stage=waiting_for_service")
+            for ((pcm, expected) in listOf(ShortArray(rate) to noSpeech, tone to noWords)) {
+                record(pcm) { stopButton ->
+                    val notice = automation.executeAndWaitForEvent({ automation.tap(stopButton) }, { event ->
+                        event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                            event.packageName?.toString() == context.packageName &&
+                            event.text.any { it.toString() in listOf(noSpeech, noWords, technicalError) }
+                    }, 20_000)
+                    try {
+                        check(notice.text.any { it.toString() == expected }) {
+                            "Expected the distinct recognition message, observed ${notice.text}"
+                        }
+                    } finally {
+                        notice.recycle()
+                    }
+                }
+                automation.awaitControl(start, without = undo, editorOwner = owner, editorMatches = ::unchanged)
+            }
+            record(knownSpeech) { automation.tap(it) }
+            val undoButton = automation.awaitControl(undo, editorOwner = owner, editorMatches = { editor ->
+                editor.text.toString().wordsOnly() == "before $LOOPBACK_ENGLISH_REFERENCE after" &&
+                    editor.textSelectionStart == editor.textSelectionEnd &&
+                    editor.textSelectionEnd == editor.text.toString().lastIndexOf(" After")
+            })
+            automation.tap(undoButton)
+            automation.awaitControl(start, without = undo, editorOwner = owner, editorMatches = ::unchanged)
+        } finally {
+            context.startActivity(Intent(intent).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
+            info.flags = flags
+            automation.serviceInfo = info
+            synchronized(ModelRepository.mutationLock) {
+                if (preferences.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(preferences.edit().putString(SpeakSettings.CONFIGURATION_KEY, originalConfig).commit())
+                }
+            }
+        }
+    }
 
     @Test
     @Suppress("DEPRECATION") // The notification event is pooled on the physical test device.

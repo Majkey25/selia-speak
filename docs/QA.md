@@ -10964,6 +10964,33 @@ It uses one fixture per language and measures neither model opening nor
 battery drain. The original APKs, dictation settings, Wi-Fi, volume and
 accessibility settings were verified after restoration.
 
+##### No words recognized, then retry in the same editor
+
+On the offline Huawei YAL-L21, the test opened an external editor with
+its real Android keyboard. It started the floating microphone and fed
+the production capture path silence, a 180 Hz tone that passes the
+ordinary speech gate, and the pinned English fixture in sequence. The
+audio substituted microphone samples through the existing debug replay
+hook. The regular Orukeet recognizer returned no words for the tone.
+
+The baseline reported `Dictation failed. Check the model and try again.`
+after processing the tone. The candidate kept the silence notice distinct
+and displayed the retry message for the empty transcript. The editor
+contents and caret stayed intact after each empty recording. A new
+recording inserted all 17 English reference words at the same caret,
+and Undo restored the previous text and caret. JUnit completed in
+14.767 s. The APKs, dictation settings, Wi-Fi and accessibility settings
+matched their original values after restoration.
+
+Stage the pinned `files/parakeet-en.wav`, install Orukeet, and grant
+microphone access. Accept the accessibility disclosure, turn off both
+cloud tasks and enable the local service when the test logs
+`empty_recognition stage=waiting_for_service`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e emptyRecognitionOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsTheExternalFieldWhenRecognitionReturnsNoWords' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Formatting during the wait for contextual cleanup
 
 On the offline Huawei YAL-L21, the floating microphone used direct Orukeet

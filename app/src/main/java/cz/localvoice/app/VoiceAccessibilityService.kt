@@ -545,8 +545,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                     val recognized = checkNotNull(recognition.result)
                     recognized.copy(language = recognized.language ?: recognition.choice.language)
                 }
-                val transcript = result.text.trim().takeIf(String::isNotEmpty)
-                    ?: throw IllegalArgumentException("No speech text")
+                val transcript = result.text.trim()
+                if (transcript.isEmpty()) {
+                    restoreSessionDraft(running)
+                    if (session === running) toast(getString(R.string.dictation_no_words))
+                    return@launch
+                }
                 rawText = transcript
                 val language = result.language.orEmpty()
                 val cueSpoken = SpokenCorrectionCue.occursIn(transcript, running.config.correctionCue)

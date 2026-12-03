@@ -423,7 +423,7 @@ class MainActivity : ComponentActivity() {
     private suspend fun recognizeTrial(choice: RecognitionChoice, speech: CapturedSpeech, started: Long): ModelTrialResult =
         try {
             val text = transcribeModelTrial(this, choice, speech).text
-            if (text.isBlank()) ModelTrialResult.Failed(R.string.no_speech_detected)
+            if (text.isBlank()) ModelTrialResult.Failed(R.string.dictation_no_words)
             else ModelTrialResult.Transcript(text, SystemClock.elapsedRealtime() - started)
         } catch (error: CancellationException) {
             throw error
