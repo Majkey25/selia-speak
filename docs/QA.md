@@ -100,6 +100,13 @@ the translation target, final transcript selection, consent revocation, and an
 HTTP 429 without resending the recording. The device and JVM runs used no real
 API key or Google inference. Android lint and both debug APK builds passed.
 
+A follow-up on the same offline Huawei passed both device tests in 3.957
+seconds. For both presets the settings showed the matching quota, Google's
+free-tier data-use notice, and confirmation enabled with audio sharing off.
+The test tapped the quota button and intercepted the HTTPS intent to Google
+AI Studio's `/rate-limit` page, so it opened no browser and sent no data.
+All 14 JVM cloud tests passed, including the local HTTPS WebSocket cases.
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision

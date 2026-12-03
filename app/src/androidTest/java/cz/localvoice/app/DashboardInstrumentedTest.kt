@@ -6,6 +6,7 @@ import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
@@ -200,9 +201,23 @@ class DashboardInstrumentedTest {
             ui.onNodeWithText(preset).performScrollTo().performClick()
             ui.onNodeWithText(context.getString(R.string.cloud_gemini_free_limit, limit))
                 .performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText(text(R.string.cloud_gemini_free_data)).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText(text(R.string.cloud_gemini_project_quota)).performScrollTo().assert(hasClickAction())
             ui.onNodeWithText(text(R.string.cloud_audio_consent)).performScrollTo().assertIsOff().assertIsNotEnabled()
             ui.onNodeWithText(text(R.string.cloud_ask_each_time)).performScrollTo().assertIsOn()
             current = preset
+        }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val quotaLink = instrumentation.addMonitor(IntentFilter(Intent.ACTION_VIEW).apply {
+            addDataScheme("https")
+            addDataAuthority("aistudio.google.com", null)
+            addDataPath("/rate-limit", android.os.PatternMatcher.PATTERN_LITERAL)
+        }, null, true)
+        try {
+            ui.onNodeWithText(text(R.string.cloud_gemini_project_quota)).performScrollTo().performClick()
+            ui.runOnIdle { assertEquals(1, quotaLink.hits) }
+        } finally {
+            instrumentation.removeMonitor(quotaLink)
         }
     }
 

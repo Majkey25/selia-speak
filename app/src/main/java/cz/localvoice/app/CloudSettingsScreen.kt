@@ -57,7 +57,7 @@ private fun CloudTask.payloadDescription(profile: CloudProfile) = when {
 private data class CloudEntry(val profile: CloudProfile?, val hasKey: Boolean, val active: Boolean)
 
 @Composable
-internal fun CloudSettingsScreen(cloudRevision: Int) {
+internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { CloudSettings(context) }
     val scope = rememberCoroutineScope()
@@ -127,7 +127,7 @@ internal fun CloudSettingsScreen(cloudRevision: Int) {
     }
     if (error && editing == null && removing == null) Text(stringResource(R.string.cloud_storage_error), color = MaterialTheme.colorScheme.error)
     editing?.let { (task, entry) ->
-        CloudProfileDialog(task, entry, busy, onDismiss = { if (!busy) editing = null }) { profile, key ->
+        CloudProfileDialog(task, entry, busy, openUrl, onDismiss = { if (!busy) editing = null }) { profile, key ->
             applyChange { store.save(task, profile, key, entry.profile?.revision.orEmpty()) }
         }
     }
@@ -143,7 +143,7 @@ internal fun CloudSettingsScreen(cloudRevision: Int) {
 @Composable
 private fun CloudProfileDialog(
     task: CloudTask, entry: CloudEntry, busy: Boolean,
-    onDismiss: () -> Unit, onSave: (CloudProfile, String?) -> Unit,
+    openUrl: (String) -> Unit, onDismiss: () -> Unit, onSave: (CloudProfile, String?) -> Unit,
 ) {
     val providers = remember(task) { cloudProviders.filter { if (task == CloudTask.TRANSCRIPTION) it.supportsTranscription else it.supportsCleanup } }
     val saved = entry.profile
@@ -217,6 +217,10 @@ private fun CloudProfileDialog(
                 } else {
                     Text(stringResource(R.string.cloud_gemini_free_limit, liveModel.publishedFreeTokensPerMinute),
                         style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.cloud_gemini_free_data), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { openUrl("https://aistudio.google.com/rate-limit") }, enabled = !busy) {
+                        Text(stringResource(R.string.cloud_gemini_project_quota))
+                    }
                 }
                 targetLanguage?.let { target ->
                     TranslationLanguageMenu(locale, target, !busy) { targetLanguage = it }

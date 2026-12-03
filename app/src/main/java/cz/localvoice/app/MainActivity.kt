@@ -196,7 +196,7 @@ class MainActivity : ComponentActivity() {
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
                     Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_settings, back = true) {
-                        CloudSettingsScreen(cloudRevision)
+                        CloudSettingsScreen(cloudRevision, ::openUrl)
                     }
                     Screen.PERMISSIONS -> Page(getString(R.string.permissions), R.drawable.ic_shield, back = true) { Permissions() }
                     Screen.PRACTICE -> Practice()
