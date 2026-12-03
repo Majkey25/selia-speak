@@ -11389,6 +11389,42 @@ The one JUnit invocation passed its baseline-regression assertion. These
 timings cover supplied text on USB power and exclude the 12.826 s model
 initialization, microphone capture and editor updates.
 
+#### Short replies for unchanged passages
+
+On the offline Huawei YAL-L21, both prompts used one loaded Qwen3 1.7B GPU
+engine. The candidate replaced the ordinary-speech instruction and one
+example so the model could return `{"op":"keep","text":""}` for text that
+needed no changes. The test applied that response as an append of the exact
+input. Both prompts saw the same eight Czech and English inputs in alternating
+order. None appeared verbatim in the instructions or examples. They covered
+unseen repairs, literal `/stop`, a date and amount, reported speech and two
+correct paragraphs that required exact preservation.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e contextualCleanup true -e contextualKeep true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`SeliaSpeakQA` logs the chosen operation, the expected-text match, exact input
+preservation and per-edit wall and process CPU times. Edit time includes opening
+the conversation and applying the response. The run starts with an empty
+draft and covers supplied text on USB power.
+
+| Case | Current prompt | Short-reply prompt |
+| --- | ---: | ---: |
+| Accepted inputs | 7/8 | 6/8 |
+| Czech scheduling correction | 16.684 s, correct | 12.402 s, missed |
+| Unchanged Czech paragraph | 44.884 s | 58.005 s |
+| Unchanged English paragraph | 23.331 s | 26.155 s |
+
+The model chose `keep` once. It returned the unchanged `na úterí` where
+the current prompt produced `na úterý`. Both prompts preserved the two
+paragraphs character for character, returned literal `/stop`, and missed
+`plamene` to `pramene`. The paired median difference was 1 ms faster for the
+candidate, with one timed edit per prompt and input. Engine initialization
+took 13.638 s before the timed edits. The opt-in JUnit run completed all 16
+edits and failed on the Czech scheduling regression. The candidate stays
+out of the app.
+
 #### CPU cleanup with a static prompt cache
 
 The Huawei also ran a standalone ARM64 CPU comparison with

@@ -2335,7 +2335,8 @@ class SemanticModelInstrumentedTest {
         val candidate = CLEANUP_CANDIDATES[modelId]
         val model = if (candidate == null) requireNotNull(ModelCatalog.byId(modelId)) else null
         val spanEdits = arguments.getString("contextualSpanEdits") == "true"
-        val independent = arguments.getString("contextualIndependent") == "true"
+        val keep = arguments.getString("contextualKeep") == "true"
+        val independent = keep || arguments.getString("contextualIndependent") == "true"
         val disfluency = arguments.getString("contextualDisfluency") == "true"
         val recheck = arguments.getString("contextualRecheck") == "true"
         val verifyProposal = arguments.getString("contextualVerifyProposal") == "true"
@@ -2350,6 +2351,9 @@ class SemanticModelInstrumentedTest {
         }
         require(!disfluency || (!spanEdits && !recheck && !verifyProposal && thinkingBudget == null)) {
             "Run disfluency checks without the other prompt experiments"
+        }
+        require(!keep || modelId == "qwen3-17b-editing" && !disfluency && !spanEdits) {
+            "The keep comparison requires the installed Qwen3 1.7B model and the regular cases"
         }
         if (model != null) assertTrue("Install the requested cleanup model", ModelRepository(context).verify(model))
         data class Case(
@@ -2390,6 +2394,22 @@ class SemanticModelInstrumentedTest {
             Case("cs_letter", "cs", "Na úřadě jsem v 9 hodin potvrdil převzetí dopisu podnosem.",
                 "Na úřadě jsem v 9 hodin potvrdil převzetí dopisu podpisem"),
         )
+        val longCzech = "V sobotu odvezeme krabice s knihami do skladu za nádražím. " +
+            "Klíče budou u vrátného a seznam knih necháme na stole u okna. " +
+            "Za dopravu zaplatíme 847 Kč a účtenku přiložíme k vyúčtování. " +
+            "Petr může vyzvednout prázdné krabice v pondělí po obědě. " +
+            "Pokud bude sklad zavřený, necháme knihy do úterý v zasedací místnosti."
+        val longEnglish = "On Saturday we will take the books to the storage room behind the station. " +
+            "The caretaker has the keys, and the inventory is on the table by the window. " +
+            "The delivery costs 85 dollars, including the return of the empty boxes. " +
+            "Please leave the signed receipt in the blue envelope. " +
+            "If the room is locked, we can leave the books in the meeting room until Tuesday."
+        val keepCases = (cases + holdout + independentControls).filter {
+            it.name in setOf("cs_auto", "en_homophone", "cs_literal_command", "cs_spring", "cs_amount_and_date", "cs_quoted_speech")
+        } + listOf(
+            Case("cs_unchanged_long", "cs", longCzech, longCzech, literal = true),
+            Case("en_unchanged_long", "en", longEnglish, longEnglish, literal = true),
+        )
         val disfluencies = listOf(
             Case("cs_filler", "cs", "Ehm, v úterý, ehm, pošli fakturu na 847 Kč.", "V úterý pošli fakturu na 847 Kč"),
             Case("cs_restart", "cs", "Začni v devět, vlastně začni v deset a zprávu pošli v poledne.",
@@ -2413,6 +2433,7 @@ class SemanticModelInstrumentedTest {
             if (spanEdits || independent) independentControls else emptyList()
         val requestedCase = arguments.getString("contextualCase")
         val selected = when {
+            keep -> keepCases.filter { requestedCase == null || it.name == requestedCase }
             requestedCase != null -> allCases.filter { it.name == requestedCase }
             disfluency -> allCases
             arguments.getString("contextualAll") == "true" -> allCases
@@ -2461,7 +2482,77 @@ class SemanticModelInstrumentedTest {
                 }
             }
         }
-        if (candidate != null) {
+        if (keep) {
+            checkNotNull(model)
+            val repository = ModelRepository(context)
+            val production = SemanticEngine.draftConversationConfigFor(model)
+            val prompt = checkNotNull(production.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
+            val unchangedExample = production.initialMessages.indexOfFirst { message ->
+                message.role == Role.USER && message.contents.contents.filterIsInstance<Content.Text>().any {
+                    JSONObject(it.text).optString("spoken_input").startsWith("Dnes přijde účetní ")
+                }
+            }
+            check(unchangedExample >= 0)
+            val examples = production.initialMessages.toMutableList()
+            check(examples[unchangedExample + 1].role == Role.MODEL)
+            examples[unchangedExample + 1] = Message.model("""{"op":"keep","text":""}""")
+            val appendRule = "For ordinary speech, use op \"append\". Return the entire new passage, including every unchanged part."
+            check(appendRule in prompt)
+            val compactOutput = production.copy(
+                systemInstruction = Contents.of(prompt.replace(
+                    appendRule,
+                    "For ordinary speech that is already correct exactly as written, return {\"op\":\"keep\",\"text\":\"\"}. " +
+                        "For ordinary speech that needs editing, use op \"append\" and return the entire new passage, including every unchanged part.",
+                )),
+                initialMessages = examples,
+            )
+            requireUnseenInputs(production)
+            requireUnseenInputs(compactOutput)
+            repository.acquire(model).use {
+                val cache = checkNotNull(repository.semanticCacheDirectory(model))
+                check(cache.isDirectory || cache.mkdirs())
+                Engine(EngineConfig(repository.file(model, "model.litertlm").path, Backend.GPU(),
+                    maxNumTokens = 4_096, cacheDir = cache.path)).use { engine ->
+                    val opened = SystemClock.elapsedRealtime()
+                    engine.initialize()
+                    Log.i("SeliaSpeakQA", "context_keep_init ms=${SystemClock.elapsedRealtime() - opened}")
+                    for ((index, case) in selected.withIndex()) {
+                        val variants = listOf("production" to production, "keep" to compactOutput)
+                        val results = mutableMapOf<String, Boolean>()
+                        for ((name, config) in if (index % 2 == 0) variants else variants.reversed()) {
+                            val started = SystemClock.elapsedRealtime()
+                            val cpu = Process.getElapsedCpuTime()
+                            var operation = "invalid"
+                            val output = try {
+                                SemanticDraft.edit("", case.input, case.language) { json ->
+                                    val raw = engine.createConversation(config).use { it.generateText(json) }
+                                    val fields = parseSemanticFields(raw)
+                                    operation = when (val value = fields["op"]) {
+                                        "keep", "append", "replace_tail", "replace_draft", "unsupported" -> value
+                                        else -> "invalid"
+                                    }
+                                    if (name == "keep" && fields == mapOf("op" to "keep", "text" to "")) {
+                                        JSONObject().put("op", "append").put("text", case.input).toString()
+                                    } else raw
+                                }
+                            } catch (_: IllegalArgumentException) {
+                                null
+                            } catch (_: IllegalStateException) {
+                                null
+                            }
+                            val matched = matches(case, comparable(case, output))
+                            results[name] = matched
+                            Log.i("SeliaSpeakQA", "context_keep case=${case.name} mode=$name op=$operation " +
+                                "matched=$matched exact=${output == case.input} ms=${SystemClock.elapsedRealtime() - started} " +
+                                "cpu_ms=${Process.getElapsedCpuTime() - cpu} output_chars=${output?.length ?: -1}")
+                        }
+                        if (results["production"] == true && results["keep"] != true) {
+                            failures += "${case.name}: the keep prompt regressed the production result"
+                        }
+                    }
+                }
+            }
+        } else if (candidate != null) {
             val file = File(context.filesDir, "cleanup-candidates/$modelId.litertlm")
             candidate.verify(file)
             val backendName = arguments.getString("contextualBackend", if (modelId.endsWith("-cpu")) "cpu" else "gpu")
