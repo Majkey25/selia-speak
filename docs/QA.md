@@ -8673,6 +8673,39 @@ dictations passed Undo. The report checker verified all 14 stages in USB
 mode with at least 98.0% current sample coverage. Unplugged power remains
 unmeasured.
 
+The focused routed editor test on the same offline Huawei also compared
+Orukeet with recovery disabled and with both recovery and pause splitting
+disabled. Each comparison reused the exact microphone samples and range from
+Parakeet's final decode. The two English controls matched all 17 words.
+All three Czech insertions exceeded the test's two-edit limit. Parakeet's
+replay reproduced each insertion with the whole capture already in range.
+
+| Czech capture | Parakeet edits | Orukeet edits, default / no recovery / neither |
+| --- | ---: | ---: |
+| 1 | 7 | 2 / 2 / 2 |
+| 2 | 3 | 10 / 1 / 1 |
+| 3 | 5 | 6 / 6 / 6 |
+
+On capture 2 Orukeet took one segment and retried its ending. The retry added
+nine words to the 11-word primary result. Turning off that retry removed the
+nine words on identical PCM. The first and third captures used one decode in
+all modes. This isolates an unwanted addition on one capture to the ending
+retry. The cause of the primary recognizer's errors remains open.
+
+A second run captured three new takes with Parakeet at one, zero and one
+word edits. The first still failed the required ending word. On the second
+take Orukeet returned 16 words and five edits in two segments, unchanged
+with recovery off. Decoding the identical 175,040 samples in one segment
+returned 11 words with one edit. The repeat exercised pause splitting as a
+separate cause of added text. It produced no ending retry, so an experimental
+probe that muted just the retry interval yielded no measurement and was
+removed. Disabling either mechanism globally would affect the existing
+successful bilingual and omitted-clause controls.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechModel parakeet-tdt-v3-int8 -e routedCzechEndingAudit true -e routedCzechReplayModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Preview 61 Czech and English power diagnostic
 
 The Preview 61 source build at `c1e98e5` ran the 14-stage comparison above

@@ -3665,16 +3665,24 @@ class FloatingDictationPowerInstrumentedTest {
         }
         val repository = ModelRepository(context)
         for (model in listOfNotNull(choice.model, replayModel)) {
-            val inputs = (if (model == choice.model) candidates else listOf(Triple("alternate_model", pcm, span))) + shorterTails
+            val inputs = when {
+                model == choice.model -> candidates
+                model.id == ModelCatalog.ORUKEET_MODEL_ID -> listOf(
+                    Triple("alternate_model", pcm, span),
+                    Triple("alternate_no_recovery", pcm, span),
+                    Triple("alternate_unsplit", pcm, span),
+                )
+                else -> listOf(Triple("alternate_model", pcm, span))
+            } + shorterTails
             checkNotNull(repository.acquireVerified(model)).use {
                 LocalRecognizer(context, model, choice.language.takeIf { model.manualLanguage }).use { recognizer ->
                     for ((name, samples, range) in inputs) {
-                        val split = name != "unsplit"
+                        val split = !name.endsWith("unsplit")
                         val tolerateClicks = name != "strict_pauses"
                         var decodes = 0
                         var recovery = "none"
                         val words = recognizer.transcribe(samples, splitOrukeetAtPauses = split,
-                            tolerateOrukeetClicks = tolerateClicks, recoverOrukeetOmissions = split && name != "no_recovery",
+                            tolerateOrukeetClicks = tolerateClicks, recoverOrukeetOmissions = split && !name.endsWith("no_recovery"),
                             span = range,
                             onOrukeetRecoveryForTest = { recovery = it }, onDecodeForTest = { decodes++ }).text.wordsOnly()
                         val segments = if (split && model.id == ModelCatalog.ORUKEET_MODEL_ID) {
