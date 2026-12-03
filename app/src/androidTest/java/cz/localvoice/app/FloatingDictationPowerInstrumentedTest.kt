@@ -650,15 +650,13 @@ class FloatingDictationPowerInstrumentedTest {
                     check(expected) {
                         "The real editor did not receive the expected final dictation"
                     }
-                    if (routedConfig != null) {
-                        undoControl.click()
-                        automation.awaitControl(startLabel, without = undoLabel, editorMatches = { restored ->
-                            (restored.isShowingHintText || restored.text.isNullOrEmpty()) &&
-                                restored.textSelectionStart == beforeStart && restored.textSelectionEnd == beforeEnd
-                        })
-                    }
+                    undoControl.click()
+                    automation.awaitControl(startLabel, without = undoLabel, editorMatches = { restored ->
+                        (restored.isShowingHintText || restored.text.isNullOrEmpty()) &&
+                            restored.textSelectionStart == beforeStart && restored.textSelectionEnd == beforeEnd
+                    })
                     meter.recordDictationTiming(stopMs - startMs, stopCpuMs - startCpuMs,
-                        commitMs - stopMs, commitCpuMs - stopCpuMs, undoVerified = routedConfig != null)
+                        commitMs - stopMs, commitCpuMs - stopCpuMs, undoVerified = true)
                 }
                 val idle: suspend () -> Unit = { }
                 val speaker: suspend () -> Unit = { play(fixture) }
@@ -735,12 +733,6 @@ class FloatingDictationPowerInstrumentedTest {
                         }
                         awaitPhaseEditor(phaseConfig)
                         check(SpeakSettings.load(context) == phaseConfig) { "Dictation settings changed during $phase" }
-                        if (work === dictateEnglish && routedConfig == null) {
-                            val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
-                            check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-                            })) { "The test editor could not be cleared" }
-                        }
                     }
                 }
                 initialTraffic?.let { (sent, received) ->

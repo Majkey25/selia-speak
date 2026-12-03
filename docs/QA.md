@@ -8087,10 +8087,11 @@ The opt-in overlay benchmark opens a debug-only Android editor and the
 system keyboard. The editor runs in a separate process so its accessibility
 callbacks behave like those of another app. The benchmark uses the actual
 floating microphone to record the pinned English clip through the phone's
-speaker and microphone. It checks the final text and the service's Undo
-control, which appears after the service confirms the final write. The
-20-second stages cover idle with the keyboard and floating microphone
-visible, speaker playback alone, and dictation with the selected model.
+speaker and microphone. It checks the final text, clicks the service's Undo
+control, and waits for the original editor text and selection before recording
+the dictation timing row. The 20-second stages cover idle with the keyboard and
+floating microphone visible, speaker playback alone, and dictation with the
+selected model.
 The second round reverses the order.
 The gauge describes the whole phone. Process CPU includes the Selia Speak
 service and the test running in the same process.
@@ -8163,6 +8164,17 @@ connected phone reached the 60-second guard and saved
 `event=invalid battery_only=true stages=0`. Its preference files again
 matched byte for byte. The device ended with its prior accessibility,
 media volume and network settings.
+
+On 3 December 2026, two USB runs used the same `e190ab0` app APK, pinned
+English clip, Orukeet model, live preview, and speaker volume 10 of 15.
+With `powerOverlayCompareIdle true`, each run completed all eight stages
+and both dictations matched all 17 reference words. The previous test
+cleared the editor directly and recorded `undo_verified=false` twice.
+The updated test clicked Undo and verified restoration of the empty editor
+and caret twice. Its report recorded `undo_verified=true` for both stages.
+Stop to insertion took 946 and 857 ms. The Stop timer still ends before
+Undo, while the full dictation workload now includes Undo and restoration.
+These runs verify direct editor recovery on USB power.
 
 #### Comparing direct and routed dictation with the same model
 
