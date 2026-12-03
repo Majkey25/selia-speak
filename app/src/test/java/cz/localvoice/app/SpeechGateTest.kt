@@ -1,6 +1,11 @@
 package cz.localvoice.app
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.math.abs
 import kotlin.test.Test
@@ -22,6 +27,15 @@ private fun FloatArray.fillTone(start: Int, endExclusive: Int, amplitude: Float)
 
 class SpeechGateTest {
     private val gate = SpeechGate()
+
+    @Test fun capturedSpeechRangeMatchesTheOrdinaryGateAndStopsOnCancellation() = runBlocking<Unit> {
+        val samples = FloatArray(24_001).apply { fillTone(3_200, 19_200, 0.02f) }
+        assertEquals(gate.speechRange(samples, AudioCapture.SAMPLE_RATE), gate.findCapturedSpeechRange(samples))
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            currentCoroutineContext().cancel()
+            assertFailsWith<CancellationException> { gate.findCapturedSpeechRange(samples) }
+        }.join()
+    }
 
     @Test fun orukeetRetainsNearbySpeechWithoutChangingTheRoutingWindowOrDecodeEnd() {
         val rate = AudioCapture.SAMPLE_RATE

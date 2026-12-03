@@ -21,7 +21,7 @@ internal suspend fun prepareModelTrial(
     captured: FloatArray,
 ): CapturedSpeech = withContext(Dispatchers.Default) {
     require(captured.size <= MODEL_TRIAL_SECONDS * AudioCapture.SAMPLE_RATE)
-    val bounds = SpeechGate().findSpeechRange(captured, AudioCapture.SAMPLE_RATE)
+    val bounds = SpeechGate().findCapturedSpeechRange(captured)
         ?: recoverQuietSpeech(context, captured)
         ?: throw IllegalArgumentException("No speech detected")
     CapturedSpeech(captured, bounds)

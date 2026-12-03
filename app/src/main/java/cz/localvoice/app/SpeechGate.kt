@@ -1,5 +1,8 @@
 package cz.localvoice.app
 
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlin.math.sqrt
 
 class SpeechGate(
@@ -29,6 +32,11 @@ class SpeechGate(
 
     internal fun speechRange(samples: FloatArray, sampleRate: Int): Bounds =
         requireNotNull(findSpeechRange(samples, sampleRate)) { "No speech detected" }
+
+    internal suspend fun findCapturedSpeechRange(samples: FloatArray): Bounds? {
+        val job = currentCoroutineContext()[Job]
+        return findSpeechRange(samples, AudioCapture.SAMPLE_RATE, checkpoint = job?.let { it::ensureActive })
+    }
 
     internal fun languagePauseMidpoint(
         samples: FloatArray, sampleRate: Int, search: IntRange, checkpoint: () -> Unit,

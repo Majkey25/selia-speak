@@ -975,6 +975,34 @@ adb -s DEVICE shell am instrument -w -e captureSpanCheck true -e class 'cz.local
 adb -s DEVICE shell am instrument -w -e captureSpanCheck true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#measuresPreparingFinalAudioAtTheCaptureLimit' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Cancelling the captured speech scan
+
+The dictation and model trial paths now check cancellation once per 320-sample
+frame during the initial speech scan. A JVM regression verifies that a cancelled
+scan exits and a completed scan returns the same bounds as the ordinary gate.
+
+On the USB-connected Huawei YAL-L21, both implementations scanned identical
+preallocated samples at 16 kHz. The probe warmed both paths, alternated their
+order and took the median of 20 thread CPU measurements per case. In the
+cancelled cases, it cancelled the child job immediately before calling the gate.
+
+| Input duration | Job | Before, CPU ms | With cancellation check, CPU ms |
+| --- | --- | ---: | ---: |
+| 5 s | Active | 0.336 | 0.362 |
+| 5 s | Cancelled | 0.328 | 0.036 |
+| 900 s | Active | 45.077 | 47.871 |
+| 900 s | Cancelled | 45.144 | 0.038 |
+
+The same APK passed an offline speaker-to-microphone test through the floating
+microphone. Parakeet TDT v3 handled Czech and Zipformer handled English, with
+zero word edits on the two pinned clips and successful editor Undo. The scan
+probe measures CPU for synthetic input. Battery discharge and cancellation
+latency during an actual 900-second dictation remain unmeasured.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e captureScanCancellation true -e class 'cz.localvoice.app.DictationPowerInstrumentedTest#comparesCpuForCancelledAndCompletedCaptureScans' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Routed Stop and English formatting
 
 On the Huawei, a short speaker-to-microphone trial on the older build started

@@ -490,7 +490,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     val samples = stopped.samples
                     running.input.close()
                     val ordinary = withContext(Dispatchers.Default) {
-                        speechGate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE)
+                        speechGate.findCapturedSpeechRange(samples)
                     }
                     // A failed preview callback may have missed samples already saved by capture.
                     reusePreview = ordinary != null && !stopped.interrupted

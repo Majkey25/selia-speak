@@ -31,10 +31,12 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
 import com.k2fsa.sherpa.onnx.WaveReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -74,6 +76,46 @@ internal const val CZECH_LOOPBACK_GAIN = 3.1622777f
 
 @RunWith(AndroidJUnit4::class)
 class DictationPowerInstrumentedTest {
+    @Test
+    fun comparesCpuForCancelledAndCompletedCaptureScans() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("captureScanCancellation") == "true")
+        val gate = SpeechGate()
+        val rate = AudioCapture.SAMPLE_RATE
+        for (seconds in listOf(5, AudioCapture.DEFAULT_LIMIT_SECONDS)) {
+            val samples = FloatArray(seconds * rate) { if (it % 2 == 0) 0.02f else -0.02f }
+            val expected = gate.speechRange(samples, rate)
+            suspend fun scan(checkCancellation: Boolean, cancelled: Boolean): Long {
+                var elapsed = 0L
+                coroutineScope {
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        if (cancelled) coroutineContext.cancel()
+                        val start = Debug.threadCpuTimeNanos()
+                        val result = runCatching {
+                            if (checkCancellation) gate.findCapturedSpeechRange(samples)
+                            else gate.findSpeechRange(samples, rate)
+                        }
+                        elapsed = Debug.threadCpuTimeNanos() - start
+                        if (checkCancellation && cancelled) assertTrue(result.exceptionOrNull() is CancellationException)
+                        else assertEquals(expected, result.getOrThrow())
+                    }.join()
+                }
+                return elapsed
+            }
+            for (cancelled in listOf(false, true)) {
+                val order = listOf(false, true, true, false)
+                repeat(5) { order.forEach { scan(it, cancelled) } }
+                val times = order.associateWith { mutableListOf<Long>() }
+                repeat(10) { order.forEach { times.getValue(it) += scan(it, cancelled) } }
+                for ((checkCancellation, measured) in times) {
+                    val sorted = measured.sorted()
+                    val median = (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2
+                    Log.i("SeliaSpeakQA", "capture_scan seconds=$seconds cancelled=$cancelled " +
+                        "checkpoint=$checkCancellation cpu_median_ns=$median samples=${measured.size}")
+                }
+            }
+        }
+    }
+
     @Test
     fun savesTheTerminalPowerReport() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
