@@ -1188,6 +1188,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             },
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
             quietWindow = running.quietWindow.takeIf { reusePreview },
+            checkedOpening = running.checkedUnmatchedOpening.takeIf { reusePreview },
         ) {
             val started = if (measure) SystemClock.elapsedRealtime() else 0L
             withContext(Dispatchers.Main.immediate) {
@@ -1795,7 +1796,14 @@ class VoiceAccessibilityService : AccessibilityService() {
             running.config, candidate = null,
             awaitWindow = awaitWindow,
             verifyModel = { verifyModel(running, it) },
-            detectLanguage = { detectLanguage(running, it, provisional = true) },
+            detectLanguage = { audio ->
+                detectLanguage(running, audio, provisional = true).also { language ->
+                    if (running.config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
+                        audio.size == ROUTING_FINAL_SAMPLES && language !in running.config.routes) {
+                        running.checkedUnmatchedOpening = audio to language
+                    }
+                }
+            },
             verifyCandidate = { verifyModel(running, it, invalidateOnMismatch = false) },
             previewPrepared = if (previewPrepared) { recognizer, window ->
                 val listening = withContext(Dispatchers.Main.immediate) {
@@ -2543,6 +2551,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val overflow: Boolean get() = previewInput.get() == PreviewInput.OVERFLOW
         var recognition: Deferred<SessionRecognition?>? = null
         var previewRouteLanguage: String? = null
+        var checkedUnmatchedOpening: Pair<FloatArray, String?>? = null
         var quietWindow: IntRange? = null
         val cleanup = LiveTextCleanup()
         var cleanupVerificationJob: Job? = null

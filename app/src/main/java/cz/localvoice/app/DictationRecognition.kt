@@ -319,6 +319,7 @@ internal class DictationRecognition(
         detectLanguage: (suspend (FloatArray) -> String?)? = null,
         previewLanguage: String? = null,
         quietWindow: IntRange? = null,
+        checkedOpening: Pair<FloatArray, String?>? = null,
         retireLiveCleanup: suspend () -> Unit,
     ): SessionRecognition {
         val reusable = preview?.takeIf { it.result != null && !overflow }
@@ -337,7 +338,8 @@ internal class DictationRecognition(
                 val routingStarted = if (measure) SystemClock.elapsedRealtime() else 0L
                 val route = if (routingRange != null) {
                     suspend fun resolve(detect: suspend (FloatArray) -> String?) =
-                        chooseFinalRoute(config, speech, routingRange, previewLanguage, detect, streamingPreview = preview)
+                        chooseFinalRoute(config, speech, routingRange, previewLanguage, detect,
+                            streamingPreview = preview, checkedOpening = checkedOpening)
                     if (detectLanguage != null) resolve(detectLanguage) else {
                         val spec = requireNotNull(detectorSpec)
                         // Both final windows are independent inputs to the same detector.
@@ -408,18 +410,15 @@ internal class DictationRecognition(
     ): SessionRecognition {
         val spec = requireNotNull(ModelCatalog.byId(config.detectorModelId))
         val range = speech.routingRange(spec)
-        suspend fun resolve(detect: suspend (FloatArray) -> String?) =
-            chooseFinalRoute(config, speech, range, previewLanguage, detect, propagateDetectorFailure = true)
-        val route = if (detectLanguage != null) resolve(detectLanguage) else {
+        suspend fun resolve(opening: Pair<FloatArray, String?>? = null, detect: suspend (FloatArray) -> String?) =
+            chooseFinalRoute(config, speech, range, previewLanguage, detect,
+                propagateDetectorFailure = true, checkedOpening = opening)
+        val route = if (detectLanguage != null) resolve(detect = detectLanguage) else {
             val verify = requireNotNull(verifyDetector)
-            val checked = checkedOpening?.takeIf { speech.matches(it.first) }
             recognizer.withVoxLinguaDetector(spec) { detect ->
                 var verified = false
-                resolve { audio ->
-                    if (checked != null && checked.first.contentEquals(audio)) {
-                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
-                        checked.second
-                    } else withLanguageDetectorErrors {
+                resolve(checkedOpening) { audio ->
+                    withLanguageDetectorErrors {
                         check(canCheckVoxLinguaWithBatchModel()) { "Insufficient memory for concurrent language detection" }
                         if (!verified) {
                             verify(spec)
@@ -453,10 +452,15 @@ internal class DictationRecognition(
         detectLanguage: suspend (FloatArray) -> String?,
         propagateDetectorFailure: Boolean = false,
         streamingPreview: SessionRecognition? = null,
+        checkedOpening: Pair<FloatArray, String?>? = null,
     ): FinalRoute {
         val (samples, bounds) = speech
         val audio = if (range == samples.indices) samples else samples.copyOfRange(range.first, range.last + 1)
-        val detected = detectLanguage(audio)
+        val checked = checkedOpening?.takeIf { it.first.contentEquals(audio) }
+        val detected = if (checked == null) detectLanguage(audio) else {
+            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
+            checked.second
+        }
         if (detected !in config.routes && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
             bounds.routingSamples > ROUTING_FINAL_SAMPLES) {
             val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, samples.size)

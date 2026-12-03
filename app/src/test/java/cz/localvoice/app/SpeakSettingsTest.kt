@@ -128,7 +128,7 @@ class SpeakSettingsTest {
 
         suspend fun finish(
             settings: SpeakConfig, vararg labels: String?, expectMissingCzech: Boolean = false, failOnCheck: Int = 0,
-            afterPause: Boolean = false,
+            afterPause: Boolean = false, checkedOpening: Pair<FloatArray, String?>? = null, expectReuse: Boolean = false,
         ): RecognitionChoice? {
             val input = if (afterPause) audio.copyOf().apply {
                 for (i in tailSpeech until size) this[i] = if (i % 2 == 0) 0.2f else -0.2f
@@ -143,7 +143,7 @@ class SpeakSettingsTest {
             try {
                 recognizer.finish(settings, null, false, input, bounds, verifyModel = {},
                     detectLanguage = { samples ->
-                        val expected = when (calls) {
+                        val expected = when (calls + if (expectReuse) 1 else 0) {
                             0 -> input.copyOf(ROUTING_FINAL_SAMPLES)
                             1 -> input.copyOfRange(routingEnd - 4 * rate, routingEnd)
                             2 -> input.copyOfRange(routingEnd - 8 * rate, routingEnd)
@@ -155,7 +155,7 @@ class SpeakSettingsTest {
                         val label = labels[calls++]
                         if (calls == failOnCheck) throw LanguageDetectorException(IllegalStateException("Detector unavailable"))
                         label
-                    }, retireLiveCleanup = {})
+                    }, checkedOpening = checkedOpening, retireLiveCleanup = {})
                 error("Expected a route selection or rejection")
             } catch (error: MissingLanguageRouteException) {
                 assertNull(selection)
@@ -171,6 +171,13 @@ class SpeakSettingsTest {
         }
 
         val withFallback = config.copy(routingAutomaticFallback = true, routingFallbackModelId = czech.id)
+        val opening = audio.copyOf(ROUTING_FINAL_SAMPLES)
+        assertEquals(RecognitionChoice(czech, "cs"),
+            finish(config, "cs", checkedOpening = opening to "pl", expectReuse = true))
+        assertEquals(RecognitionChoice(czech, "cs"),
+            finish(config, "hu", "cs", checkedOpening = opening to null, expectReuse = true))
+        val changedOpening = opening.copyOf().apply { this[0] = 0.3f }
+        assertEquals(RecognitionChoice(czech, "cs"), finish(config, "pl", "cs", checkedOpening = changedOpening to "en"))
         assertEquals(RecognitionChoice(czech, "cs"), finish(config, "pl", "cs"))
         assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "cs"))
         assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "hu", "cs"))
@@ -190,6 +197,8 @@ class SpeakSettingsTest {
         markModelInstalled(automaticFallback.id)
         val withSeparateFallback = withFallback.copy(routingFallbackModelId = automaticFallback.id)
         assertNull(finish(withSeparateFallback, "pl", "cs", expectMissingCzech = true))
+        assertNull(finish(withSeparateFallback, "cs", expectMissingCzech = true,
+            checkedOpening = opening to "pl", expectReuse = true))
         assertNull(finish(config, "pl", "cs", expectMissingCzech = true))
         assertNull(finish(withSeparateFallback, "pl", "hu", "cs", expectMissingCzech = true))
         assertEquals(RecognitionChoice(automaticFallback, null), finish(withSeparateFallback, "pl", "sk", "sl"))

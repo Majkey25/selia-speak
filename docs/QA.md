@@ -2207,6 +2207,42 @@ the same field used automatic Orukeet, matched the reference and passed Undo.
 adb -s DEVICE shell am instrument -w -e missingEndingOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#reportsTheMissingEndingModelAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Reusing the unchanged opening when the ending still needs routing
+
+On 3 December 2026, the offline Huawei YAL-L21 ran the missing-model
+editor test above with paced PCM replay and USB power. The test added an
+installed German Orukeet assignment so preparation ran while recording.
+English remained unassigned and Czech still pointed to the absent model.
+
+| Build | Completed 10-second opening checks | Stop to missing-model message |
+| --- | ---: | ---: |
+| `b116763` | 2 | 933 ms |
+| Reuse on identical samples | 1 | 590 ms |
+
+The baseline checked the opening once before Stop and again afterward.
+The new path reused the English label from the earlier check. Both builds
+detected Czech on the same four-second ending and reported the unavailable
+assignment. Both preserved the editor and caret, then inserted the exact
+English control with automatic Orukeet and passed Undo. The new APK also
+passed the native missing-model and VoxLingua slot-release checks. The JVM
+test covers a saved unknown label and a changed opening sample, which
+requires fresh detection.
+
+Times are from one completed run per build. A second baseline attempt
+stopped at Android accessibility service binding before recording.
+The comparison measures the language checks and the observed error path
+with the same replay. It does not measure microphone capture or battery use.
+Baseline and new app APK SHA-256 values were
+`53f22e51e6e2b46e145db57ff97eeb90a0172458fca31fb38c332e5ec061dd53` and
+`71ec0e710ad565061069887dfbf514b573d3379ff3d9f86f70006c476a0418c0`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e missingEndingOverlay true -e missingEndingOpeningReuse candidate -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#reportsTheMissingEndingModelAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For `b116763`, use the same test source built against that app and pass
+`-e missingEndingOpeningReuse baseline`.
+
 #### Acoustic Czech ending misclassified by VoxLingua
 
 On 3 December 2026, two Huawei YAL-L21 captures used the pinned English

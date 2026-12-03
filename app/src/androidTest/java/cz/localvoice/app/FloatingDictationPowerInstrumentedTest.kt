@@ -54,6 +54,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.pow
 
@@ -1488,6 +1489,8 @@ class FloatingDictationPowerInstrumentedTest {
         val microphone = arguments.getString("missingEndingMicrophone") == "true"
         val amplifiedPcm = arguments.getString("missingEndingAmplifiedPcm") == "true"
         val shortEnding = arguments.getString("missingEndingAfterPause") == "true"
+        val openingReuse = arguments.getString("missingEndingOpeningReuse")
+        require(openingReuse == null || openingReuse in setOf("baseline", "candidate") && !shortEnding)
         require(listOf(microphone, amplifiedPcm, shortEnding).count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val cloud = CloudSettings(context)
@@ -1502,9 +1505,10 @@ class FloatingDictationPowerInstrumentedTest {
             synchronized(ModelRepository.mutationLock) {
                 check(prefs.getString(key, null) == original)
                 val fallback = ModelCatalog.ORUKEET_MODEL_ID
+                val routes = if (openingReuse == null) mapOf("cs" to fallback) else mapOf("cs" to fallback, "de" to fallback)
                 val config = SpeakSettings.load(context).copy(activeModelId = fallback, language = null, enabled = true,
                     livePreview = false, semanticEnabled = false, routingEnabled = true,
-                    detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to fallback),
+                    detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = routes,
                     routingAutomaticFallback = true, routingFallbackModelId = fallback, routingFallbackOnLanguageChange = false)
                 SpeakSettings.save(context, config)
                 val valid = checkNotNull(prefs.getString(key, null))
@@ -1513,9 +1517,9 @@ class FloatingDictationPowerInstrumentedTest {
                 val stored = JSONObject(valid).apply { getJSONObject("routes").put("cs", missing.id) }.toString()
                 check(prefs.edit().putString(key, stored).commit())
                 applied = stored
-                check(SpeakSettings.load(context) == config.copy(routes = mapOf("cs" to missing.id)))
+                check(SpeakSettings.load(context) == config.copy(routes = routes + ("cs" to missing.id)))
             }
-            exerciseMissingEndingModel(context, missing, microphone, amplifiedPcm, shortEnding)
+            exerciseMissingEndingModel(context, missing, microphone, amplifiedPcm, shortEnding, openingReuse)
         } finally {
             synchronized(ModelRepository.mutationLock) {
                 if (applied != null && prefs.getString(key, null) == applied) {
@@ -1528,6 +1532,7 @@ class FloatingDictationPowerInstrumentedTest {
     @Suppress("DEPRECATION") // The Huawei reports toast text through pooled accessibility events.
     private suspend fun exerciseMissingEndingModel(
         context: Context, missing: ModelSpec, microphone: Boolean, amplifiedPcm: Boolean, shortEnding: Boolean,
+        openingReuse: String?,
     ) {
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
         val czech = if (shortEnding) {
@@ -1598,14 +1603,40 @@ class FloatingDictationPowerInstrumentedTest {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caret)
             }))
             val mixed = english + gap + english + gap + english + gap + czech
-            val mixedStop = record(if (amplifiedPcm || shortEnding) mixed + gap else mixed)
-            val since = System.currentTimeMillis()
             val language = Locale.forLanguageTag("cs").getDisplayLanguage(context.resources.configuration.locales[0])
             val message = context.getString(R.string.dictation_route_model_missing, missing.name, language)
-            automation.executeAndWaitForEvent({ automation.tap(mixedStop) }, { event ->
-                event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
-                    event.packageName?.toString() == context.packageName && event.text.any { it.toString() == message }
-            }, 30_000).recycle()
+            val openingCalls = AtomicInteger()
+            val observed = CompletableDeferred<Unit>()
+            if (openingReuse != null) {
+                check(VoxLinguaDetector.observeScoresForTest == null)
+                VoxLinguaDetector.observeScoresForTest = { _, _, samples ->
+                    if (samples == ROUTING_FINAL_SAMPLES) {
+                        openingCalls.incrementAndGet()
+                        observed.complete(Unit)
+                    }
+                }
+            }
+            val since = try {
+                val mixedStop = record(if (amplifiedPcm || shortEnding) mixed + gap else mixed)
+                if (openingReuse != null) {
+                    withTimeout(5_000) { observed.await() }
+                    check(openingCalls.get() == 1) { "Expected one opening check before Stop" }
+                }
+                val since = System.currentTimeMillis()
+                val stopStart = SystemClock.elapsedRealtime()
+                automation.executeAndWaitForEvent({ automation.tap(mixedStop) }, { event ->
+                    event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                        event.packageName?.toString() == context.packageName && event.text.any { it.toString() == message }
+                }, 30_000).recycle()
+                if (openingReuse != null) {
+                    Log.i("SeliaSpeakQA", "missing_ending_opening mode=$openingReuse calls=${openingCalls.get()} " +
+                        "stop_to_toast_ms=${SystemClock.elapsedRealtime() - stopStart}")
+                    check(openingCalls.get() == if (openingReuse == "baseline") 2 else 1) { "Unexpected number of opening checks" }
+                }
+                since
+            } finally {
+                if (openingReuse != null) VoxLinguaDetector.observeScoresForTest = null
+            }
             val czechRetry = "unmatched route retry language=cs opening=en"
             val expectedWindow = when {
                 shortEnding -> "after_pause"
