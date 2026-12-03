@@ -9996,6 +9996,45 @@ checks reproduce an error on speaker-to-microphone audio. They give no
 evidence for a production change to the speech boundaries or the default
 model. The Huawei stayed offline and on USB power.
 
+#### Exact Orukeet ending replays and decoder controls
+
+The audit now applies the same Orukeet start protection as production.
+In one capture, the replay started at sample 16,320, 300 ms before the
+ordinary cut. In both batches of three acoustic captures, the exact replay
+matched the editor on all six. The Huawei stayed on USB with no default
+network and used the pinned Czech WAV at media volume 10 of 15.
+
+| Decode on the same captured samples | Edits, first batch | Edits, second batch | Correct final word |
+| --- | ---: | ---: | ---: |
+| Production Orukeet | 2, 5, 1 | 8, 2, 1 | 1/6 |
+| Orukeet without omission recovery | 1, 5, 1 | 1, 2, 1 | 1/6 |
+| Orukeet without pause splitting or omission recovery | 1, 0, 1 | 1, 2, 1 | 2/6 |
+| Orukeet with remaining recorded audio | 2, 5, 1 | 8, 2, 2 | 2/6 |
+| Orukeet with the same extension filled with silence | 2, 5, 2 | 9, 0, 2 | 1/6 |
+| Parakeet TDT v3 on Orukeet's production span | 1, 7, 2 | 0, 0, 0 | 5/6 |
+
+In the first batch, removing pause splitting recovered all 11 words on
+the second capture. On the third, including 720 ms of actual recorded
+audio recovered the ending. Adding silence of the same length did not.
+In the second batch, the strict pause variant used one segment for each
+capture and produced identical text to production. Turning off omission
+recovery reduced one result from 18 words to 11 and from eight edits to
+one. In that case the decode count dropped from two to one. The second
+capture in that batch recovered its ending with 740 ms of silence. Its
+recorded tail did not give the same improvement.
+
+Both instrumented runs finished the comparisons and failed the unchanged
+Czech accuracy assertion. All six Czech routes and four English controls
+selected the expected models and passed Undo. The English controls had
+zero edits. These replays cover repeats of one public Czech sentence.
+The different failure modes leave the production settings in place.
+The runs took 110.489 and 112.624 s. The app APK SHA-256 was
+`2068dac14c561645b65429a3dfe5c85f39eef39aeeb3c93e4dd083a9e861c5e9`.
+Test APK hashes were `db3585555610426a233bdc60980b7b6d4da8b6fe3e0114a2146c5106817388bf`
+and `fb5c5155b11029e9c53103f85e22193423c8f749bf8f9392d4c21f0f8f11c19f`.
+Install Parakeet TDT v3 and use the [editor replay command](#replaying-the-exact-audio-from-the-routed-editor) with
+`-e routedCzechReplayModel parakeet-tdt-v3-int8`.
+
 #### Shortening or silencing the same captured ending
 
 The Preview 62 source build at `6b9dc78` repeated the editor test on the

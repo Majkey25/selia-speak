@@ -3564,7 +3564,9 @@ class FloatingDictationPowerInstrumentedTest {
             return
         }
         val pcm = captured.samples
-        val span = captured.bounds.audio
+        val orukeet = choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
+        val ordinarySpan = captured.bounds.audio
+        val span = if (orukeet) orukeetDecodeSpan(captured) else ordinarySpan
         val opening = reference.split(' ').take(3).joinToString(" ")
         val early = (span.first - AudioCapture.SAMPLE_RATE / 50).coerceAtLeast(0)
         val paddedTail = pcm.copyOf().apply { fill(0f, fromIndex = span.last + 1) }
@@ -3575,10 +3577,15 @@ class FloatingDictationPowerInstrumentedTest {
             Triple("earlier_start", pcm, early..span.last),
             Triple("full", pcm, pcm.indices),
         )
-        val candidates = if (mixed) boundsVariants + listOf(
-            Triple("no_recovery", pcm, span),
-            Triple("unsplit", pcm, span),
-        ) else boundsVariants
+        val candidates = buildList {
+            addAll(boundsVariants)
+            if (span != ordinarySpan) add(Triple("ordinary_trim", pcm, ordinarySpan))
+            if (orukeet) {
+                add(Triple("no_recovery", pcm, span))
+                add(Triple("strict_pauses", pcm, span))
+                add(Triple("unsplit", pcm, span))
+            }
+        }
         val shorterTails = buildList {
             if (!mixed && InstrumentationRegistry.getArguments().getString("routedCzechShorterTail") == "true") {
                 for (milliseconds in listOf(500, 1_000, 1_500)) {
@@ -3597,12 +3604,19 @@ class FloatingDictationPowerInstrumentedTest {
                 LocalRecognizer(context, model, choice.language.takeIf { model.manualLanguage }).use { recognizer ->
                     for ((name, samples, range) in inputs) {
                         val split = name != "unsplit"
+                        val tolerateClicks = name != "strict_pauses"
+                        var decodes = 0
                         val words = recognizer.transcribe(samples, splitOrukeetAtPauses = split,
-                            recoverOrukeetOmissions = split && name != "no_recovery", span = range).text.wordsOnly()
+                            tolerateOrukeetClicks = tolerateClicks, recoverOrukeetOmissions = split && name != "no_recovery",
+                            span = range, onDecodeForTest = { decodes++ }).text.wordsOnly()
+                        val segments = if (split && model.id == ModelCatalog.ORUKEET_MODEL_ID) {
+                            orukeetRanges(samples, tolerateClicks, range).count()
+                        } else null
                         val matchesEditor = words == committedWords
                         val matchesEnding = words.substringAfterLast(' ') == reference.substringAfterLast(' ')
                         Log.i("SeliaSpeakQA", "routed_czech_ending model=${model.id} round=$round mode=$name " +
                             "first=${range.first} end=${range.last + 1} samples=${pcm.size} " +
+                            "words=${words.split(' ').count(String::isNotEmpty)} segments=$segments decodes=$decodes " +
                             "first_three_match=${words.startsWith("$opening ")} " +
                             "edits=${wordEdits(reference, words)} last_word_matches=$matchesEnding " +
                             "ending_matches=${words.endsWith(" $ending")} " +
