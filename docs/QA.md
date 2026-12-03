@@ -5085,6 +5085,42 @@ adb -s DEVICE shell am instrument -w -e quietAcoustic true -e quietPlaybackDb 0 
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedOrukeetPreview true -e routedCzechTrimLead true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Paired repeat and live editor verification
+
+On 2026-12-03, the same offline Huawei repeated the paired test at media
+volume 10 of 15, with USB connected. Android reported an active 16 kHz
+`VOICE_RECOGNITION` capture patched to the built-in microphone. All 48
+detector results were recorded. The digital controls reproduced the
+earlier labels and word-edit counts. The paired test passed in 79.902 s.
+
+| Microphone input | VoxLingua prefix / six seconds / final correct | Whisper Base prefix / six seconds / final correct | Orukeet edits per recording |
+| --- | --- | --- | --- |
+| English | 3/3 / 3/3 / 3/3 | 3/3 / 3/3 / 3/3 | 1, 0, 0 of 17 |
+| Czech | 3/3 / 3/3 / 3/3 | 0/3 / 3/3 / 3/3 | 0, 1, 2 of 11 |
+
+Both routing starts were at 3.08 s for each Czech capture. Czech capture
+RMS was 0.0330 to 0.0347 of full scale, compared with 0.199 to 0.309 in
+the earlier degraded batch. Each of those degraded captures started its
+routing window at sample zero and had 11 word edits. The repeat shows
+capture quality varied and that Whisper Base missed the short Czech
+windows even on these intelligible captures. The source of the degraded
+signal remains unresolved.
+
+The separate floating-microphone run used `routedOrukeetPreview=true`.
+VoxLingua first returned `ja` on the Czech Cancel recording and then `cs`
+on the six-second retry. Orukeet showed preview text and Cancel restored
+the editor text and caret. The next Czech recording selected Orukeet at
+preview and Stop. English selected Zipformer at preview and Stop. Both
+final results reached the editor and passed Undo. The test finished in
+40.479 s and failed its Czech accuracy assertion because Orukeet missed
+the final word. The Czech transcript had one edit in 11 words. The
+English transcript matched all 17 words. Both runs restored the original
+APKs and preference checksums.
+
+The app and test APK SHA-256 values were
+`53f22e51e6e2b46e145db57ff97eeb90a0172458fca31fb38c332e5ec061dd53` and
+`e6adc6a3e631e906ff8dfc9ab8235e49a870fed50532100b69e8208de19dff99`.
+
 #### Paused preview routing on paired microphone captures
 
 The probe adds three Czech runs with a 2.6-second hold after playback to
