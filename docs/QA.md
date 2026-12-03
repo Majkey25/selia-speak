@@ -8359,6 +8359,31 @@ valid reading. Mean current is duration-weighted over those intervals.
 The charge integral uses the same intervals. If none qualify, both values
 are `unsupported`.
 
+For the [14-stage bilingual keyboard benchmark](#measuring-two-different-language-routes-in-the-same-keyboard-run),
+validate the saved report after retrieval:
+
+```powershell
+uv run --python 3.12 --no-project python scripts/qa/check_power_report.py .reference/tmp/floating-dictation-bilingual-recent-discharge.txt
+```
+
+The checker verifies a single run, the two complete stage orders, the
+discharging state at each boundary, usable current telemetry per stage,
+and the expected transcript, model verification, route and Undo evidence.
+It requires exact English words and allows at most one Czech word edit.
+It prints the minimum current coverage and the sampled current integral.
+Use the charge counter delta shown alongside it to examine gauge agreement.
+A passing check establishes report completeness. Gauge calibration and the
+physical power setup must be verified separately. `--usb-diagnostic` checks
+the wired report format and evidence while labeling it as a USB diagnostic.
+
+On 3 December 2026, the USB run at `e821c34` completed the first six stages.
+Direct and routed English matched all 17 words and passed Undo. The first
+Czech take had two edits in 11 words and missed the final word, above the
+one-edit tolerance. The report ended with `event=invalid battery_only=false
+stages=6`. The checker rejected that actual report in both modes. The
+positive battery path of the checker was tested with synthetic records.
+No physically unplugged result was obtained.
+
 On Huawei, the calculation test used a sequence of valid readings with
 gaps of one and four seconds. The previous code counted 6,040 ms of
 coverage. The corrected code counted 1,040 ms, the two intervals that
