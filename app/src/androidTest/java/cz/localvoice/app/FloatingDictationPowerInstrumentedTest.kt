@@ -1483,8 +1483,11 @@ class FloatingDictationPowerInstrumentedTest {
 
     @Test
     fun reportsTheMissingEndingModelAndKeepsTheEditorReady() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("missingEndingOverlay") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("missingEndingOverlay") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cloud = CloudSettings(context)
+        check(CloudTask.entries.none { cloud.active(it) != null }) { "Turn off cloud dictation for the local routing test" }
         val missing = requireNotNull(ModelCatalog.byId("omnilingual-300m-int8"))
         check(!ModelRepository(context).isInstalled(missing)) { "Leave the Czech Omnilingual model uninstalled" }
         val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
@@ -1508,7 +1511,7 @@ class FloatingDictationPowerInstrumentedTest {
                 applied = stored
                 check(SpeakSettings.load(context) == config.copy(routes = mapOf("cs" to missing.id)))
             }
-            exerciseMissingEndingModel(context, missing)
+            exerciseMissingEndingModel(context, missing, microphone = arguments.getString("missingEndingMicrophone") == "true")
         } finally {
             synchronized(ModelRepository.mutationLock) {
                 if (applied != null && prefs.getString(key, null) == applied) {
@@ -1519,9 +1522,13 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Suppress("DEPRECATION") // The Huawei reports toast text through pooled accessibility events.
-    private suspend fun exerciseMissingEndingModel(context: Context, missing: ModelSpec) {
+    private suspend fun exerciseMissingEndingModel(context: Context, missing: ModelSpec, microphone: Boolean) {
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+            if (microphone) {
+                for (index in indices) this[index] = (this[index] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f)
+            }
+        }
         val gap = FloatArray(AudioCapture.SAMPLE_RATE / 2)
         val automation = InstrumentationRegistry.getInstrumentation()
             .getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -1538,6 +1545,14 @@ class FloatingDictationPowerInstrumentedTest {
             field.textSelectionStart == caret && field.textSelectionEnd == caret
         suspend fun record(samples: FloatArray): AccessibilityNodeInfo {
             val ready = automation.awaitControl(start, without = undo, editorMatches = ::restored)
+            val timeout = samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000
+            if (microphone) {
+                check(VoiceAccessibilityService.nextReplayPcm16ForTest.get() == null)
+                automation.tap(ready)
+                automation.awaitControl(stop, editorMatches = ::restored)
+                withTimeout(timeout) { playPublicFixture(samples) }
+                return automation.awaitControl(stop, editorMatches = ::restored)
+            }
             val pcm = publicFixturePcm16(samples)
             var offset = 0
             val finished = CompletableDeferred<Unit>()
@@ -1551,7 +1566,7 @@ class FloatingDictationPowerInstrumentedTest {
             check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
             try {
                 automation.tap(ready)
-                withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000) { finished.await() }
+                withTimeout(timeout) { finished.await() }
                 return automation.awaitControl(stop, editorMatches = ::restored)
             } finally {
                 VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)

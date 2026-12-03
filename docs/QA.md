@@ -2207,6 +2207,43 @@ the same field used automatic Orukeet, matched the reference and passed Undo.
 adb -s DEVICE shell am instrument -w -e missingEndingOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#reportsTheMissingEndingModelAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Acoustic Czech ending misclassified by VoxLingua
+
+On 3 December 2026, two Huawei YAL-L21 captures used the pinned English
+phrase three times, a 500 ms gap between passages, and the pinned Czech
+ending at +10 dB. The speaker volume was 10 of 15. Android audio policy
+showed active 16 kHz voice-recognition capture from the built-in microphone.
+The app source matched `ff0a78d` and the phone stayed on USB power.
+
+Both captures produced `en` in the opening and `hu` in the four-second
+ending. Neither label had an assigned model, so automatic Orukeet committed
+both recordings. The first run's strict test timed out waiting for the
+missing-model message. The separate pinned PCM control returned `cs` and
+passed the missing-model message, original text and caret, and subsequent
+English insertion with Undo checks.
+
+An in-memory comparison of the second capture reused the same ending
+sample for every physical window. The digital windows ended at the end of
+the boosted Czech source WAV.
+
+| Window | Microphone capture | Digital Czech |
+| --- | --- | --- |
+| 3 s | `en` | `am` |
+| 4 s | `hu` | `ha` |
+| 5 s | `hu` | `sk` |
+| 6 s | `sk` | `sk` |
+| 7 s | `cs` | `sk` |
+| 8 s | `cs` | `cs` |
+| 9 s | `cs` | `sk` |
+| 10 s | `cs` | `cs` |
+
+Production uses four seconds. The eight-second result warrants comparison
+on shorter Czech endings and on real Slovak and Slovenian controls, where
+changing the window can also change an otherwise correct refusal.
+For the strict acoustic reproduction, add `-e missingEndingMicrophone true`
+to the command above. Disable cloud transcription and cleanup before both
+variants and use an audible built-in speaker for the microphone run.
+
 #### Reporting an unavailable automatic fallback
 
 The offline Huawei used an English-only Zipformer route and a separate
