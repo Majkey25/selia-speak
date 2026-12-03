@@ -707,11 +707,12 @@ class DashboardInstrumentedTest {
         val original = preferences.getString(key, null)
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID
         val english = "zipformer-en-streaming"
+        val fallback = ModelCatalog.PARAKEET_V3_MODEL_ID
         val detector = ModelCatalog.VOXLINGUA_MODEL_ID
         val repository = ModelRepository(context)
-        check(listOf(orukeet, english, detector).all { repository.isInstalled(checkNotNull(ModelCatalog.byId(it))) })
-        val routed = SpeakConfig(activeModelId = english, language = "en", routingEnabled = true,
-            detectorModelId = detector, routes = mapOf("cs" to orukeet, "en" to english))
+        check(listOf(orukeet, english, fallback, detector).all { repository.isInstalled(checkNotNull(ModelCatalog.byId(it))) })
+        val routed = SpeakConfig(activeModelId = fallback, enabled = true, routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("cs" to orukeet, "en" to english), routingAutomaticFallback = true)
         val bilingual = ui.onNode(hasText(text(R.string.bilingual_recording)) and hasClickAction())
         try {
             SpeakSettings.save(context, routed)
@@ -725,7 +726,7 @@ class DashboardInstrumentedTest {
 
             bilingual.performScrollTo().performClick()
             ui.onNodeWithText(text(R.string.bilingual_recording_use_orukeet)).performClick()
-            val direct = routed.copy(activeModelId = orukeet, language = null, routingEnabled = false)
+            val direct = routed.copy(activeModelId = orukeet, routingEnabled = false, routingFallbackModelId = fallback)
             waitForSavedConfig(direct)
             ui.activityRule.scenario.recreate()
             waitForSavedConfig(direct)
@@ -755,6 +756,12 @@ class DashboardInstrumentedTest {
                 assertTrue("The Czech clause must be present", "kácení bylo" in words && words.endsWith("rozhodnutí soudu"))
                 assertTrue("Combined transcript word edits: $edits", edits <= 3)
             }
+
+            ui.onNodeWithText(text(R.string.enable_routing)).performScrollTo().performClick()
+            val restored = direct.copy(routingEnabled = true)
+            waitForSavedConfig(restored)
+            val choice = SpeakSettings.selectRecognition(SpeakSettings.load(context), "sk", isInstalled = repository::isInstalled)
+            assertEquals(RecognitionChoice(checkNotNull(ModelCatalog.byId(fallback)), null), choice)
         } finally {
             val writes = ui.activity.lifecycleScope.coroutineContext.job
             ui.activityRule.scenario.close()

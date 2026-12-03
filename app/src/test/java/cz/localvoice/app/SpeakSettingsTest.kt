@@ -672,6 +672,33 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun bilingualRecordingKeepsThePreviousImplicitFallbackWhenRoutingReturns() {
+        val english = "zipformer-en-streaming"
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val parakeet = ModelCatalog.PARAKEET_V3_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val installed = setOf(english, orukeet, parakeet, detector)
+        installed.forEach(::markModelInstalled)
+        val routed = SpeakConfig(activeModelId = parakeet, enabled = true, routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("cs" to orukeet, "en" to english),
+            routingAutomaticFallback = true, routingFallbackOnLanguageChange = true)
+        SpeakSettings.save(context, routed)
+        assertEquals(parakeet, SpeakSettings.selectRecognition(routed, "sk", installed).model.id)
+
+        val direct = SpeakSettings.useOrukeetForCzechAndEnglish(context, routed)
+        assertEquals(routed.copy(activeModelId = orukeet, routingEnabled = false,
+            routingFallbackModelId = parakeet), direct)
+        assertEquals(orukeet, SpeakSettings.selectRecognition(direct, "sk", installed).model.id)
+
+        val restored = SpeakSettings.setRoutingEnabled(context, true)
+        assertEquals(routed.routes, restored.routes)
+        assertEquals(parakeet, SpeakSettings.selectRecognition(restored, "sk", installed).model.id)
+        val handoff = SpeakSettings.selectRecognition(restored, "cs", previewLanguage = "en") { it.id in installed }
+        assertEquals(parakeet, handoff.model.id)
+        assertNull(handoff.language)
+    }
+
+    @Test
     fun usingACatalogModelDirectlyPreservesThePreviousRoutingFallback() {
         val english = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID

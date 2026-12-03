@@ -2042,8 +2042,9 @@ the production editor path with paced PCM supplied to the recorder callback.
 The dashboard test starts with separate Czech and English routes. It cancels
 the bilingual setup once, then confirms it and recreates the activity. The
 saved configuration selects automatic Orukeet with routing off and retains
-the existing routes, detector, and paused state. The test restores the original
-configuration afterward.
+the existing routes, detector, and dictation enabled state. It then turns
+routing back on and checks the fallback selected for an unassigned language.
+The test restores the original configuration afterward.
 
 On Huawei YAL-L21, the same test played the pinned English and Czech fixtures
 in one recording with 1.3 seconds between them. Android reported an active
@@ -2051,6 +2052,20 @@ built-in microphone and no default network. Recognition loaded the settings
 saved by the UI, selected Orukeet without a separate detector, and transcribed
 both passages with one word edit in 28. The test uses speaker playback on USB
 power and leaves spontaneous language changes unmeasured.
+
+A regression case uses Parakeet TDT v3 as the implicit fallback before
+opening the bilingual shortcut. Previously the shortcut changed the default
+model to Orukeet and the fallback followed it. The fixed shortcut pins
+Parakeet as the fallback, as the direct selection in Models already does.
+On Huawei, the dashboard test switched to Orukeet and transcribed both
+public clips with one word edit. Returning to routing in the UI kept the
+saved assignments. A route selection with an injected Slovak label returned
+Parakeet. This checks restored routing policy after the UI change. The
+microphone recording exercises the direct Orukeet path.
+The test took 25.832 s on USB power and restored the original APKs and
+preference hashes. The debug APK and instrumentation APK SHA-256 values were
+`33894696da4a6b19ea5caed70b276a753a93db9ca42beba56da14ef7d390aba4` and
+`6e938c7c14b7c73af89d9cc53a0fa8e7288e8f259536bfe3684b4cb3d4e1d85c`.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e bilingualSetup true -e class 'cz.localvoice.app.DashboardInstrumentedTest#bilingualSetupDrivesOneRecordingAndKeepsSavedRoutes' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner

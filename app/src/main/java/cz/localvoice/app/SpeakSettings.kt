@@ -170,16 +170,20 @@ object SpeakSettings {
             !ModelRepository(context).isInstalled(model)) {
             throw DictationSettingsChangedException()
         }
+        saved.withDirectSpeechModel(model, language ?: suggestedModelLanguage(model, saved.language))
+    }
+
+    private fun SpeakConfig.withDirectSpeechModel(model: ModelSpec, language: String?): SpeakConfig {
         // Pin an implicit fallback before changing which model is the default.
-        val switchingDefault = saved.usesDefaultRoutingFallback && saved.activeModelId != model.id
-        val previousFallback = automaticFallbackModel(saved)
-        val fallback = if (switchingDefault) previousFallback?.id else saved.routingFallbackModelId
+        val switchingDefault = routingEnabled && usesDefaultRoutingFallback && activeModelId != model.id
+        val previousFallback = automaticFallbackModel(this)
+        val fallback = if (switchingDefault) previousFallback?.id else routingFallbackModelId
         // A previously unusable implicit fallback must not become active just from switching modes.
         val newImplicitFallback = switchingDefault && previousFallback == null && model.autoLanguage
-        saved.withSpeechModel(model, language ?: suggestedModelLanguage(model, saved.language), routingEnabled = false)
+        return withSpeechModel(model, language, routingEnabled = false)
             .copy(routingFallbackModelId = fallback,
-                routingAutomaticFallback = saved.routingAutomaticFallback && !newImplicitFallback,
-                routingFallbackOnLanguageChange = saved.routingFallbackOnLanguageChange && !newImplicitFallback)
+                routingAutomaticFallback = routingAutomaticFallback && !newImplicitFallback,
+                routingFallbackOnLanguageChange = routingFallbackOnLanguageChange && !newImplicitFallback)
     }
 
     internal fun editRoutes(
@@ -235,7 +239,7 @@ object SpeakSettings {
                 saved.routingEnabled != displayed.routingEnabled || !ModelRepository(context).isInstalled(model)) {
                 throw DictationSettingsChangedException()
             }
-            saved.withSpeechModel(model, language = null, routingEnabled = false)
+            saved.withDirectSpeechModel(model, language = null)
         }
 
     internal fun setDictationEnabled(context: Context, enabled: Boolean): SpeakConfig =
