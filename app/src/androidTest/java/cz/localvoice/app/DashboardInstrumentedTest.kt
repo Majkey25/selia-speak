@@ -194,6 +194,8 @@ class DashboardInstrumentedTest {
         check(owner != context.packageName)
         check(UserSettings.isOnboardingDone(context) && UserSettings.accessibilityDisclosureAccepted(context))
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val cloud = CloudSettings(context)
+        check(CloudTask.entries.none { cloud.active(it) != null }) { "Turn off cloud dictation for the local model switch test" }
         if (acoustic) requireAudibleMicrophoneFixture()
         val repository = ModelRepository(context)
         val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming").map {
@@ -211,7 +213,7 @@ class DashboardInstrumentedTest {
             ui.activityRule.scenario.recreate()
             openDashboard()
             openLibrary()
-            for (model in models) {
+            for (model in models + models.first()) {
                 selectInstalledModel(model)
                 ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == model.id }
                 val selected = SpeakSettings.load(context)

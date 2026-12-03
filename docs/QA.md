@@ -7999,6 +7999,36 @@ Undo. This run used the same public English clip, Gboard and USB power.
 adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsAfterWord true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Switching back to a previously used model
+
+On the Huawei YAL-L21, the test selected Orukeet, Zipformer, then Orukeet
+again through the model library. Each take checked that only the selected
+ASR model files were verified and that all 17 normalized English words
+reached the separate editor with the expected spacing and caret. Undo
+restored the original field and caret. All three takes passed with the
+phone speaker and microphone and again with the pinned PCM replay.
+
+The same acoustic run used VoxLingua next. The successive English, Czech
+and English recordings selected Zipformer, Orukeet and Zipformer. Both
+English recordings matched all 17 words. The Czech take had one word edit
+in 11 words and missed the final word, so the accuracy assertion failed
+after Undo restored the editor. The replay with `routedPcmReplay=true`
+and `routedOrukeetPreview=true` also selected the expected Czech and
+English routes. The Czech result had one edit and kept both the first and
+last words. English had zero edits. Cancel after a Czech preview and
+Undo after each completed replay restored the field and caret. Both
+replay tests passed in 64.277 s.
+
+Android reported no default network before, during the acoustic run, and
+after both runs. The phone stayed on USB and used Gboard. Acoustic media
+volume was 10 of 15. The original APKs and settings hashes matched after
+each run. Results cover the pinned recordings and this device.
+
+The app source was `7fabebf`. App APK SHA-256 was
+`2068dac14c561645b65429a3dfe5c85f39eef39aeeb3c93e4dd083a9e861c5e9`.
+The test APK SHA-256 was
+`c7323d0a860df9a6cb96472e35793fc40ec79556bcca79c4cb7f9f3ba50bb79a`.
+
 #### Routing with an unavailable default model
 
 On the offline Huawei, the test temporarily hid only the Moonshine default
