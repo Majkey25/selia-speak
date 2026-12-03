@@ -13,10 +13,12 @@
     <string name="cloud_send_after_stop">Odesílat automaticky po zastavení</string>
     <string name="cloud_share_language">Připojit rozpoznaný jazyk, pokud je k dispozici</string>
     <string name="cloud_contents_audio">Odesílá nahrávku oříznutou na úsek s řečí a ID modelu. Klíč API slouží k ověření požadavku.</string>
+    <string name="cloud_contents_audio_translation">Odesílá nahrávku oříznutou na úsek s řečí, ID modelu a jazyk překladu. Klíč API slouží k ověření požadavku.</string>
     <string name="cloud_contents_text">Odesílá přepis tohoto diktátu, pokyny k úpravě a ID modelu. Klíč API slouží k ověření požadavku.</string>
     <string name="cloud_contents_text_language">Odesílá přepis tohoto diktátu, pokyny k úpravě, ID modelu a případně kód jazyka. Klíč API slouží k ověření požadavku.</string>
     <string name="cloud_review_title">Sdílet tento diktát?</string>
     <string name="cloud_review_audio">Odeslat %2$.1f s této nahrávky k přepisu na %1$s?</string>
+    <string name="cloud_review_audio_translation">Odeslat %2$.1f s této nahrávky na %1$s k překladu? Cílový jazyk je %3$s.</string>
     <string name="cloud_review_text">Odeslat níže uvedený přepis k úpravě na %1$s?</string>
     <string name="cloud_review_text_language">Odeslat níže uvedený přepis k úpravě na %1$s? Můžete přidat i kód jazyka (%2$s).</string>
     <string name="cloud_review_send_audio">Odeslat nahrávku</string>
@@ -30,6 +32,7 @@
     <string name="cloud_custom">Vlastní server</string>
     <string name="cloud_url">Základní adresa HTTPS</string>
     <string name="cloud_model">ID modelu</string>
+    <string name="cloud_translation_language">Jazyk překladu: %1$s</string>
     <string name="cloud_key">Klíč API</string>
     <string name="cloud_key_replace">Nahradit uložený klíč API</string>
     <string name="cloud_save">Uložit</string>

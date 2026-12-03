@@ -77,6 +77,17 @@ class CloudSettingsInstrumentedTest {
             }
             store.remove(audio)
             assertNull(reader.profile(audio))
+            val translate = GeminiLiveModel.TRANSLATION
+            val live = CloudProfile(translate.id, GeminiLiveModel.BASE_URL, translate.id, true, targetLanguage = "cs")
+            store.save(audio, live, key)
+            val czech = requireNotNull(CloudSettings(context).active(audio))
+            assertEquals("cs", czech.targetLanguage)
+            assertTrue(czech.askBeforeSending)
+            store.save(audio, czech.copy(targetLanguage = "en"), null, expectedRevision = czech.revision)
+            assertThrows(CloudRequestException::class.java) { reader.authorizedKey(audio, czech) }
+            val english = requireNotNull(reader.active(audio))
+            assertEquals("en", english.targetLanguage)
+            assertEquals(key, reader.authorizedKey(audio, english))
         } finally {
             directory.deleteRecursively()
         }

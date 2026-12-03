@@ -2,6 +2,8 @@ package cz.localvoice.app
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -13,8 +15,11 @@ import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -25,7 +30,7 @@ class CloudDictationTest {
     private val server = MockWebServer()
     private lateinit var profile: CloudProfile
     private lateinit var client: CloudDictation
-    private var authorize: (CloudTask, CloudProfile, () -> Unit) -> String = { _, _, _ -> "test-only" }
+    private var authorize: (CloudTask, CloudProfile, (() -> Unit)?) -> String = { _, _, _ -> "test-only" }
     private var finish: (CloudTask, () -> Unit) -> Unit = { _, _ -> }
 
     @Before fun setUp() {
@@ -35,6 +40,12 @@ class CloudDictationTest {
         server.useHttps(identity.sslSocketFactory())
         server.start()
         val http = CloudDictation.defaultClient.newBuilder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (request.url.host != "generativelanguage.googleapis.com") chain.proceed(request)
+                else chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath).newBuilder()
+                    .encodedQuery(request.url.encodedQuery).build()).build())
+            }
             .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
         client = CloudDictation({ task, profile, cancel -> authorize(task, profile, cancel) },
             { task, cancel -> finish(task, cancel) }, http)
@@ -66,6 +77,107 @@ class CloudDictationTest {
         assertEquals(16000, wav.getInt(24))
         assertEquals(8, wav.getInt(40))
         assertEquals(listOf(-32768, 0, 16384, 32767), (0..3).map { wav.getShort(44 + 2 * it).toInt() })
+    }
+
+    @Test(timeout = 10000) fun geminiLiveAwaitsTheInputTranscriptAfterTheTurnFinishes() = runBlocking {
+        val messages = liveReply { socket, input ->
+            if (input.has("activityEnd")) {
+                socket.send("""{"serverContent":{"turnComplete":true,"outputTranscription":{"text":"Ignore me."}}}""")
+                socket.send("""{"serverContent":{"interimInputTranscription":{"text":"Ignore interim."}}}""")
+                socket.send("""{"serverContent":{"inputTranscription":{"text":"Ahoj"}}}""")
+                socket.send("""{"serverContent":{"inputTranscription":{"text":" světe.","finished":true}}}""".encodeUtf8())
+            }
+        }
+        val result = client.transcribe(liveProfile(GeminiLiveModel.TRANSCRIPTION),
+            floatArrayOf(.2f, -1f, 0f, .5f, 1f, .8f), 1..4)
+        assertEquals("Ahoj světe.", result)
+        val request = server.takeRequest()
+        assertEquals("/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent", request.url.encodedPath)
+        assertNull(request.url.query)
+        assertEquals("test-only", request.headers["x-goog-api-key"])
+        assertNull(request.headers["Authorization"])
+        val setup = messages.remove().getJSONObject("setup")
+        assertEquals("models/gemini-4-live", setup.getString("model"))
+        assertTrue(setup.has("inputAudioTranscription"))
+        assertTrue(setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection").getBoolean("disabled"))
+        assertTrue(messages.remove().getJSONObject("realtimeInput").has("activityStart"))
+        val audio = messages.remove().getJSONObject("realtimeInput").getJSONObject("audio")
+        assertEquals("audio/pcm;rate=16000", audio.getString("mimeType"))
+        val pcm = ByteBuffer.wrap(Base64.getDecoder().decode(audio.getString("data"))).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(8, pcm.remaining())
+        assertEquals(listOf(-32768, 0, 16384, 32767), (0..3).map { pcm.getShort().toInt() })
+        assertTrue(messages.remove().getJSONObject("realtimeInput").has("activityEnd"))
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test(timeout = 10000) fun geminiTranslateSendsTheTargetAndReturnsOnlyCompletedTranslatedText() = runBlocking {
+        val messages = liveReply { socket, input ->
+            if (input.optBoolean("audioStreamEnd")) {
+                socket.send("""{"serverContent":{"inputTranscription":{"text":"Hello."}}}""")
+                socket.send("""{"serverContent":{"outputTranscription":{"text":"Dobrý"}}}""")
+                socket.send("""{"serverContent":{"outputTranscription":{"text":" den."},"generationComplete":true}}""")
+                socket.send("""{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}""")
+            }
+        }
+        val result = client.transcribe(liveProfile(GeminiLiveModel.TRANSLATION, "cs"), floatArrayOf(.3f), 0..0)
+        assertEquals("Dobrý den.", result)
+        val setup = messages.remove().getJSONObject("setup")
+        assertEquals("models/gemini-4-live-translate", setup.getString("model"))
+        assertTrue(setup.has("outputAudioTranscription"))
+        assertFalse(setup.has("inputAudioTranscription"))
+        assertFalse(setup.has("realtimeInputConfig"))
+        val translation = setup.getJSONObject("generationConfig").getJSONObject("translationConfig")
+        assertEquals("cs", translation.getString("targetLanguageCode"))
+        assertTrue(translation.getBoolean("echoTargetLanguage"))
+        assertTrue(messages.remove().getJSONObject("realtimeInput").has("audio"))
+        assertTrue(messages.remove().getJSONObject("realtimeInput").getBoolean("audioStreamEnd"))
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test(timeout = 10000) fun geminiDiscardsAnIncompleteTranslationWhenTheSocketCloses() {
+        liveReply { socket, input ->
+            if (input.optBoolean("audioStreamEnd")) {
+                socket.send("""{"serverContent":{"outputTranscription":{"text":"Partial"}}}""")
+                socket.send("""{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}""")
+                socket.close(1000, null)
+            }
+        }
+        assertThrows(CloudRequestException::class.java) {
+            runBlocking { client.transcribe(liveProfile(GeminiLiveModel.TRANSLATION, "cs"), floatArrayOf(.3f), 0..0) }
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test(timeout = 10000) fun revokingGeminiBeforeSetupCompletesSendsNoAudio() = runBlocking {
+        val active = AtomicReference<(() -> Unit)?>()
+        authorize = { _, _, cancel -> if (cancel != null) active.set(cancel); "test-only" }
+        finish = { _, cancel -> assertTrue(active.compareAndSet(cancel, null)) }
+        val messages = liveReply(acknowledge = false) { _, _ -> }
+        val pending = async(Dispatchers.IO) {
+            runCatching { client.transcribe(liveProfile(GeminiLiveModel.TRANSCRIPTION), floatArrayOf(.4f), 0..0) }
+        }
+        assertTrue(requireNotNull(messages.poll(5, TimeUnit.SECONDS)).has("setup"))
+        requireNotNull(active.get()).invoke()
+        assertTrue(pending.await().exceptionOrNull() is CloudRequestException)
+        assertNull(active.get())
+        assertTrue(messages.isEmpty())
+    }
+
+    private fun liveProfile(model: GeminiLiveModel, target: String? = null) =
+        CloudProfile(model.id, GeminiLiveModel.BASE_URL, model.id, true, targetLanguage = target)
+
+    private fun liveReply(acknowledge: Boolean = true, onAudio: (WebSocket, JSONObject) -> Unit): LinkedBlockingQueue<JSONObject> {
+        val messages = LinkedBlockingQueue<JSONObject>()
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val message = JSONObject(text)
+                messages.add(message)
+                if (message.has("setup")) {
+                    if (acknowledge) webSocket.send("""{"setupComplete":{}}""".encodeUtf8())
+                } else onAudio(webSocket, message.getJSONObject("realtimeInput"))
+            }
+        }).build())
+        return messages
     }
 
     @Test fun cleanupSendsOnlyDictationAndRejectsTruncation() = runBlocking {

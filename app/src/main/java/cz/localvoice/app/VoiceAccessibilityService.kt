@@ -514,7 +514,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (cloudSpeech?.askBeforeSending == true) {
                     requireCloudSession(running)
                     val duration = (range.audio.last - range.audio.first + 1).toDouble() / AudioCapture.SAMPLE_RATE
-                    val message = getString(R.string.cloud_review_audio, cloudSpeech.baseUrl, duration)
+                    val message = cloudSpeech.targetLanguage?.let { tag ->
+                        val language = Locale.forLanguageTag(tag).getDisplayName(resources.configuration.locales[0])
+                        getString(R.string.cloud_review_audio_translation, cloudSpeech.baseUrl, duration, language)
+                    } ?: getString(R.string.cloud_review_audio, cloudSpeech.baseUrl, duration)
                     val localOption = if (withContext(Dispatchers.IO) { canTranscribeOnDevice(running.config) }) {
                         R.string.cloud_review_on_device to CloudSend.ON_DEVICE
                     } else null
@@ -532,7 +535,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     requireCloudSession(running)
                     val text = running.transport(cloudDictation).transcribe(cloudSpeech, stopped.samples, range.audio)
                     requireCloudSession(running)
-                    RecognitionResult(text, null)
+                    RecognitionResult(text, cloudSpeech.targetLanguage)
                 } else {
                     if (cloudSpeech != null) requireCloudSession(running)
                     val recognition = finishRecognition(running, stopped.samples, range, reusePreview)

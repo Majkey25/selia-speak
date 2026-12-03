@@ -28,6 +28,7 @@ internal data class CloudProfile(
     val revision: String = "",
     val askBeforeSending: Boolean = true,
     val shareLanguage: Boolean = false,
+    val targetLanguage: String? = null,
 )
 
 internal data class CloudProvider(
@@ -36,13 +37,39 @@ internal data class CloudProvider(
     val baseUrl: String,
     val supportsTranscription: Boolean,
     val supportsCleanup: Boolean,
+    val liveModel: GeminiLiveModel? = null,
 )
+
+internal enum class GeminiLiveModel(val id: String, val label: String) {
+    TRANSCRIPTION("gemini-4-live", "Gemini 4 Live"),
+    TRANSLATION("gemini-4-live-translate", "Gemini 4 Live Translate");
+
+    companion object {
+        const val BASE_URL = "https://generativelanguage.googleapis.com"
+
+        // https://aistudio.google.com/docs/live-api/live-translate#supported-languages
+        val targetLanguages = setOf(
+            "af", "ak", "sq", "am", "ar", "hy", "az", "eu", "be", "bn", "bg", "my", "ca", "zh-Hans",
+            "zh-Hant", "hr", "cs", "da", "nl", "en", "et", "fil", "fi", "fr", "gl", "ka", "de", "el",
+            "gu", "ha", "he", "hi", "hu", "is", "id", "it", "ja", "jv", "kn", "kk", "km", "rw", "ko",
+            "lo", "lv", "lt", "mk", "ms", "ml", "mr", "mn", "ne", "no", "nb", "fa", "pl", "pt-BR",
+            "pt-PT", "pa", "ro", "ru", "sr", "sd", "si", "sk", "sl", "es", "su", "sw", "sv", "ta",
+            "te", "th", "tr", "uk", "ur", "uz", "vi", "zu",
+        )
+    }
+}
+
+internal val CloudProfile.liveModel: GeminiLiveModel?
+    get() = GeminiLiveModel.entries.firstOrNull { it.id == providerId }
 
 internal val cloudProviders = listOf(
     CloudProvider("openai", "OpenAI", "https://api.openai.com/v1", true, true),
     CloudProvider("groq", "Groq", "https://api.groq.com/openai/v1", true, true),
     CloudProvider("mistral", "Mistral", "https://api.mistral.ai/v1", true, true),
     CloudProvider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", false, true),
+    *GeminiLiveModel.entries.map {
+        CloudProvider(it.id, it.label, GeminiLiveModel.BASE_URL, true, false, it)
+    }.toTypedArray(),
     CloudProvider("deepseek", "DeepSeek", "https://api.deepseek.com", false, true),
     CloudProvider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false, true),
     CloudProvider("together", "Together AI", "https://api.together.ai/v1", false, true),
@@ -61,6 +88,9 @@ internal fun CloudProfile.validated(task: CloudTask): CloudProfile {
     val provider = requireNotNull(cloudProviders.find { it.id == providerId })
     require(if (task == CloudTask.TRANSCRIPTION) provider.supportsTranscription else provider.supportsCleanup)
     require(task == CloudTask.CLEANUP || !shareLanguage)
+    require(provider.liveModel == null || model == provider.liveModel.id)
+    require(if (provider.liveModel == GeminiLiveModel.TRANSLATION) targetLanguage in GeminiLiveModel.targetLanguages
+        else targetLanguage == null)
     require(model.length in 1..256 && model.all { it.code in 33..126 })
     require(baseUrl.length in 1..2048)
     val uri = try { URI(baseUrl) } catch (_: java.net.URISyntaxException) { throw IllegalArgumentException("Invalid endpoint") }
@@ -136,6 +166,7 @@ internal class CloudSettings(context: Context) {
             val payload = JSONObject().put("provider", next.providerId).put("url", next.baseUrl)
                 .put("model", next.model).put("enabled", next.enabled).put("revision", next.revision)
                 .put("askBeforeSending", next.askBeforeSending).put("shareLanguage", next.shareLanguage)
+                .put("targetLanguage", next.targetLanguage)
                 .put("key", key).toString().toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, storageKey(true))
@@ -199,7 +230,8 @@ internal class CloudSettings(context: Context) {
         val profile = CloudProfile(data.getString("provider"), data.getString("url"), data.getString("model"),
             data.getBoolean("enabled"), data.getString("revision"),
             askBeforeSending = data.optBoolean("askBeforeSending", true),
-            shareLanguage = data.optBoolean("shareLanguage", false)).validated(task)
+            shareLanguage = data.optBoolean("shareLanguage", false),
+            targetLanguage = data.optString("targetLanguage").takeIf(String::isNotEmpty)).validated(task)
         return Entry(profile, data.getString("key"))
     }
 

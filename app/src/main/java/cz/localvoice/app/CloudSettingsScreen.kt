@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -38,6 +39,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import java.text.Collator
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -46,6 +49,7 @@ import kotlinx.coroutines.withContext
 private val CloudTask.title get() = if (this == CloudTask.TRANSCRIPTION) R.string.cloud_transcription else R.string.cloud_cleanup
 private val CloudTask.consent get() = if (this == CloudTask.TRANSCRIPTION) R.string.cloud_audio_consent else R.string.cloud_text_consent
 private fun CloudTask.payloadDescription(profile: CloudProfile) = when {
+    profile.targetLanguage != null -> R.string.cloud_contents_audio_translation
     this == CloudTask.TRANSCRIPTION -> R.string.cloud_contents_audio
     profile.shareLanguage -> R.string.cloud_contents_text_language
     else -> R.string.cloud_contents_text
@@ -102,6 +106,10 @@ internal fun CloudSettingsScreen(cloudRevision: Int) {
         entry.profile?.let { profile ->
             Text(profile.baseUrl)
             Text(profile.model)
+            profile.targetLanguage?.let { tag ->
+                Text(stringResource(R.string.cloud_translation_language, Locale.forLanguageTag(tag)
+                    .getDisplayName(LocalConfiguration.current.locales[0])))
+            }
             if (entry.active) {
                 Text(stringResource(task.payloadDescription(profile)))
                 Text(stringResource(if (profile.askBeforeSending) R.string.cloud_ask_each_time else R.string.cloud_send_after_stop))
@@ -139,6 +147,7 @@ private fun CloudProfileDialog(
 ) {
     val providers = remember(task) { cloudProviders.filter { if (task == CloudTask.TRANSCRIPTION) it.supportsTranscription else it.supportsCleanup } }
     val saved = entry.profile
+    val locale = LocalConfiguration.current.locales[0]
     var provider by remember { mutableStateOf(providers.firstOrNull { it.id == saved?.providerId } ?: providers.first()) }
     var url by remember { mutableStateOf(saved?.baseUrl ?: provider.baseUrl) }
     var model by remember { mutableStateOf(saved?.model.orEmpty()) }
@@ -146,11 +155,13 @@ private fun CloudProfileDialog(
     var enabled by remember { mutableStateOf(entry.active) }
     var askBeforeSending by remember { mutableStateOf(saved?.askBeforeSending ?: true) }
     var shareLanguage by remember { mutableStateOf(saved?.shareLanguage ?: false) }
+    var targetLanguage by remember { mutableStateOf(saved?.targetLanguage) }
     var menu by remember { mutableStateOf(false) }
-    val profile = remember(provider, url, model, enabled, task, askBeforeSending, shareLanguage) {
+    val profile = remember(provider, url, model, enabled, task, askBeforeSending, shareLanguage, targetLanguage) {
         try {
             CloudProfile(provider.id, url.trim(), model.trim(), enabled,
-                askBeforeSending = askBeforeSending, shareLanguage = shareLanguage).validated(task)
+                askBeforeSending = askBeforeSending, shareLanguage = shareLanguage,
+                targetLanguage = targetLanguage).validated(task)
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -173,7 +184,10 @@ private fun CloudProfileDialog(
                                         provider = option
                                         url = option.baseUrl
                                         key = ""
-                                        model = ""
+                                        model = option.liveModel?.id.orEmpty()
+                                        targetLanguage = if (option.liveModel == GeminiLiveModel.TRANSLATION) {
+                                            locale.language.takeIf { it in GeminiLiveModel.targetLanguages } ?: "en"
+                                        } else null
                                         enabled = false
                                         askBeforeSending = true
                                         shareLanguage = false
@@ -195,8 +209,14 @@ private fun CloudProfileDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     label = { Text(stringResource(R.string.cloud_url)) })
                 else Text(url)
-                OutlinedTextField(model, { if (model != it) { enabled = false; model = it } }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                    label = { Text(stringResource(R.string.cloud_model)) })
+                if (provider.liveModel == null) {
+                    OutlinedTextField(model, { if (model != it) { enabled = false; model = it } },
+                        Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                        label = { Text(stringResource(R.string.cloud_model)) })
+                }
+                targetLanguage?.let { target ->
+                    TranslationLanguageMenu(locale, target, !busy) { targetLanguage = it }
+                }
                 // Prevent the text field's own editor state from entering the activity's saved-state bundle.
                 CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
                     OutlinedTextField(key, { if (key != it) { enabled = false; key = it } }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
@@ -221,6 +241,29 @@ private fun CloudProfileDialog(
         confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeUnless(String::isBlank)) } },
             enabled = !busy && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
+}
+
+@Composable
+private fun TranslationLanguageMenu(locale: Locale, target: String, enabled: Boolean, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = remember(locale) {
+        val collator = Collator.getInstance(locale)
+        GeminiLiveModel.targetLanguages.map { it to Locale.forLanguageTag(it).getDisplayName(locale) }
+            .sortedWith { a, b -> collator.compare(a.second, b.second) }
+    }
+    Column {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled) {
+            Text(stringResource(R.string.cloud_translation_language, options.first { it.first == target }.second))
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            options.forEach { (tag, name) ->
+                DropdownMenuItem(text = { Text(name) }, onClick = {
+                    onSelect(tag)
+                    expanded = false
+                })
+            }
+        }
+    }
 }
 
 @Composable

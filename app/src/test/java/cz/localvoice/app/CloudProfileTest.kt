@@ -21,12 +21,32 @@ class CloudProfileTest {
     @Test
     fun presetsRestrictDestinationAndSupportedTask() {
         for (provider in cloudProviders.filter { it.id != "custom" }) {
-            val profile = custom.copy(providerId = provider.id, baseUrl = provider.baseUrl)
-            assertEquals(profile, profile.validated(CloudTask.CLEANUP))
-            assertThrows(IllegalArgumentException::class.java) { profile.copy(baseUrl = custom.baseUrl).validated(CloudTask.CLEANUP) }
-            if (provider.supportsTranscription) assertEquals(profile, profile.validated(CloudTask.TRANSCRIPTION))
-            else assertThrows(IllegalArgumentException::class.java) { profile.validated(CloudTask.TRANSCRIPTION) }
+            val profile = custom.copy(providerId = provider.id, baseUrl = provider.baseUrl,
+                model = provider.liveModel?.id ?: custom.model,
+                targetLanguage = if (provider.liveModel == GeminiLiveModel.TRANSLATION) "cs" else null)
+            for (task in CloudTask.entries) {
+                val supported = if (task == CloudTask.CLEANUP) provider.supportsCleanup else provider.supportsTranscription
+                if (supported) assertEquals(profile, profile.validated(task))
+                else assertThrows(IllegalArgumentException::class.java) { profile.validated(task) }
+                assertThrows(IllegalArgumentException::class.java) { profile.copy(baseUrl = custom.baseUrl).validated(task) }
+            }
         }
         assertThrows(IllegalArgumentException::class.java) { custom.copy(model = "model\r\n").validated(CloudTask.CLEANUP) }
+    }
+
+    @Test
+    fun livePresetsPinTheModelAndOnlyTranslateToAdvertisedLanguages() {
+        val model = GeminiLiveModel.TRANSLATION
+        val profile = CloudProfile(model.id, GeminiLiveModel.BASE_URL, model.id, false, targetLanguage = "pt-BR")
+        val task = CloudTask.TRANSCRIPTION
+        assertEquals(profile, profile.validated(task))
+        for (invalid in listOf(
+            profile.copy(targetLanguage = null),
+            profile.copy(targetLanguage = "invalid"),
+            profile.copy(model = GeminiLiveModel.TRANSCRIPTION.id),
+            custom.copy(targetLanguage = "en"),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { invalid.validated(task) }
+        }
     }
 }

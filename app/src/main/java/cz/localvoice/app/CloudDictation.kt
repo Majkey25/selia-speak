@@ -25,22 +25,36 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class CloudDictation(
-    private val authorizedKey: (CloudTask, CloudProfile, () -> Unit) -> String,
+    private val authorizedKey: (CloudTask, CloudProfile, (() -> Unit)?) -> String,
     private val finishRequest: (CloudTask, () -> Unit) -> Unit,
     private val http: OkHttpClient,
 ) {
     private constructor(settings: CloudSettings) : this(settings::authorizedKey, settings::finishRequest, defaultClient)
     constructor(context: Context) : this(CloudSettings(context))
 
-    suspend fun transcribe(profile: CloudProfile, samples: FloatArray, span: IntRange): String =
-        request(CloudTask.TRANSCRIPTION, profile, "audio/transcriptions", body = {
+    suspend fun transcribe(profile: CloudProfile, samples: FloatArray, span: IntRange): String {
+        val task = CloudTask.TRANSCRIPTION
+        try {
             require(!span.isEmpty() && span.first >= 0 && span.last < samples.size)
             require(span.last - span.first + 1 <= AudioCapture.SAMPLE_RATE * MAX_AUDIO_SECONDS)
-            MultipartBody.Builder().setType(MultipartBody.FORM)
-                .addFormDataPart("model", profile.model)
-                .addFormDataPart("file", "dictation.wav", waveBody(samples, span))
-                .build()
-        }) { it.string("text") }
+            val validated = profile.validated(task)
+            require(profile.enabled)
+            val live = validated.liveModel
+            if (live != null) return withContext(Dispatchers.IO) {
+                GeminiLiveDictation(http, authorizedKey, finishRequest).transcribe(profile, live, samples, span)
+            }
+            return request(task, profile, "audio/transcriptions", body = {
+                MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("model", profile.model)
+                    .addFormDataPart("file", "dictation.wav", waveBody(samples, span))
+                    .build()
+            }) { it.string("text") }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            throw CloudRequestException()
+        }
+    }
 
     suspend fun clean(profile: CloudProfile, transcript: String, language: String?): String =
         request(CloudTask.CLEANUP, profile, "chat/completions", body = {
@@ -99,12 +113,7 @@ internal class CloudDictation(
                         check(response.isSuccessful)
                         val source = response.body.source()
                         check(!source.request(MAX_RESPONSE_BYTES + 1))
-                        val envelope = JsonReader(StringReader(source.readUtf8())).use { reader ->
-                            reader.strictness = Strictness.STRICT
-                            val parsed = JsonParser.parseReader(reader).asJsonObject
-                            check(reader.peek() == JsonToken.END_DOCUMENT)
-                            parsed
-                        }
+                        val envelope = parseCloudResponse(source.readUtf8())
                         extract(envelope)?.trim()
                             ?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT } ?: throw CloudRequestException()
                     }
@@ -132,20 +141,29 @@ internal class CloudDictation(
                 .writeShortLe(1).writeShortLe(1).writeIntLe(rate).writeIntLe(rate * 2)
                 .writeShortLe(2).writeShortLe(16).writeUtf8("data").writeIntLe(dataBytes)
             for (index in span) {
-                val pcm = (samples[index].coerceIn(-1f, 1f) * 32768f).toInt().coerceIn(-32768, 32767)
-                sink.writeShortLe(pcm)
+                sink.writeShortLe(samples[index].cloudPcm16())
             }
         }
     }
 
     companion object {
         const val MAX_AUDIO_SECONDS = 600
+        const val REQUEST_TIMEOUT_SECONDS = 90L
         private const val MAX_TEXT = LocalRecognizer.MAX_TRANSCRIPT_CHARS
         private const val MAX_RESPONSE_BYTES = 512L * 1024
         val defaultClient = OkHttpClient.Builder()
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-            .callTimeout(90, TimeUnit.SECONDS).readTimeout(75, TimeUnit.SECONDS).build()
+            .callTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS).readTimeout(75, TimeUnit.SECONDS).build()
     }
+}
+
+internal fun Float.cloudPcm16(): Int = (coerceIn(-1f, 1f) * 32768f).toInt().coerceIn(-32768, 32767)
+
+internal fun parseCloudResponse(json: String): JsonObject = JsonReader(StringReader(json)).use { reader ->
+    reader.strictness = Strictness.STRICT
+    val response = JsonParser.parseReader(reader).asJsonObject
+    check(reader.peek() == JsonToken.END_DOCUMENT)
+    response
 }
 
 internal fun CloudProfile.cleanupLanguage(language: String?): String? =
