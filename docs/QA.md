@@ -8747,6 +8747,41 @@ playback fixture to run the microphone comparison. JUnit passed in 118.418 s.
 adb -s DEVICE shell am instrument -w -e orukeetTailRecovery true -e orukeetTailAcousticEvidence true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetRecoversAnOmittedClauseWithoutAnInsertedPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+A follow-up on the same offline Huawei recorded eight new takes, four with
+an 800 ms hold. It rescored each nonempty retry interval with fresh Silero
+state at original and 16× gain. With original gain these were the positions
+of the last token and the inclusive end of the last window scoring at least
+0.50, measured from the start of the retry at 16 kHz.
+
+| Input | Word edits before and after the retry | Last token sample | Last active sample |
+| --- | ---: | ---: | ---: |
+| Pinned Czech-to-English control | 18 to 5 | 81,920 | 96,639 |
+| Microphone, 800 ms hold, take 7 | 6 to 11 | 35,840 | 24,063 |
+| Microphone, 6,400 ms hold, take 8 | 11 to 16 | 110,079 | 113,151 |
+
+The first unwanted retry placed its last token 736 ms after the last voiced
+window. The second showed a long run of high scores and placed its last token
+within the detected voice activity. The first result gives a case for testing
+whether nearby voice activity supports the last token. The source of the
+activity in the second take remains unknown. The microphone
+run passed in 171.099 s. For the extended diagnostic, also stage the pinned
+`files/parakeet-en.wav` to supply a short spoken ending at one-sixteenth gain.
+
+A second offline run tested a fresh Silero pass over up to 500 ms on either
+side of the final retry token. On the full-gain bilingual control the probe
+kept the retry and its five word edits. At 75% gain the current recognizer
+selected no ending retry and still had 18 edits. The one-sixteenth-gain
+spoken ending passed the existing speech check on its own. This is a VAD
+control and does not establish that the candidate preserves a quiet retry.
+
+Eight new microphone takes produced no nonempty ending retry. Four supplied
+candidate ranges. Three reached ASR and returned no words, and one returned
+no decode result. The first primary decode had three edits. The other seven had
+11 each, so the primary recognition errors in those captures arose before
+the proposed check. The candidate therefore passed the positive control and
+has no paired result for a harmful retry. The run passed in 161.015 s. Both
+device runs verified restoration of app APKs and settings hashes.
+
 ##### Confirming speech before Orukeet's first pause
 
 An audible sound before speech can satisfy the energy threshold and create

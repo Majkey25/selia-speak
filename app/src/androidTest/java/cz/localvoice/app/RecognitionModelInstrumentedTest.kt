@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
 import com.k2fsa.sherpa.onnx.WaveReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -2496,7 +2497,7 @@ class RecognitionModelInstrumentedTest {
                 for (index in indices) this[index] *= CZECH_LOOPBACK_GAIN
             }
             ActivityScenario.launch(MainActivity::class.java).use {
-                listOf(0L, 800L, 1_600L, 3_200L, 6_400L).map { hold ->
+                listOf(0L, 800L, 800L, 1_600L, 800L, 3_200L, 800L, 6_400L).map { hold ->
                     hold to recordPublicFixture(context, playback, quietHoldMs = hold)
                 }
             }
@@ -2524,20 +2525,63 @@ class RecognitionModelInstrumentedTest {
                     Log.i("SeliaSpeakQA", "orukeet_omitted_clause recover=$recover edits=$edits decode_ms=$elapsed cpu_ms=$cpuMs")
                 }
                 if (acousticEvidence) {
+                    val caller = coroutineContext
+                    fun scoreEnding(name: String, pcm: FloatArray, range: IntRange, timestamps: FloatArray = floatArrayOf()) {
+                        val vad = openSpeechVad(context.assets)
+                        try {
+                            val window = FloatArray(512)
+                            for (boost in listOf(false, true)) {
+                                vad.reset()
+                                var consecutive = 0
+                                var consecutiveHigh = 0
+                                var longest = 0
+                                var longestHigh = 0
+                                var firstRunSample = -1
+                                var lastActiveSample = -1
+                                var peak = 0f
+                                for (offset in range step window.size) {
+                                    caller.ensureActive()
+                                    window.fill(0f)
+                                    for (index in offset..minOf(offset + window.lastIndex, range.last)) {
+                                        val sample = pcm[index]
+                                        window[index - offset] = if (boost) amplifiedQuietSample(sample) else sample.coerceIn(-1f, 1f)
+                                    }
+                                    val confidence = vad.compute(window)
+                                    check(confidence.isFinite())
+                                    peak = maxOf(peak, confidence)
+                                    consecutive = if (confidence >= 0.50f) consecutive + 1 else 0
+                                    consecutiveHigh = if (confidence >= 0.90f) consecutiveHigh + 1 else 0
+                                    longest = maxOf(longest, consecutive)
+                                    longestHigh = maxOf(longestHigh, consecutiveHigh)
+                                    if (consecutive == 2 && firstRunSample < 0) firstRunSample = offset - window.size - range.first
+                                    if (consecutive > 0) lastActiveSample = minOf(offset + window.lastIndex, range.last) - range.first
+                                }
+                                Log.i("SeliaSpeakQA", "orukeet_ending_vad case=$name boost=$boost " +
+                                    "first_run_sample=$firstRunSample last_active_sample=$lastActiveSample " +
+                                    "peak_permille=${(peak * 1000).toInt()} run_50=$longest run_90=$longestHigh " +
+                                    "last_token_sample=${timestamps.lastOrNull()?.let { (it * rate).toInt() } ?: -1}")
+                            }
+                        } finally {
+                            vad.release()
+                        }
+                    }
                     suspend fun compareEnding(name: String, pcm: FloatArray, span: IntRange, expected: String): Boolean {
-                        var ending: Pair<IntRange, String>? = null
+                        var ending: Pair<IntRange, OfflineRecognizerResult?>? = null
                         val primary = recognizer.transcribe(pcm, splitOrukeetAtPauses = true,
                             recoverOrukeetOmissions = false, span = span).text.wordsOnly()
                         val recovered = recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = span,
-                            onOrukeetEndingForTest = { range, text -> ending = range to text }).text.wordsOnly()
-                        val (retryRange, retry) = ending ?: run {
+                            onOrukeetEndingForTest = { range, result -> ending = range to result }).text.wordsOnly()
+                        val (retryRange, result) = ending ?: run {
                             Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=false " +
                                 "span_first=${span.first} span_end=${span.last + 1} pcm_samples=${pcm.size} " +
                                 "primary_edits=${wordEdits(expected, primary)} final_edits=${wordEdits(expected, recovered)}")
                             return false
                         }
+                        val retry = result?.text?.trim().orEmpty()
+                        scoreEnding(name, pcm, retryRange, result?.timestamps ?: floatArrayOf())
                         if (retry.isBlank()) {
-                            Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=empty " +
+                            val outcome = if (result == null) "no_result" else "empty"
+                            Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=$outcome " +
                                 "span_first=${span.first} span_end=${span.last + 1} pcm_samples=${pcm.size} " +
                                 "retry_first=${retryRange.first} retry_end=${retryRange.last + 1} " +
                                 "primary_edits=${wordEdits(expected, primary)} final_edits=${wordEdits(expected, recovered)}")
@@ -2548,20 +2592,40 @@ class RecognitionModelInstrumentedTest {
                             recoverOrukeetOmissions = false, span = span).text.wordsOnly()
                         val primaryWords = primary.split(' ').toSet()
                         val retryWords = retry.wordsOnly().split(' ').filter(String::isNotEmpty)
+                        val localToken = result?.timestamps?.lastOrNull()
+                            ?.takeIf { it.isFinite() && it >= 0f }?.let { (it * rate).roundToInt() }
+                        val lastTokenSupported = localToken?.takeIf { it <= retryRange.last - retryRange.first }?.let { sample ->
+                            val center = retryRange.first + sample
+                            val contextSamples = rate / 2
+                            val tokenContext = maxOf(retryRange.first, center - contextSamples)..
+                                minOf(retryRange.last, center + contextSamples - 1)
+                            supportsOrukeetSpeechRetry(context.assets, pcm, tokenContext, checkpoint = caller::ensureActive)
+                        }
+                        val retained = if (lastTokenSupported == false) primary else recovered
                         Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=true " +
                             "span_first=${span.first} span_end=${span.last + 1} pcm_samples=${pcm.size} " +
                             "retry_first=${retryRange.first} retry_end=${retryRange.last + 1} " +
                             "retry_words=${retryWords.size} in_primary=${retryWords.count(primaryWords::contains)} " +
                             "primary_edits=${wordEdits(expected, primary)} final_edits=${wordEdits(expected, recovered)} " +
-                            "masked_edits=${wordEdits(expected, masked)} changes_from_primary=${wordEdits(primary, masked)}")
-                        return true
+                            "masked_edits=${wordEdits(expected, masked)} changes_from_primary=${wordEdits(primary, masked)} " +
+                            "last_token_supported=$lastTokenSupported candidate_edits=${wordEdits(expected, retained)}")
+                        return lastTokenSupported == true
                     }
-                    assertTrue("The omitted English clause must reach the ending comparison",
+                    assertTrue("The omitted English clause must retain its ending under the candidate check",
                         compareEnding("mixed_control", audio, audio.indices, reference))
+                    val reducedGain = FloatArray(audio.size) { audio[it] * .75f }
+                    compareEnding("mixed_reduced_gain", reducedGain, reducedGain.indices, reference)
+                    val englishSpeech = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                    val shortQuietEnding = englishSpeech.copyOfRange(englishSpeech.size - 7 * rate / 8, englishSpeech.size)
+                    for (index in shortQuietEnding.indices) shortQuietEnding[index] /= 16f
+                    scoreEnding("quiet_spoken_control", shortQuietEnding, shortQuietEnding.indices)
+                    assertTrue("The attenuated control must contain speech",
+                        supportsOrukeetSpeechRetry(context.assets, shortQuietEnding, shortQuietEnding.indices, checkpoint = caller::ensureActive))
                     val speechGate = SpeechGate()
                     val czechReference = CZECH_REFERENCE.wordsOnly()
-                    for ((hold, pcm) in captures) {
-                        val name = "mic_hold_$hold"
+                    for ((index, capture) in captures.withIndex()) {
+                        val (hold, pcm) = capture
+                        val name = "mic_${index + 1}_hold_$hold"
                         val bounds = speechGate.findSpeechRange(pcm, rate)
                         if (bounds == null) {
                             Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name speech=false")

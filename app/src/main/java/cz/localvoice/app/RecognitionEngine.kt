@@ -236,7 +236,7 @@ class LocalRecognizer internal constructor(
         onOrukeetRecoveryForTest: ((String) -> Unit)? = null,
         onDecodeForTest: (() -> Unit)? = null,
         verifyOrukeetPauseOpening: Boolean = true,
-        onOrukeetEndingForTest: ((IntRange, String) -> Unit)? = null,
+        onOrukeetEndingForTest: ((IntRange, OfflineRecognizerResult?) -> Unit)? = null,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
             coroutineContext.ensureActive()
@@ -297,7 +297,7 @@ class LocalRecognizer internal constructor(
                     stream.release()
                 }
             }
-            fun recoverEdge(segment: FloatArray, missing: IntRange, strict: Boolean = false): String {
+            fun recoverEdge(segment: FloatArray, missing: IntRange, strict: Boolean = false): OfflineRecognizerResult? {
                 val hasSpeech = try {
                     supportsOrukeetSpeechRetry(
                         assets, segment, missing, requireValidScore = strict, checkpoint = caller::ensureActive,
@@ -307,7 +307,7 @@ class LocalRecognizer internal constructor(
                 } catch (_: Exception) {
                     !strict
                 }
-                return if (hasSpeech) decode(segment.copyOfRange(missing.first, missing.last + 1)).text.trim() else ""
+                return if (hasSpeech) decode(segment.copyOfRange(missing.first, missing.last + 1)) else null
             }
             fun recoverInterior(segment: FloatArray, result: OfflineRecognizerResult, part: String): String? {
                 if (segment.first() != 0f || segment.last() != 0f) return null
@@ -325,7 +325,7 @@ class LocalRecognizer internal constructor(
                     val alternateText = alternate.text.trim()
                     if (alternateText.isEmpty()) return null
                     val edge = orukeetUntranscribedEdge(trimmed, alternate, allowPrefix = true)
-                    val recovered = if (edge == null) "" else recoverEdge(trimmed, edge, strict = true)
+                    val recovered = edge?.let { recoverEdge(trimmed, it, strict = true)?.text?.trim() }.orEmpty()
                     val candidate = when {
                         recovered.isEmpty() -> alternateText
                         edge?.first == 0 -> "$recovered $alternateText"
@@ -368,17 +368,18 @@ class LocalRecognizer internal constructor(
                             }
                         } else if (missing != null) {
                             attemptedRecovery = true
-                            val recovered = try {
+                            val recovery = try {
                                 recoverEdge(segment, missing)
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (_: Exception) {
                                 // The original segment remains usable if the optional decode fails.
-                                ""
+                                null
                             }
                             if (BuildConfig.DEBUG && missing.first != 0) {
-                                onOrukeetEndingForTest?.invoke((range.first + missing.first)..(range.first + missing.last), recovered)
+                                onOrukeetEndingForTest?.invoke((range.first + missing.first)..(range.first + missing.last), recovery)
                             }
+                            val recovered = recovery?.text?.trim().orEmpty()
                             if (recovered.isNotEmpty()) {
                                 recoveredText = if (missing.first == 0) 0 to "$recovered "
                                 else text.length to " $recovered"

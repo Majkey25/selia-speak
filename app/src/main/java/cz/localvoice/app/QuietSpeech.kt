@@ -35,7 +35,7 @@ internal fun FloatArray.amplifyQuietAudio(from: Int = 0, end: Int = size) {
     for (index in from until end) this[index] = (this[index] * gain).coerceIn(-1f, 1f)
 }
 
-private fun openSpeechVad(assets: AssetManager): Vad = Vad(assets, VadModelConfig(
+internal fun openSpeechVad(assets: AssetManager): Vad = Vad(assets, VadModelConfig(
     sileroVadModelConfig = SileroVadModelConfig(model = "vad/silero_vad.int8.onnx", windowSize = VAD_WINDOW),
     sampleRate = AudioCapture.SAMPLE_RATE,
 ))
