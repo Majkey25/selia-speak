@@ -720,13 +720,25 @@ class FloatingDictationPowerInstrumentedTest {
             }
         }
         try {
-            applyConfiguration(config)
             context.startActivity(editorIntent)
             editorOpened = true
             Log.i("SeliaSpeakPower", "overlay_waiting enable the accessibility service and return to the test editor")
-            automation.awaitControl(startLabel, 120_000)
-            Log.i("SeliaSpeakPower", "overlay_ready model=${model.id} live_preview=${config.livePreview}")
+            if (batteryOnly) {
+                // Set up the editor before disconnecting USB, without changing dictation preferences.
+                checkNotNull(withTimeoutOrNull(120_000) {
+                    while (true) {
+                        val windows = automation.windows
+                        if (ServiceConnection.connected.value && windows.hasKeyboard() &&
+                            windows.focusedTestEditor(context.packageName) != null) break
+                        delay(100)
+                    }
+                    true
+                }) { "Enable the accessibility service and focus the test editor with the keyboard open" }
+            }
             meter.runPhases {
+                applyConfiguration(config)
+                automation.awaitControl(startLabel, 120_000)
+                Log.i("SeliaSpeakPower", "overlay_ready model=${model.id} live_preview=${config.livePreview}")
                 suspend fun play(samples: FloatArray) {
                     withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
                         playPublicFixture(samples)
@@ -3917,8 +3929,7 @@ class FloatingDictationPowerInstrumentedTest {
         checkNotNull(withTimeoutOrNull(10_000) {
             while (true) {
                 val available = windows
-                val keyboard = available.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
-                    !Rect().also(it::getBoundsInScreen).isEmpty }
+                val keyboard = available.hasKeyboard()
                 val editor = available.focusedTestEditor(owner, editorId)
                 val controlVisible = available.any { window ->
                     window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
@@ -3945,9 +3956,6 @@ internal suspend fun UiAutomation.awaitControl(
     editorMatches: (AccessibilityNodeInfo) -> Boolean = { true },
 ): AccessibilityNodeInfo {
     val owner = InstrumentationRegistry.getInstrumentation().targetContext.packageName
-    fun List<AccessibilityWindowInfo>.hasKeyboard() = any {
-        it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !Rect().also(it::getBoundsInScreen).isEmpty
-    }
     fun List<AccessibilityWindowInfo>.visibleControls() = asSequence()
         .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
         .mapNotNull { it.root }
@@ -3976,6 +3984,10 @@ internal suspend fun UiAutomation.awaitControl(
             "requestedControl=${controls.any { it.contentDescription?.toString() == label }} " +
             "excludedControl=${without != null && controls.any { it.contentDescription?.toString() == without }}"
     }
+}
+
+private fun List<AccessibilityWindowInfo>.hasKeyboard() = any {
+    it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !Rect().also(it::getBoundsInScreen).isEmpty
 }
 
 internal fun List<AccessibilityWindowInfo>.focusedTestEditor(owner: String, editorId: String? = "android:id/custom"): AccessibilityNodeInfo? =

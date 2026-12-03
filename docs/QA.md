@@ -8733,7 +8733,9 @@ After `overlay_waiting` appears in the `SeliaSpeakPower` log, enable the
 Selia Speak accessibility service in Android settings and return to the
 temporary test editor from Recent apps. Keep it in the foreground with the
 keyboard visible and leave the phone alone during the stages. Once the log
-reports `Waiting for physical discharge`, unplug USB. Leave the editor
+reports `Waiting for physical discharge`, unplug USB. The test applies its
+temporary dictation settings only after detecting battery discharge, so the
+floating microphone may appear after unplugging. Leave the editor
 open until both rounds have completed. After reconnecting, read the
 latest report and check its run ID and all six stages using the validation
 above. The harness saves only gauge readings, timings and stage markers
@@ -8782,6 +8784,22 @@ connected phone reached the 60-second guard and saved
 `event=invalid battery_only=true stages=0`. Its preference files again
 matched byte for byte. The device ended with its prior accessibility,
 media volume and network settings.
+
+A later Huawei test requested temporary direct Zipformer dictation while
+the saved configuration used routing. With USB connected, the saved
+configuration's SHA-256 matched before the test, while the editor waited
+for physical discharge, and after the 60-second timeout. The report
+recorded `event=invalid battery_only=true stages=0`. The test observed
+the USB rejection path before applying any temporary dictation settings.
+It did not observe the disconnected path.
+
+With `powerOverlayAssertLocalTraffic true` in place of `powerBatteryOnly true`,
+the same build completed six USB stages. Both Zipformer dictations matched
+all 17 reference words and restored the editor and caret with Undo. Stop to
+insertion took 662 and 494 ms. App UID traffic counters reported zero bytes
+sent and received. Both runs restored the original APKs and matched the
+pre-test preference hashes. The instrumentation APK SHA-256 was
+`a1b912a26d50741cf365bd66a66b61c0957b2bad80e003d9b12a10bbe0abf430`.
 
 On 3 December 2026, two USB runs used the same `e190ab0` app APK, pinned
 English clip, Orukeet model, live preview, and speaker volume 10 of 15.
