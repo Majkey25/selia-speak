@@ -2338,6 +2338,40 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun measuresOrukeetRecoveryWithAnOffsetQuietTail() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetOffsetTailProbe") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val rate = AudioCapture.SAMPLE_RATE
+        val fixture = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val appended = fixture + FloatArray(4 * rate)
+        val reference = ENGLISH_REFERENCE.wordsOnly()
+        checkNotNull(ModelRepository(context).acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                for (bias in listOf(0f, 0.02f, -0.02f)) {
+                    val samples = FloatArray(appended.size) { appended[it] * 0.97f + bias }
+                    val tail = fixture.size until appended.size
+                    val permitsRetry = hasOrukeetEdgeActivity(samples, tail)
+                    val transcripts = mutableListOf<String>()
+                    for (recover in listOf(false, true, true, false)) {
+                        val started = SystemClock.elapsedRealtime()
+                        val cpu = Process.getElapsedCpuTime()
+                        var decodes = 0
+                        val words = recognizer.transcribe(samples, splitOrukeetAtPauses = true,
+                            recoverOrukeetOmissions = recover, onDecodeForTest = { decodes++ }).text.wordsOnly()
+                        val elapsed = SystemClock.elapsedRealtime() - started
+                        val cpuMs = Process.getElapsedCpuTime() - cpu
+                        transcripts += words
+                        Log.i("SeliaSpeakQA", "orukeet_offset_tail bias=$bias recovery=$recover tail_activity=$permitsRetry " +
+                            "decodes=$decodes edits=${wordEdits(reference, words)} elapsed_ms=$elapsed cpu_ms=$cpuMs")
+                    }
+                    assertEquals(listOf(reference, reference, reference, reference), transcripts)
+                }
+            }
+        }
+    }
+
+    @Test
     fun orukeetSwitchesLanguagesEvenWithAClickInThePause() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetPauseProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

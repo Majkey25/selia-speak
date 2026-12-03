@@ -580,7 +580,7 @@ private fun orukeetUntranscribedEdge(
     return prefix.takeIf { prefix.last < samples.size && hasOrukeetEdgeActivity(samples, it) }
 }
 
-private fun hasOrukeetEdgeActivity(samples: FloatArray, range: IntRange): Boolean {
+internal fun hasOrukeetEdgeActivity(samples: FloatArray, range: IntRange): Boolean {
     val rate = AudioCapture.SAMPLE_RATE
     val frame = rate / 50
     val minimumActivity = rate * 600 / 1_000
@@ -588,13 +588,8 @@ private fun hasOrukeetEdgeActivity(samples: FloatArray, range: IntRange): Boolea
     var active = 0
     for (offset in range step frame) {
         val end = minOf(offset + frame, range.last + 1)
-        var energy = 0.0
-        for (index in offset until end) {
-            val sample = samples[index]
-            energy += sample * sample
-        }
         val count = end - offset
-        if (energy >= count * ORUKEET_QUIET_RMS * ORUKEET_QUIET_RMS) {
+        if (samples.centeredFrameEnergy(offset, end) >= count * ORUKEET_QUIET_RMS * ORUKEET_QUIET_RMS) {
             active += count
             if (active >= minimumActivity) return true
         }

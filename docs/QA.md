@@ -4046,6 +4046,41 @@ ffmpeg -i SOURCE.wav -ac 1 -ar 16000 -map_metadata -1 -fflags +bitexact -flags:a
 adb -s DEVICE shell am instrument -w -e orukeetQuietHold true -e orukeetQuietHoldNoiseCorpus true -e class 'cz.localvoice.app.AcousticLoopbackInstrumentedTest#comparesOrukeetAfterLongQuietHold' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Constant signal offset in Orukeet's recovery check
+
+Orukeet's quick activity check now subtracts each frame's mean before
+deciding whether an undecoded region might contain speech. Its native
+decoder still receives the original samples. The JVM regression rejects
+flat positive and negative offsets, admits 600 ms of varying signal on
+the same offsets, and rejects one sample less. The old check failed on
+the positive offset.
+
+On the offline USB-powered Huawei YAL-L21, both builds decoded the
+pinned English fixture followed by four seconds of silence. The probe
+applied zero, positive 0.02 and negative 0.02 offsets to the same PCM.
+It ran two passes with recovery and two without at each offset. The old
+activity check accepted the two offset tails. The new check rejected
+all three tails. Both builds returned all 17 reference words with one
+native decode in all 12 conditions. With recovery enabled, the four
+nonzero-offset runs took 786 to 835 ms before and 756 to 764 ms after.
+The recovery-disabled runs also became faster by a similar amount, so
+the timing comparison does not isolate a speed or CPU saving.
+
+Both builds also retained the split in both bilingual orders, with one
+word edit out of 28 at each tested offset. In the separate no-pause
+case, recovery reduced the error count from 18 to 5 in both builds.
+All three tests passed on each APK. These are prerecorded and synthetic
+inputs. They do not explain the earlier extra words in the acoustic editor
+or establish battery savings.
+
+Baseline and new app APK SHA-256 values were
+`51aba5affc8cf73807ffd239c6faf2d3b072f6d154e00b1b12533248bba85d5a` and
+`ef7a3f9ffe18c3adf5c41a4ef40504a8f70ad99acbbae1fc0bf842e861b9d74f`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetOffsetTailProbe true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#measuresOrukeetRecoveryWithAnOffsetQuietTail' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Recovery when Orukeet preparation fails
 
 The Android 9 Robolectric service test starts dictation and invalidates the

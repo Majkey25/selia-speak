@@ -2,8 +2,10 @@ package cz.localvoice.app
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AudioChunksTest {
     @Test
@@ -116,6 +118,22 @@ class AudioChunksTest {
         for (bias in listOf(0.03f, -0.03f)) {
             val biased = FloatArray(samples.size) { samples[it] + bias }
             assertEquals(ranges, orukeetRanges(biased).toList())
+        }
+    }
+
+    @Test
+    fun orukeetRetryCountsSpeechButIgnoresConstantMicrophoneOffset() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val range = 137 until 137 + rate
+        val activitySamples = rate * 600 / 1_000
+        for (bias in listOf(0f, 0.03f, -0.03f)) {
+            val samples = FloatArray(range.last + 2) { bias }
+            assertFalse(hasOrukeetEdgeActivity(samples, range), "Constant offset $bias must not request recovery")
+            for (index in range.first until range.first + activitySamples) {
+                samples[index] += if (index % 2 == 0) 0.01f else -0.01f
+            }
+            assertTrue(hasOrukeetEdgeActivity(samples, range), "Speech activity must survive offset $bias")
+            assertFalse(hasOrukeetEdgeActivity(samples, range.first until range.first + activitySamples - 1))
         }
     }
 
