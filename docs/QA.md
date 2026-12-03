@@ -10129,6 +10129,47 @@ The test APK SHA-256 was
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechEndingAudit true -e routedCzechShorterTail true -e routedCzechModel parakeet-tdt-v3-int8 -e routedCzechReplayModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Shorter preceding context for Czech endings
+
+On the offline USB-powered Huawei YAL-L21, both decoders received the same
+PCM and Orukeet's production span. The test used the 12 pinned Czech
+development clips from [the decoder search comparison](#czech-decoder-search-on-identical-digital-and-microphone-inputs),
+with the same control utterance at the start and end. Source PCM matched
+what went to the phone's speaker. The test took one microphone capture
+per playback and kept it in memory. Media volume was 10 of 15.
+
+For eligible inputs, another two decodes used the last two and four seconds
+of that span. All three inputs ended at the same sample. The test simulated
+replacing the baseline's last word only when both shorter decodes returned
+the same last two words and their penultimate word matched the baseline.
+The reference was used only to score the result.
+
+| Decoder and source | Full-span word edits / 198 | Correct ending, full or proposed / 12 | Shorter windows compared | Added time, median |
+| --- | ---: | ---: | ---: | ---: |
+| Orukeet, digital | 30 | 9 | 11 | 0.609 s |
+| Orukeet, microphone | 164 | 3 | 9 | 0.608 s |
+| Parakeet TDT v3, digital | 33 | 9 | 11 | 1.138 s |
+| Parakeet TDT v3, microphone | 154 | 3 | 10 | 1.133 s |
+
+The simulated replacement changed none of the 56 transcripts, including the
+controls. Neither shorter window independently recovered a wrong final word
+on any corpus clip. They did lose some already-correct endings. Both models
+missed the final word on both microphone controls and recognized it on both
+digital controls. The microphone results were worse than in the earlier
+search comparison. The cause of the acoustic degradation remains unknown.
+Orukeet's segmentation and recovery also receive the shorter input, so
+their effects and the effect of decoder context remain unresolved.
+The app keeps its current decoding behavior.
+
+Instrumentation passed in 313.685 s. The app and test APK SHA-256 values
+were `53f22e51e6e2b46e145db57ff97eeb90a0172458fca31fb38c332e5ec061dd53` and
+`1d5b651e5f67af29ec7c2170409c17aa070f3614099bdc9c0fdf3c064873c04f`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e czechEndingContext true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesCzechEndingsWithLessPrecedingContext' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -v raw -s SeliaSpeakAsrBench:I '*:S' | Select-String '^czech_ending_context'
+```
+
 #### Search and recorded tail on the same microphone captures
 
 This opt-in test takes one microphone recording per input through the

@@ -618,6 +618,76 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesCzechEndingsWithLessPrecedingContext() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("czechEndingContext") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, "czech-search-corpus")
+        assertEquals("Pinned Czech development subset",
+            "8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f", sha256(File(directory, "cases.tsv")))
+        val cases = loadCases(directory, mapOf("cs" to 12))
+        val control = BenchmarkCase("cs", "control-start", CZECH_REFERENCE.normalizedWords(),
+            pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256))
+        val repository = ModelRepository(context)
+        val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, "parakeet-tdt-v3-int8").map { id ->
+            checkNotNull(ModelCatalog.byId(id)).also { check(repository.isInstalled(it)) { "Install $id first" } }
+        }
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        data class Input(val case: BenchmarkCase, val source: String, val pcm: FloatArray, val span: IntRange?)
+        val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            (listOf(control) + cases + control.copy(name = "control-end")).flatMap { case ->
+                val gain = minOf(10f.pow(10f / 20f), 0.75f / case.samples.maxOf(::abs))
+                val playback = FloatArray(case.samples.size) { case.samples[it] * gain }
+                val digital = publicFixturePcm16(playback).normalizedPcm16()
+                val recorded = recordPublicFixture(context, playback)
+                listOf("digital" to digital, "microphone" to recorded).map { (source, pcm) ->
+                    val bounds = gate.findSpeechRange(pcm, rate) ?: recoverQuietSpeech(context, pcm)
+                    val span = bounds?.let { orukeetDecodeSpan(CapturedSpeech(pcm, it)) }
+                    Input(case, source, pcm, span)
+                }
+            }
+        }
+        for (model in models) {
+            checkNotNull(repository.acquireVerified(model)).use {
+                LocalRecognizer(context, model, null).use { recognizer ->
+                    for ((case, source, pcm, span) in inputs) {
+                        if (span == null) {
+                            Log.i(TAG, "czech_ending_context fixture=${case.name} source=$source model=${model.id} gate=rejected")
+                            continue
+                        }
+                        val baselineStart = SystemClock.elapsedRealtimeNanos()
+                        val baseline = recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = span).text.normalizedWords()
+                        val baselineUs = (SystemClock.elapsedRealtimeNanos() - baselineStart) / 1_000
+                        val sampleCount = span.last - span.first + 1
+                        val compared = sampleCount > 4 * rate && baseline.size >= 2
+                        val retryStart = SystemClock.elapsedRealtimeNanos()
+                        val (shortTail, longTail) = if (compared) {
+                            listOf(2, 4).map { seconds ->
+                                val tail = (span.last + 1 - seconds * rate)..span.last
+                                recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = tail)
+                                    .text.normalizedWords().takeLast(2)
+                            }
+                        } else listOf(emptyList(), emptyList())
+                        val retryUs = (SystemClock.elapsedRealtimeNanos() - retryStart) / 1_000
+                        val last = case.reference.last()
+                        val candidate = if (shortTail.size == 2 && shortTail == longTail && shortTail.first() == baseline[baseline.lastIndex - 1]) {
+                            baseline.dropLast(1) + shortTail.last()
+                        } else baseline
+                        Log.i(TAG, "czech_ending_context fixture=${case.name} source=$source model=${model.id} " +
+                            "words=${case.reference.size} samples=$sampleCount " +
+                            "full_edits=${align(case.reference, baseline).total} candidate_edits=${align(case.reference, candidate).total} " +
+                            "full_last=${baseline.lastOrNull() == last} candidate_last=${candidate.lastOrNull() == last} " +
+                            "short_last=${shortTail.lastOrNull() == last} long_last=${longTail.lastOrNull() == last} " +
+                            "changed=${candidate != baseline} compared=$compared " +
+                            "baseline_us=$baselineUs retry_us=$retryUs")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesCzechRoutingOnVoxPopuliCaptures() = runBlocking<Unit>(Dispatchers.Default) {
         val manifestHash = InstrumentationRegistry.getArguments().getString("voxPopuliAcousticSha256")
         assumeTrue("VoxPopuli microphone comparison is opt-in", manifestHash != null)
