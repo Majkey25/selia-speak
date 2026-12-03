@@ -6148,6 +6148,46 @@ and fallback. Run the existing overlay command with
 `routedCzechReplayModel=parakeet-tdt-v3-int8` for the ending audit.
 Unplugged discharge remains unmeasured.
 
+#### Alternating microphone dictation on the Preview 84 source
+
+On the offline Huawei YAL-L21, the [alternating speaker-to-microphone test](#twenty-dictations-with-alternating-languages)
+used the pinned Czech and English WAVs at media volume 10 of 15. Android
+audio policy reported an active 16 kHz `VOICE_RECOGNITION` client and an
+active built-in speaker and microphone patch during capture. VoxLingua
+selected the assigned model and the real editor checked insertion and Undo.
+Each series used a single app process on USB power and left cleanup off.
+
+The debug APK was built from the same app source as tag
+`v0.1.0-preview.84`. Its SHA-256 was
+`3aa82ddb2dc529bef1f07fa4f8b936b0963a11764b4f1826f54fb1603a637417`.
+The test APK SHA-256 was
+`a6be60ffc0c2b4eafedbf9a18166aedc7cf547704d7a4226774f7ddc4feaef`.
+The test exercised the debug build through its production dictation path.
+
+All 40 recordings used their expected route, inserted text at the caret and
+passed Undo. The Orukeet run completed in 201.144 s and failed the strict
+Czech accuracy assertion. The Parakeet run passed in 208.128 s. The Czech
+assertion requires `kácení`, `soudu` and at most two word edits.
+
+| Route | Word edits | Exact / accepted | Any text before Stop | Stop to insertion, median / longest |
+| --- | ---: | ---: | ---: | ---: |
+| English Zipformer, Orukeet series | 0/170 | 10/10 / 10/10 | 10/10 | 0.911 / 1.037 s |
+| Czech Orukeet | 8/110 | 3/10 / 6/10 | 9/10 | 1.824 / 2.221 s |
+| English Zipformer, Parakeet series | 0/170 | 10/10 / 10/10 | 10/10 | 0.897 / 1.111 s |
+| Czech Parakeet TDT v3 | 1/110 | 9/10 / 10/10 | 0/10 | 2.487 / 3.112 s |
+
+Orukeet missed four Czech endings. Parakeet kept all ten endings. The
+series used separate microphone captures of one clip per language. They
+support a timing and accuracy trade-off on this setup. They do not measure
+a decoder change on identical PCM or generalize to other speakers.
+Ready-state PSS ranged from 113 to 967 MiB. All 40 thermal samples after
+Undo reported status 0. Unplugged power use remains unmeasured.
+
+A host log timestamp error interrupted an unscored setup before its settings
+teardown. The original dictation configuration could not be recovered. The
+measured runs backed up and restored the configuration available after that
+attempt. APKs, Wi-Fi, volume and accessibility settings were restored.
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak
