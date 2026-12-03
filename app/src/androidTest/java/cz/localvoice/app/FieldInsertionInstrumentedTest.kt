@@ -271,19 +271,21 @@ class FieldInsertionInstrumentedTest {
             assertEquals(14, node.textSelectionStart)
             assertEquals(14, node.textSelectionEnd)
 
-            scenario.onActivity {
-                editor.setText("Hotovo.")
-                editor.setSelection(editor.text.length)
+            for ((first, next) in listOf("Hotovo." to "Pokračujeme.", "Útery\u0301" to "ráno")) {
+                scenario.onActivity {
+                    editor.setText(first)
+                    editor.setSelection(editor.text.length)
+                }
+                assertTrue(node.refresh())
+                val afterFirst = with(service) { checkNotNull(node.toFacts(emptySet())) }
+                val appended = checkNotNull(FieldDraft(FieldSnapshot.from(afterFirst))
+                    .replacement(next, afterFirst, final = true))
+                assertTrue(service.setField(node, appended.text, appended.cursor, appended.cursor, emptySet()))
+                assertTrue(node.refresh())
+                assertEquals("$first $next", node.text.toString())
+                assertEquals(appended.text.length, node.textSelectionStart)
+                assertEquals(appended.text.length, node.textSelectionEnd)
             }
-            assertTrue(node.refresh())
-            val afterFirst = with(service) { checkNotNull(node.toFacts(emptySet())) }
-            val appended = checkNotNull(FieldDraft(FieldSnapshot.from(afterFirst))
-                .replacement("Pokračujeme.", afterFirst, final = true))
-            assertTrue(service.setField(node, appended.text, appended.cursor, appended.cursor, emptySet()))
-            assertTrue(node.refresh())
-            assertEquals("Hotovo. Pokračujeme.", node.text.toString())
-            assertEquals(appended.text.length, node.textSelectionStart)
-            assertEquals(appended.text.length, node.textSelectionEnd)
             assertTrue(service.setField(node, "Before", 6, 6, emptySet()))
 
             scenario.onActivity {

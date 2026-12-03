@@ -61,7 +61,7 @@ class FieldDraft(val original: FieldSnapshot) {
         val caret = field.selectionStart
         if (caret == 0 || caret != field.text.length || text.isEmpty() || !isLatinLetter(text.codePointAt(0)) ||
             field.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
-        val previous = field.text.codePointBefore(caret)
+        val previous = field.text.lastBaseCodePoint() ?: return false
         if (!separatesWords(previous) && !isLatinLetter(previous)) return false
         return when (field.inputType and InputType.TYPE_MASK_VARIATION) {
             InputType.TYPE_TEXT_VARIATION_NORMAL, InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
@@ -81,12 +81,27 @@ class FieldDraft(val original: FieldSnapshot) {
         if (text.isEmpty() || caret == field.text.length || (caret > 0 && !field.text[caret - 1].isWhitespace())) return false
         val next = field.text.codePointAt(caret)
         if (!isLatinLetter(next)) return false
-        val last = text.codePointBefore(text.length)
+        val last = text.lastBaseCodePoint() ?: return false
         return separatesWords(last) || Character.UnicodeScript.of(last) == Character.UnicodeScript.LATIN || Character.isDigit(last)
     }
 
     private fun isLatinLetter(codePoint: Int): Boolean =
         Character.isLetter(codePoint) && Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.LATIN
+
+    // Use the base character to decide spacing without rewriting the original text.
+    private fun String.lastBaseCodePoint(): Int? {
+        var end = length
+        while (end > 0) {
+            val point = codePointBefore(end)
+            when (Character.getType(point)) {
+                Character.NON_SPACING_MARK.toInt(),
+                Character.COMBINING_SPACING_MARK.toInt(),
+                Character.ENCLOSING_MARK.toInt() -> end -= Character.charCount(point)
+                else -> return point
+            }
+        }
+        return null
+    }
 
     private fun separatesWords(codePoint: Int): Boolean = when (codePoint) {
         '.'.code, '!'.code, '?'.code, '…'.code, ','.code, ';'.code, ':'.code -> true

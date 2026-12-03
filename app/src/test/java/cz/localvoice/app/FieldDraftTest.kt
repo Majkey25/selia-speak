@@ -116,6 +116,24 @@ class FieldDraftTest {
         }
     }
 
+    @Test fun separateWordsWithCombiningMarksWithoutChangingTheirText() {
+        val following = field.copy(text = "Before After")
+        for (word in listOf("úterý", "útery\u0301", "u\u0308\u0301")) {
+            val atEnd = field.copy(text = word, selectionStart = word.length, selectionEnd = word.length)
+            val append = FieldDraft(FieldSnapshot.from(atEnd))
+            val appended = assertNotNull(append.replacement("ráno", atEnd, final = true))
+            assertEquals("$word ráno", appended.text)
+            assertEquals(appended.text.length, appended.cursor)
+            assertTrue(append.previewExceedsLengthLimit("ráno", editorLimit = appended.text.length - 1))
+
+            val insert = FieldDraft(FieldSnapshot.from(following))
+            val inserted = assertNotNull(insert.replacement(word, following))
+            assertEquals("Before $word After", inserted.text)
+            assertEquals(following.selectionStart + word.length, inserted.cursor)
+            assertTrue(insert.previewExceedsLengthLimit(word, editorLimit = inserted.text.length - 1))
+        }
+    }
+
     @Test fun aSentenceSeparatorDoesNotChangeLiteralInputOrExistingSpaces() {
         val original = field.copy(text = "www.", selectionStart = 4, selectionEnd = 4)
         for (variation in listOf(InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
