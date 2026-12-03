@@ -481,6 +481,10 @@ class FloatingDictationPowerInstrumentedTest {
         val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
         val reuseVerification = arguments.getString("powerOverlayRecentVerification") == "true"
         val assertLocalTraffic = arguments.getString("powerOverlayAssertLocalTraffic") == "true"
+        val auditEnding = arguments.getString("routedCzechEndingAudit") == "true"
+        require(!auditEnding || !batteryOnly && requestedCzechId != null) {
+            "The ending audit is a USB diagnostic with a routed Czech fixture"
+        }
         require(!reuseVerification || requestedDetectorId != null) {
             "Recent file verification requires a paired direct and routed comparison"
         }
@@ -493,7 +497,12 @@ class FloatingDictationPowerInstrumentedTest {
         }
         val verificationSuffix = if (reuseVerification) "-recent" else ""
         val trafficSuffix = if (assertLocalTraffic) "-local" else ""
-        val reportName = "$reportPrefix$verificationSuffix$trafficSuffix-${if (batteryOnly) "discharge" else "power"}.txt"
+        val mode = when {
+            batteryOnly -> "discharge"
+            auditEnding -> "ending-audit-power"
+            else -> "power"
+        }
+        val reportName = "$reportPrefix$verificationSuffix$trafficSuffix-$mode.txt"
         // A preflight failure must not leave the previous run's completed report at this path.
         val report = AtomicFile(File(context.cacheDir, reportName)).apply { delete() }
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
@@ -538,6 +547,15 @@ class FloatingDictationPowerInstrumentedTest {
             check(repository.isInstalled(spec)) { "Install the selected Czech speech model" }
             spec
         }
+        val replayModel = if (auditEnding) {
+            require(!checkNotNull(czechModel).streaming) { "The ending audit requires a batch Czech model" }
+            arguments.getString("routedCzechReplayModel")?.let { id ->
+                requireNotNull(ModelCatalog.byId(id)).also { spec ->
+                    require(!spec.streaming && spec.role == ModelRole.ASR && "cs" in spec.languages && spec != czechModel)
+                    check(repository.isInstalled(spec)) { "Install the Czech comparison model" }
+                }
+            }
+        } else null
         val config = requestedConfig.copy(
             language = if (detector == null) requestedConfig.language else "en".takeIf { model.manualLanguage },
             routingAutomaticFallback = false,
@@ -615,7 +633,7 @@ class FloatingDictationPowerInstrumentedTest {
                         playPublicFixture(samples)
                     }
                 }
-                suspend fun dictate(samples: FloatArray, language: String) {
+                suspend fun dictate(samples: FloatArray, language: String, onCommitted: ((String) -> Unit)? = null) {
                     val start = automation.awaitControl(startLabel)
                     val before = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     check(before.isShowingHintText || before.text.isNullOrEmpty()) {
@@ -638,6 +656,7 @@ class FloatingDictationPowerInstrumentedTest {
                     val commitMs = SystemClock.elapsedRealtime()
                     val commitCpuMs = Process.getElapsedCpuTime()
                     val text = editor.text.toString().wordsOnly()
+                    onCommitted?.invoke(text)
                     val reference = if (language == "cs") CZECH_REFERENCE.wordsOnly() else LOOPBACK_ENGLISH_REFERENCE
                     val edits = wordEdits(reference, text)
                     meter.recordDictationTranscript(language, reference.count { it == ' ' } + 1, edits,
@@ -648,14 +667,14 @@ class FloatingDictationPowerInstrumentedTest {
                         routedConfig != null -> text == reference
                         else -> "country can do for you" in text && "do for your country" in text
                     }
-                    check(expected) {
-                        "The real editor did not receive the expected final dictation"
-                    }
                     undoControl.click()
                     automation.awaitControl(startLabel, without = undoLabel, editorMatches = { restored ->
                         (restored.isShowingHintText || restored.text.isNullOrEmpty()) &&
                             restored.textSelectionStart == beforeStart && restored.textSelectionEnd == beforeEnd
                     })
+                    check(expected) {
+                        "The real editor did not receive the expected final dictation"
+                    }
                     meter.recordDictationTiming(stopMs - startMs, stopCpuMs - startCpuMs,
                         commitMs - stopMs, commitCpuMs - stopCpuMs, undoVerified = true)
                 }
@@ -704,14 +723,23 @@ class FloatingDictationPowerInstrumentedTest {
                                 }
                             }
                             val firstVerificationReused = ConcurrentHashMap<String, Boolean>()
-                            check(ModelRepository.observeVerificationForTest == null)
-                            ModelRepository.observeVerificationForTest = { spec, reused ->
-                                firstVerificationReused.putIfAbsent(spec.id, reused)
+                            suspend fun measure(workload: suspend () -> Unit) {
+                                check(ModelRepository.observeVerificationForTest == null)
+                                ModelRepository.observeVerificationForTest = { spec, reused ->
+                                    firstVerificationReused.putIfAbsent(spec.id, reused)
+                                }
+                                try {
+                                    meter.measure(round, phase, workload)
+                                } finally {
+                                    ModelRepository.observeVerificationForTest = null
+                                }
                             }
-                            try {
-                                meter.measure(round, phase, work)
-                            } finally {
-                                ModelRepository.observeVerificationForTest = null
+                            if (auditEnding && work === dictateCzech) {
+                                auditRoutedCzechEnding(context, round + 1, CZECH_REFERENCE.wordsOnly(), replayModel) { observe ->
+                                    measure { dictate(checkNotNull(czechFixture), "cs", observe) }
+                                }
+                            } else {
+                                measure(work)
                             }
                             check(checks.all { it.id in firstVerificationReused.keys } &&
                                 firstVerificationReused.values.all { it == reuseVerification }) {

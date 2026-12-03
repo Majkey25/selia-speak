@@ -83,6 +83,23 @@ Debug APK SHA-256 `ac604f40706ed21dabb15b7ec1f07808b0889d9a885073c0c500de82dcb62
 Instrumentation APK SHA-256 `df1bba0161c049ef5e25aabeecd2c6b0280c33407622db97339c3f5bb4135e93`.
 All 254 JVM tests, Android lint, debug and release builds, and Astral ty passed.
 
+### Gemini Live presets, 3 December 2026
+
+With no default network on Huawei YAL-L21, both Gemini presets displayed their
+published free-tier quotas. Audio sharing stayed off and confirmation for each
+send stayed on. The Keystore test also saved a translation target, changed it
+without reentering the key, and rejected the obsolete profile before authorizing
+the new one. Both tests executed and passed in 3.784 seconds.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.DashboardInstrumentedTest#geminiLivePresetsShowTheirOwnQuotaAndLeaveAudioSharingOff,cz.localvoice.app.CloudSettingsInstrumentedTest' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+All 14 JVM cloud tests passed. The local HTTPS WebSocket tests check PCM bytes,
+the translation target, final transcript selection, consent revocation, and an
+HTTP 429 without resending the recording. The device and JVM runs used no real
+API key or Google inference. Android lint and both debug APK builds passed.
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision
@@ -8623,6 +8640,38 @@ The test clears the previous report for the chosen mode before checking
 the installed models. In a separate Huawei regression check, both builds
 rejected an invalid Czech model ID at validation. The old build left
 the seeded report in place, and the updated build removed it.
+
+#### Replaying the Czech ending from the keyboard benchmark
+
+For USB diagnostics, add `-e routedCzechEndingAudit true` and optionally
+`-e routedCzechReplayModel orukeet-v0-1-0-int8` with Parakeet TDT v3 as the
+configured Czech route. The test replays the same microphone samples after
+the measured Czech workload. It compares the production range with the full
+capture and logs only counts and match flags. The run writes a separate
+`-ending-audit-power.txt` report. The later stages can inherit load from
+these replays, so use the ordinary run for power comparisons.
+
+On 3 December 2026 on Huawei YAL-L21, the first Czech take had one word edit
+in 11. Undo restored the editor. Parakeet had already received all 186,880
+captured samples. Every Parakeet replay matched the editor, including the
+incorrect final word. Orukeet made 15 edits and also missed the final word
+on the same audio. This take gives no evidence that extending the capture
+range or switching its model would recover the ending.
+
+Parakeet matched all 11 words on the second take. It retained the ending
+with the production range, the captured tail, and the full capture. Adding
+zero samples to the production range through the end of the capture caused
+one edit at the last word. On the production range, Orukeet made one edit
+and retained the ending. Both Czech dictations selected the configured
+Parakeet route and passed Undo. The earlier capture with two edits was not
+retained for replay.
+
+Run `52dfa7c7-c113-449d-b285-d6be30fa62a7` completed all 14 stages with no
+default network. English matched all 17 words in each direct and routed
+recording, and both routed English recordings selected Zipformer. All six
+dictations passed Undo. The report checker verified all 14 stages in USB
+mode with at least 98.0% current sample coverage. Unplugged power remains
+unmeasured.
 
 #### Preview 61 Czech and English power diagnostic
 
