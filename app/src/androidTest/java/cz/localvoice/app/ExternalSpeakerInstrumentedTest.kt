@@ -5,8 +5,10 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Debug
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.WindowManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -155,6 +157,103 @@ class ExternalSpeakerInstrumentedTest {
                             "highpass_edits=$highPassEdits profile_edits=$filteredEdits profile=${profileInput.name} " +
                             "profile_gain=$relativeGain output_rms=${rms(filtered)} " +
                             "span_samples=${span.last - span.first + 1} filter_wall_us=$filterWallUs filter_cpu_us=$filterCpuUs")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun comparesLocalRoutingAndDecodersAsBackgroundRises() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("localModelsUnderNoise") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        fun installed(id: String): ModelSpec = requireNotNull(ModelCatalog.byId(id)).also {
+            assertTrue("Install $id in the model library", repository.isInstalled(it))
+        }
+        val detector = installed(ModelCatalog.VOXLINGUA_MODEL_ID)
+        val orukeet = installed(ModelCatalog.ORUKEET_MODEL_ID)
+        val parakeet = installed(ModelCatalog.PARAKEET_V3_MODEL_ID)
+        val nemotron = installed("nemotron-3-5-streaming-560ms-int8")
+        val zipformer = installed("zipformer-en-streaming")
+        val gate = SpeechGate()
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        data class Input(val id: String, val language: String, val speech: CapturedSpeech, val decodeRange: IntRange)
+        fun input(id: String, language: String, pcm: FloatArray, fixedRange: IntRange? = null): Input {
+            val bounds = checkNotNull(gate.findSpeechRange(pcm, rate)) { "Ordinary speech gate rejected $id" }
+            return Input(id, language, CapturedSpeech(pcm, bounds), fixedRange ?: bounds.audio)
+        }
+        val trimmedCzech = gate.trim(czech, rate)
+        val trimmedEnglish = gate.trim(english, rate)
+        val czechPlayback = FloatArray(czech.size) { czech[it] * CZECH_LOOPBACK_GAIN }
+        val inputs = mutableListOf(
+            input("clean_cs", "cs", czech),
+            input("clean_en", "en", english),
+            input("trimmed_cs", "cs", trimmedCzech, trimmedCzech.indices),
+        )
+        val backgrounds = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            val first = captureAtRate(rate, null)
+            inputs += input("mic_cs", "cs", captureAtRate(rate, czechPlayback))
+            inputs += input("mic_en", "en", captureAtRate(rate, english))
+            listOf(first, captureAtRate(rate, null))
+        }
+        for ((index, background) in backgrounds.withIndex()) {
+            val level = rms(background)
+            check(level > 0) { "Expected a physical microphone signal" }
+            Log.i(tag, "local_noise_background id=${index + 1} rms=$level samples=${background.size}")
+            fun mix(id: String, language: String, samples: FloatArray, target: Double, gain: Float = 1f) {
+                val scale = (target / level).toFloat()
+                val pcm = FloatArray(samples.size) {
+                    (samples[it] * gain + background.getOrElse(it) { 0f } * scale).coerceIn(-1f, 1f)
+                }
+                inputs += input(id, language, pcm, samples.indices)
+            }
+            for (target in listOf(0.010, 0.025, 0.043)) {
+                mix("mix_cs_${index + 1}_${(target * 1_000).toInt()}", "cs", trimmedCzech, target)
+            }
+            mix("mix_cs_boosted_${index + 1}_43", "cs", trimmedCzech, 0.043, CZECH_LOOPBACK_GAIN)
+            mix("mix_en_${index + 1}_43", "en", trimmedEnglish, 0.043)
+        }
+        val config = SpeakConfig(activeModelId = orukeet.id, routingEnabled = true, detectorModelId = detector.id,
+            routes = mapOf("cs" to parakeet.id, "en" to zipformer.id), routingAutomaticFallback = true)
+        val installedIds = setOf(orukeet.id, parakeet.id, zipformer.id)
+        checkNotNull(repository.acquireVerified(detector)).use {
+            SpeechLanguageDetector(context, detector).use { engine ->
+                for (case in inputs) {
+                    val range = case.speech.routingRange(detector)
+                    val label = engine.detect(case.speech.samples.copyOfRange(range.first, range.last + 1))
+                    val choice = SpeakSettings.selectRecognition(config, label, installedIds)
+                    Log.i(tag, "local_noise_route case=${case.id} language=${case.language} detected=$label " +
+                        "model=${choice.model.id} samples=${range.last - range.first + 1} " +
+                        "clipped=${case.speech.samples.count { abs(it) >= 0.999f }}")
+                    if (case.id.startsWith("clean_")) assertEquals(case.language, label)
+                }
+            }
+        }
+        for (model in listOf(orukeet, parakeet, nemotron)) {
+            checkNotNull(repository.acquireVerified(model)).use {
+                // Use the known language for manual-language models to isolate transcription from routing errors.
+                val groups = if (model.manualLanguage) inputs.groupBy(Input::language) else mapOf(null to inputs)
+                for ((language, cases) in groups) {
+                    LocalRecognizer(context, model, language).use { engine ->
+                        for (case in cases) {
+                            val reference = if (case.language == "cs") CZECH_REFERENCE else ENGLISH_REFERENCE
+                            val wall = SystemClock.elapsedRealtimeNanos()
+                            val cpu = Process.getElapsedCpuTime()
+                            val result = engine.transcribe(case.speech.samples, splitOrukeetAtPauses = true, span = case.decodeRange)
+                            val cpuMs = Process.getElapsedCpuTime() - cpu
+                            val wallUs = (SystemClock.elapsedRealtimeNanos() - wall) / 1_000
+                            val words = result.text.wordsOnly()
+                            val edits = wordEdits(reference.wordsOnly(), words)
+                            Log.i(tag, "local_noise_decode case=${case.id} model=${model.id} language=$language " +
+                                "edits=$edits words=${words.split(' ').count(String::isNotEmpty)} " +
+                                "samples=${case.decodeRange.last - case.decodeRange.first + 1} decode_us=$wallUs cpu_ms=$cpuMs")
+                            if (case.id.startsWith("clean_") && model == orukeet) {
+                                assertTrue("The clean baseline must decode", edits <= 2)
+                            }
+                        }
                     }
                 }
             }

@@ -10911,6 +10911,59 @@ earlier elevated input directly from the microphone. Neither filter was
 enabled in production. The restored APKs, app preferences, Wi-Fi and media
 volume passed verification afterward.
 
+##### Local routing and decoding as background rises
+
+Use the same pinned `parakeet-cs.wav` and `parakeet-en.wav`. Install
+VoxLingua, Orukeet, Parakeet TDT v3, Nemotron 3.5 Streaming 560 ms and
+Zipformer English. The probe captures both fixtures through the built-in
+speaker and microphone and two separate backgrounds without playback.
+It mixes each background into the same trimmed Czech source at 0.010,
+0.025 and 0.043 full-scale RMS. It also mixes 0.043 into the +10 dB Czech
+source and the original-gain English source. The pure digital and
+microphone controls do not receive added background.
+
+VoxLingua sees each input's production routing window. The probe resolves
+the label through the real selection policy with an in-memory Czech
+Parakeet, English Zipformer and automatic Orukeet fallback configuration.
+Each of the three tested speech models decodes the same outer sample
+range for the corresponding input. Manual-language models receive the
+fixture language so that a detector mistake cannot explain their word
+edits. This separation tests the two stages without writing a transcript
+to an editor or changing the installed settings.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e localModelsUnderNoise true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesLocalRoutingAndDecodersAsBackgroundRises' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The USB-powered Huawei YAL-L21 completed all 15 route decisions and 45
+decodes offline in 116.269 s. Both unmodified digital controls and both
+microphone controls reached their configured routes. The already-trimmed
+Czech control reproduced the [Slovak label on the same decode audio](#voxlingua-with-selias-bundled-onnx-runtime)
+and used the automatic fallback. At 0.025 RMS both Czech mixtures
+selected Slovak. At 0.043 RMS the unboosted mixtures selected Japanese
+and Polish. All four English inputs selected English.
+
+| Czech input, first / second background where applicable | Orukeet edits | Parakeet v3 edits | Nemotron edits |
+| --- | ---: | ---: | ---: |
+| Unmodified digital fixture | 1 | 0 | 2 |
+| Built-in microphone | 1 | 1 | 3 |
+| 0.010 RMS background | 4 / 3 | 3 / 3 | 5 / 6 |
+| 0.025 RMS background | 11 / 11 | 11 / 11 | 11 / 11 |
+| 0.043 RMS background | 11 / 11 | 11 / 11 | 11 / 11 |
+| +10 dB speech gain, 0.043 RMS background | 8 / 10 | 7 / 7 | 8 / 7 |
+
+All three models returned zero words for both unboosted Czech 0.043 RMS
+mixtures, even with an explicit Czech hint for Nemotron. The +10 dB
+control amplified the known speech before adding the noise. It does not
+show that amplifying an already noisy recording would recover those words.
+All four English inputs had zero word edits across all models. Loaded
+decode time totaled 8.62, 15.71 and 43.34 s for Orukeet, Parakeet and
+Nemotron respectively. Process CPU totals were 17.47, 15.71 and 43.34 s.
+The paired sample gives no basis to change the preset or automatic fallback.
+It uses one fixture per language and measures neither model opening nor
+battery drain. The original APKs, dictation settings, Wi-Fi, volume and
+accessibility settings were verified after restoration.
+
 ### Formatting during the wait for contextual cleanup
 
 On the offline Huawei YAL-L21, the floating microphone used direct Orukeet
