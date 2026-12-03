@@ -4,10 +4,15 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
+import android.graphics.Point
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inspector.WindowInspector
+import android.widget.Button
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CopyOnWriteArrayList
@@ -131,6 +136,42 @@ class CloudServiceInstrumentedTest {
             check(reviewNodes(messagePart).any { it.text?.contains(messagePart) == true })
             check(restored(field()))
             return button
+        }
+        suspend fun tapTextDecline(node: AccessibilityNodeInfo) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                automation.tap(node)
+                return
+            }
+            // Wait for the consent button to finish moving above the keyboard.
+            val caption = context.getString(R.string.use_raw_transcript)
+            val center = checkNotNull(withTimeoutOrNull(15_000L) {
+                var target: Point? = null
+                do {
+                    instrumentation.runOnMainSync {
+                        val button = WindowInspector.getGlobalWindowViews().mapNotNull { root ->
+                            root.findViewById<Button>(android.R.id.button2)
+                        }.singleOrNull { it.isShown && it.isEnabled && it.text.toString().equals(caption, ignoreCase = true) }
+                            ?: return@runOnMainSync
+                        val location = IntArray(2).also(button::getLocationOnScreen)
+                        val x = location[0] + button.width / 2
+                        val y = location[1] + button.height / 2
+                        val visible = Rect().also(button::getWindowVisibleDisplayFrame)
+                        if (visible.contains(x, y)) target = Point(x, y)
+                    }
+                    val actual = target
+                    if (actual != null && automation.windows.any {
+                            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                                Rect().also(it::getBoundsInScreen).contains(actual.x, actual.y)
+                        }) target = null
+                    if (target == null) delay(100)
+                } while (target == null)
+                target
+            }) {
+                "Original transcript button did not settle outside the keyboard"
+            }
+            val reported = Rect().also(node::getBoundsInScreen)
+            Log.i("SeliaCloudQA", "decline reported=(${reported.centerX()},${reported.centerY()}) tap=(${center.x},${center.y})")
+            automation.tapAt(center.x.toFloat(), center.y.toFloat())
         }
         try {
             SpeakSettings.save(context, SpeakConfig())
@@ -265,8 +306,8 @@ class CloudServiceInstrumentedTest {
                             automation.tap(sendAudio)
                             val sendText = reviewButton(R.string.cloud_review_send_text, transcript)
                             check(paths.toList() == listOf("/v1/audio/transcriptions"))
-                            automation.tap(if (review == Review.APPROVE_BOTH) sendText
-                                else reviewButton(R.string.use_raw_transcript, transcript))
+                            if (review == Review.APPROVE_BOTH) automation.tap(sendText)
+                            else tapTextDecline(reviewButton(R.string.use_raw_transcript, transcript))
                         }
                     } else if (review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE) {
                         val sendText = reviewButton(R.string.cloud_review_send_text, "(en)")

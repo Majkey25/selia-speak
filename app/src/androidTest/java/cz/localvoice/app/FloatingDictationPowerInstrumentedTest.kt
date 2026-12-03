@@ -3990,7 +3990,7 @@ internal fun UiAutomation.tap(node: AccessibilityNodeInfo) {
     tapAt(bounds.exactCenterX(), bounds.exactCenterY())
 }
 
-private fun UiAutomation.tapAt(x: Float, y: Float) {
+internal fun UiAutomation.tapAt(x: Float, y: Float) {
     val downTime = SystemClock.uptimeMillis()
     for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
         val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)

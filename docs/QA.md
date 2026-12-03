@@ -68,6 +68,29 @@ verified with touch. Hardware keyboard navigation does not reach that window.
 The prompt expires after one minute. Live vendor requests and screen reader
 navigation were not exercised.
 
+#### Tapping the original transcript in the cleanup prompt
+
+On the offline Huawei YAL-L21 (Android 10), the broader cloud consent test
+could time out after tapping **Use original transcript**. The tap was sent
+to screen coordinates `(656, 1531)` from the accessibility node. The prompt
+stayed open and the editor still had its original text and selection `7..15`.
+During the pending prompt, Android's input dump placed the dialog touchable
+region at `(27, 350)` to `(1053, 1246)` and the keyboard at `y >= 1488`.
+Refreshing the accessibility node returned the same coordinates on a rerun.
+
+A diagnostic run used the center of the actual button in the service process.
+Android delivered a click to the prompt, which closed and inserted the original
+transcript. Reading the native position immediately could still miss when the
+dialog was moving. On Android 10 and newer, the test waits for the button
+center to be inside the visible frame and outside the keyboard. Android 9 uses
+the existing accessibility-coordinate path. The test injects one touchscreen
+tap, checks the exact original insertion and Undo, and rejects any cloud
+cleanup request. The change is confined to instrumentation.
+
+Two runs with the geometry check completed all ten consent scenarios in
+103.156 and 97.913 s on USB power. Both tapped at `(656, 1105)` and passed
+the original transcript, original selection after Undo, and transport checks.
+
 ### Retrying an unmatched local route with cloud options enabled
 
 On the offline Huawei YAL-L21, the test replayed the pinned English PCM into
