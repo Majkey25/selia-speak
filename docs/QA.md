@@ -8782,6 +8782,32 @@ the proposed check. The candidate therefore passed the positive control and
 has no paired result for a harmful retry. The run passed in 161.015 s. Both
 device runs verified restoration of app APKs and settings hashes.
 
+The [paired Czech capture audit](#comparing-the-same-czech-samples-before-and-after-trimming)
+then ran on the same offline Huawei with USB connected. The test decoded
+the source WAV, the digital buffer sent to the speaker at +10 dB, and four
+shared microphone captures. During an active capture, Android audio policy
+reported the built-in microphone with `VOICE_RECOGNITION` as its source.
+
+| Complete input | Orukeet edits | Nemotron edits |
+| --- | ---: | ---: |
+| Source WAV | 0 | 2 |
+| Digital playback buffer | 0 | 2 |
+| Microphone, take 1 | 2 | 4 |
+| Microphone, take 2 | 11 | 5 |
+| Microphone, take 3 | 11 | 11 |
+| Microphone, take 4 | 11 | 9 |
+
+Each input used the same 11-word reference. The gate kept the complete
+microphone recording in all four cases, and replaying each of those ranges
+gave the same edit count as decoding it full. Orukeet also had the same
+edit counts with pause splitting and omission recovery disabled. These
+captures already degraded in the speaker-to-microphone path. This test
+cannot separate speaker distortion, recording processing and ambient sound.
+JUnit completed in 143.464 s with the digital control passing. Loaded-model
+decode times for the four full microphone captures ranged from 1.25 to 2.08 s
+for Orukeet and 5.86 to 5.91 s for Nemotron. The times exclude recording and
+model setup.
+
 ##### Confirming speech before Orukeet's first pause
 
 An audible sound before speech can satisfy the energy threshold and create
