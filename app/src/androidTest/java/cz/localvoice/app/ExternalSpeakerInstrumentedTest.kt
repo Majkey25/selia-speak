@@ -4,6 +4,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
@@ -37,13 +38,21 @@ import kotlin.math.sqrt
 class ExternalSpeakerInstrumentedTest {
     @Test
     fun comparesSpeechAdmissionOnUnplayedMicrophoneInput() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("microphoneSpeechAdmission") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("microphoneSpeechAdmission") == "true")
+        val compareNoiseProfile = arguments.getString("microphoneNoiseProfile") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-        data class Input(val name: String, val pcm: FloatArray, val reference: String? = null, val digitalSpeech: Boolean = false)
+        data class Input(
+            val name: String,
+            val pcm: FloatArray,
+            val reference: String? = null,
+            val digitalSpeech: Boolean = false,
+            val backgroundRms: Double? = null,
+        )
         val gate = SpeechGate()
         val tone = FloatArray(4 * rate) { (0.03 * sin(2 * PI * 180 * it / rate)).toFloat() }
         val random = kotlin.random.Random(42)
@@ -68,26 +77,40 @@ class ExternalSpeakerInstrumentedTest {
                 inputs += Input("unplayed_${2 * round}", captureAtRate(rate, null))
             }
         }
-        val background = inputs.filter { it.name.startsWith("unplayed_") }.maxBy { rms(it.pcm) }
+        val unplayed = inputs.filter { it.name.startsWith("unplayed_") }
+        val background = unplayed.maxBy { rms(it.pcm) }
+        val independentBackground = unplayed.first { it !== background }
         val backgroundRms = rms(background.pcm)
         check(backgroundRms > 0) { "Expected a physical microphone signal" }
         // Compare the captured background at both its observed level and the earlier elevated RMS.
         val elevatedBackgroundGain = (0.043 / backgroundRms).toFloat()
         val czechSpeech = gate.trim(czech, rate)
         val czechReference = CZECH_REFERENCE.wordsOnly()
-        for ((level, gain) in listOf("source" to 1f, "boosted" to CZECH_LOOPBACK_GAIN)) {
-            val clean = FloatArray(czechSpeech.size) { (czechSpeech[it] * gain).coerceIn(-1f, 1f) }
-            inputs += Input("clean_cs_$level", clean, czechReference, digitalSpeech = true)
+        fun addMixes(label: String, samples: FloatArray, reference: String, gain: Float) {
+            val clean = FloatArray(samples.size) { (samples[it] * gain).coerceIn(-1f, 1f) }
+            inputs += Input("clean_$label", clean, reference, digitalSpeech = true)
             for ((name, backgroundGain) in listOf("observed" to 1f, "elevated" to elevatedBackgroundGain)) {
                 val merged = FloatArray(clean.size) {
                     (clean[it] + background.pcm.getOrElse(it) { 0f } * backgroundGain).coerceIn(-1f, 1f)
                 }
-                inputs += Input("background_${name}_cs_$level", merged, czechReference)
+                inputs += Input("background_${name}_$label", merged, reference, backgroundRms = backgroundRms * backgroundGain)
             }
         }
+        addMixes("cs_source", czechSpeech, czechReference, 1f)
+        addMixes("cs_boosted", czechSpeech, czechReference, CZECH_LOOPBACK_GAIN)
+        if (compareNoiseProfile) addMixes("en", gate.trim(english, rate), ENGLISH_REFERENCE.wordsOnly(), 1f)
         Log.i(tag, "capture_speech_background source=${background.name} samples=${background.pcm.size} " +
             "rms=$backgroundRms elevated_gain=$elevatedBackgroundGain")
         val caller = coroutineContext
+        val filter = if (compareNoiseProfile) SpectralNoiseFilter(caller::ensureActive) else null
+        if (filter != null) {
+            val identity = filter.apply(tone, filter.profile(FloatArray(rate)))
+            assertTrue("With no background, overlap-add must reconstruct the input",
+                tone.indices.all { abs(tone[it] - identity[it]) < 0.00001f })
+            val filteredTone = filter.apply(tone, filter.profile(tone))
+            assertTrue("The profile must attenuate its own steady tone", rms(filteredTone) < rms(tone) / 5)
+            Log.i(tag, "capture_noise_profile sample=${independentBackground.name} rms=${rms(independentBackground.pcm)}")
+        }
         checkNotNull(repository.acquireVerified(model)).use {
             LocalRecognizer(context, model, null).use { engine ->
                 for (input in inputs) {
@@ -101,10 +124,10 @@ class ExternalSpeakerInstrumentedTest {
                     } catch (_: IllegalArgumentException) {
                         null
                     }
-                    val words = speech?.let {
-                        engine.transcribe(it.samples, splitOrukeetAtPauses = true, span = orukeetDecodeSpan(it, caller::ensureActive))
-                            .text.wordsOnly()
-                    }.orEmpty()
+                    val span = speech?.let { orukeetDecodeSpan(it, caller::ensureActive) }
+                    suspend fun decode(samples: FloatArray, range: IntRange): String =
+                        engine.transcribe(samples, splitOrukeetAtPauses = true, span = range).text.wordsOnly()
+                    val words = if (speech != null && span != null) decode(speech.samples, span) else ""
                     val edits = input.reference?.let { wordEdits(it, words) }
                     Log.i(tag, "capture_speech_admission case=${input.name} rms=${rms(input.pcm)} " +
                         "clipped=${input.pcm.count { abs(it) >= 0.999f }} energy=${energy != null} confirmed=$confirmed " +
@@ -114,6 +137,24 @@ class ExternalSpeakerInstrumentedTest {
                         assertTrue("The digital speech control must decode", requireNotNull(edits) <= 2)
                     } else if (input in generated) {
                         assertTrue("The generated control must exercise the ordinary energy gate", energy != null)
+                    }
+                    // Keep the admitted span fixed. A quiet-recovery gain would also change the noise profile.
+                    if (filter != null && input.reference != null && energy != null && speech != null && span != null) {
+                        val round = input.name.removePrefix("played_").toIntOrNull()
+                        val profileInput = if (round == null) independentBackground else unplayed[2 * (round - 1)]
+                        val profileRms = rms(profileInput.pcm)
+                        val relativeGain = input.backgroundRms?.let { it / profileRms } ?: 1.0
+                        val startWall = SystemClock.elapsedRealtimeNanos()
+                        val startCpu = Debug.threadCpuTimeNanos()
+                        val filtered = filter.apply(speech.samples, filter.profile(profileInput.pcm, relativeGain))
+                        val filterCpuUs = (Debug.threadCpuTimeNanos() - startCpu) / 1_000
+                        val filterWallUs = (SystemClock.elapsedRealtimeNanos() - startWall) / 1_000
+                        val highPassEdits = wordEdits(input.reference, decode(highPass(speech.samples), span))
+                        val filteredEdits = wordEdits(input.reference, decode(filtered, span))
+                        Log.i(tag, "capture_noise_result case=${input.name} baseline_edits=$edits " +
+                            "highpass_edits=$highPassEdits profile_edits=$filteredEdits profile=${profileInput.name} " +
+                            "profile_gain=$relativeGain output_rms=${rms(filtered)} " +
+                            "span_samples=${span.last - span.first + 1} filter_wall_us=$filterWallUs filter_cpu_us=$filterCpuUs")
                     }
                 }
             }

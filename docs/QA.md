@@ -10871,6 +10871,46 @@ records only while its activity is open.
 adb -s DEVICE shell am instrument -w -e microphoneSpeechAdmission true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesSpeechAdmissionOnUnplayedMicrophoneInput' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+##### Paired background suppression on the same samples
+
+Add `-e microphoneNoiseProfile true` to the speech-admission command. The
+comparison decodes the original samples, the existing 100 Hz high-pass
+output and a power-subtraction output with the same Orukeet model and
+the same outer decode range. The last variant uses 32 ms Hann windows
+with 16 ms overlap and a 10% amplitude floor. The test asserts that a
+zero-noise profile reconstructs the input and that a matching profile
+attenuates an isolated tone before comparing the speech fixtures.
+
+For live microphone captures the profile comes from the preceding
+recording without test playback. For the digital mixes the harness uses
+a separate unplayed recording and scales its profile to the known
+background level in the mix. A live recording does not provide that
+level independently of the speech. The models and test inputs stay on
+the device. Only edit counts, timing and signal statistics are logged.
+
+Two offline runs on the USB-connected Huawei took 101.145 and 100.600 s.
+Each scored 14 inputs, including three speaker-to-microphone controls.
+The table gives word edits for the first and second run in that order.
+
+| Input | Original | 100 Hz high-pass | Profile subtraction |
+| --- | ---: | ---: | ---: |
+| Czech, 0.043 RMS added background | 11, 11 | 11, 11 | 11, 11 |
+| Czech at +10 dB, same added background | 8, 9 | 7, 10 | 9, 11 |
+| First Czech microphone control | 0, 2 | 1, 1 | 0, 2 |
+| Second Czech microphone control | 0, 0 | 1, 0 | 1, 2 |
+| English microphone control | 0, 0 | 0, 0 | 0, 0 |
+| English, 0.043 RMS added background | 0, 0 | 0, 0 | 0, 0 |
+
+The original-gain Czech mixture produced zero recognized words in both
+runs, even though subtraction reduced its RMS from 0.0543 to about 0.043.
+Subtraction took 16.9 to 39.9 ms of wall time for profile estimation plus
+filtering and regressed multiple Czech inputs. Both original-gain Czech
+digital controls had one edit in every variant. The runs used fresh room
+captures and paired variants within each run. They did not reproduce the
+earlier elevated input directly from the microphone. Neither filter was
+enabled in production. The restored APKs, app preferences, Wi-Fi and media
+volume passed verification afterward.
+
 ### Formatting during the wait for contextual cleanup
 
 On the offline Huawei YAL-L21, the floating microphone used direct Orukeet
