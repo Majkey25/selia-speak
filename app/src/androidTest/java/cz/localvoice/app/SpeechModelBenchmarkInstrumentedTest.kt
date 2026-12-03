@@ -230,6 +230,67 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesEndingRetriesOnLanguageChanges() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("endingRetryLanguageChanges") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val controls = File(context.filesDir, "routing-unconfigured")
+        assertEquals("Pinned Slovak and Slovenian controls",
+            "c89691153e8800ec89e7fa7d98e315161fb63a3de2b0b0d48cf06ba58d3bf325", sha256(File(controls, "cases.tsv")))
+        val unconfigured = loadCases(controls, mapOf("sk" to 12, "sl" to 12))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val rate = AudioCapture.SAMPLE_RATE
+        val gap = FloatArray(rate / 2)
+        val englishOpening = english + gap + english + gap + english + gap
+        val czechOpening = czech + gap + czech + gap + czech + gap
+        val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val gate = SpeechGate()
+        checkNotNull(ModelRepository(context).acquireVerified(spec, reuseRecent = false)).use {
+            SpeechLanguageDetector(context, spec).use { detector ->
+                detector.prepareVoxLingua()
+                fun measure(name: String, audio: FloatArray, configured: String, expected: String?) {
+                    val pcm = publicFixturePcm16(audio + gap).normalizedPcm16()
+                    val bounds = checkNotNull(gate.findSpeechRange(pcm, rate)) { "Speech gate rejected $name" }
+                    val openingRange = CapturedSpeech(pcm, bounds).routingRange(spec)
+                    val opening = detector.detect(pcm.copyOfRange(openingRange.first, openingRange.last + 1))
+                    val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, pcm.size)
+                    val retry = opening != configured && bounds.routingSamples > ROUTING_FINAL_SAMPLES &&
+                        end > openingRange.last + 1
+                    val short = if (retry) detector.detect(pcm.copyOfRange(end - 4 * rate, end)) else null
+                    val baseline = configured.takeIf { opening == it || short == it }
+                    val started = SystemClock.elapsedRealtime()
+                    val long = if (retry && baseline == null) detector.detect(pcm.copyOfRange(end - 8 * rate, end)) else null
+                    val candidate = baseline ?: long?.takeIf { it == configured }
+                    val addedMs = if (retry && baseline == null) SystemClock.elapsedRealtime() - started else 0L
+                    Log.i(TAG, "ending_retry case=$name expected=$expected configured=$configured opening=$opening " +
+                        "suffix4=$short suffix8=$long baseline=$baseline candidate=$candidate added_ms=$addedMs")
+                }
+
+                for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) {
+                    for (seconds in listOf(2, 3, 4, 6, 8, 11)) {
+                        val count = minOf(seconds * rate, czech.size)
+                        val ending = FloatArray(count) { czech[it] * gain }
+                        measure("en_cs_${seconds}s_gain$gain", englishOpening + ending, "cs", "cs")
+                    }
+                }
+                for (seconds in listOf(2, 3, 4)) {
+                    val ending = english.copyOf(minOf(seconds * rate, english.size))
+                    measure("cs_en_${seconds}s", czechOpening + ending, "en", "en")
+                }
+                measure("only_en", englishOpening, "cs", null)
+                measure("only_cs", czechOpening, "en", null)
+                for (clip in unconfigured) {
+                    val gain = minOf(CZECH_LOOPBACK_GAIN, 0.75f / clip.samples.maxOf(::abs))
+                    val ending = FloatArray(clip.samples.size) { clip.samples[it] * gain }
+                    measure(clip.name, ending, "cs", null)
+                    measure("en_${clip.name}", englishOpening + ending, "cs", null)
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesFluidSpeechCleanAndVerbatim() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fluidSpeechCleanProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

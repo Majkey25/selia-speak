@@ -52,7 +52,7 @@ internal suspend fun transcribeRoutedAudio(
 
 internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
-private const val UNMATCHED_ROUTE_SUFFIX_SAMPLES = 4 * AudioCapture.SAMPLE_RATE
+private val unmatchedRouteSuffixSeconds = intArrayOf(4, 8)
 private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private const val MIN_ROUTING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_MIN_ROUTING_TAIL_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
@@ -452,17 +452,21 @@ internal class DictationRecognition(
             bounds.routingSamples > ROUTING_FINAL_SAMPLES) {
             val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, samples.size)
             if (end > range.last + 1) {
-                val retry = try {
-                    detectLanguage(samples.copyOfRange(end - UNMATCHED_ROUTE_SUFFIX_SAMPLES, end))
-                } catch (error: LanguageDetectorException) {
-                    if (propagateDetectorFailure) throw error
-                    null
-                } catch (_: ModelIntegrityException) {
-                    null
-                }
-                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected")
-                if (retry in config.routes) {
-                    return FinalRoute(selectModel(config, retry, previewLanguage = previewLanguage))
+                for (seconds in unmatchedRouteSuffixSeconds) {
+                    val retry = try {
+                        detectLanguage(samples.copyOfRange(end - seconds * AudioCapture.SAMPLE_RATE, end))
+                    } catch (error: LanguageDetectorException) {
+                        if (propagateDetectorFailure) throw error
+                        break
+                    } catch (_: ModelIntegrityException) {
+                        break
+                    }
+                    if (BuildConfig.DEBUG) {
+                        Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected window_s=$seconds")
+                    }
+                    if (retry in config.routes) {
+                        return FinalRoute(selectModel(config, retry, previewLanguage = previewLanguage))
+                    }
                 }
             }
         }

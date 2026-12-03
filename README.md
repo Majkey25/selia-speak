@@ -70,7 +70,8 @@ Advanced settings are collapsed by default:
   languages to installed recognizers. The app can check the language again at Stop
   when more speech is available. With VoxLingua, if the first ten seconds match
   no route and the recording contains more speech, the app checks the last four
-  seconds before giving up or using the automatic fallback. If the final
+  seconds. If no route matches, it checks the last eight seconds before using
+  an enabled automatic fallback or reporting the unmatched language. If the final
   language has no assigned model, the app reports it and preserves the original
   field. With an installed automatic
   model such as Orukeet selected, you can enable **Use automatic transcription

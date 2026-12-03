@@ -2237,12 +2237,50 @@ the boosted Czech source WAV.
 | 9 s | `cs` | `sk` |
 | 10 s | `cs` | `cs` |
 
-Production uses four seconds. The eight-second result warrants comparison
-on shorter Czech endings and on real Slovak and Slovenian controls, where
-changing the window can also change an otherwise correct refusal.
 For the strict acoustic reproduction, add `-e missingEndingMicrophone true`
 to the command above. Disable cloud transcription and cleanup before both
 variants and use an audible built-in speaker for the microphone run.
+
+#### Trying eight seconds after an unmatched four-second ending
+
+The paired Huawei test reused the same gated PCM for both policies. It
+used the pinned English and Czech clips, plus the 24 pinned Slovak and
+Slovenian controls from [the earlier comparison](#retrying-a-refused-route-and-testing-automatic-fallback).
+Each of the 24 controls ran alone and after the same English opening. Two
+additional controls used only the opposite language. Czech endings used
+unity and +10 dB gain. The benchmark cut the source WAV at 2, 3, 4, 6, and
+8 seconds and also used the entire 10.560-second clip.
+
+| Inputs | Four-second retry | Four seconds, then eight if unmatched |
+| --- | ---: | ---: |
+| Correct Czech route with a short ending | 0/6 | 0/6 |
+| Correct Czech route with a long ending | 5/6 | 6/6 |
+| Correct English route with a short ending | 3/3 | 3/3 |
+| Unconfigured controls assigned a route | 0/50 | 0/50 |
+
+The complete boosted Czech ending gained one correct route. Forty additional
+detector calls took a median of 248 ms, with a range of 247 to 268 ms. The timer
+covers inference with the same loaded detector. The policy keeps any
+route resolved from the opening or the four-second ending. If an assigned
+model is missing, Selia reports it. Both unmatched windows lead back to the
+original fallback decision.
+
+Stage the same pinned `parakeet-en.wav`, `parakeet-cs.wav`, and
+`routing-unconfigured` controls to repeat the digital comparison.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e endingRetryLanguageChanges true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesEndingRetriesOnLanguageChanges' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The amplified PCM editor replay detected English at the opening, Slovak at
+four seconds, and Czech at eight seconds. Selia identified the missing Czech
+model, preserved the existing editor text and caret, then committed all 17
+reference words from the next English recording with Orukeet. Undo restored
+the original text and caret. Two speaker-to-microphone editor runs passed the
+same checks with Czech resolved at four seconds. The Huawei stayed on USB.
+
+Add `-e missingEndingAmplifiedPcm true` to the `missingEndingOverlay`
+command above to exercise the eight-second path with the pinned replay.
 
 #### Reporting an unavailable automatic fallback
 

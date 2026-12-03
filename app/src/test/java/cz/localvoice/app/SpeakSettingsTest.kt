@@ -126,7 +126,7 @@ class SpeakSettingsTest {
         val bounds = SpeechGate.Bounds(audio.indices, audio.size, routingEndLimit = routingEnd)
 
         suspend fun finish(
-            settings: SpeakConfig, opening: String, ending: String?, expectRetry: Boolean, expectMissingCzech: Boolean = false,
+            settings: SpeakConfig, vararg labels: String?, expectMissingCzech: Boolean = false, failOnCheck: Int = 0,
         ): RecognitionChoice? {
             val chosen = IllegalStateException("Reached selected speech model")
             var selection: RecognitionChoice? = null
@@ -138,13 +138,17 @@ class SpeakSettingsTest {
             try {
                 recognizer.finish(settings, null, false, audio, bounds, verifyModel = {},
                     detectLanguage = { samples ->
-                        if (++calls == 1) {
-                            assertTrue(audio.copyOf(ROUTING_FINAL_SAMPLES).contentEquals(samples))
-                            opening
-                        } else {
-                            assertTrue(audio.copyOfRange(routingEnd - 4 * rate, routingEnd).contentEquals(samples))
-                            ending
+                        val expected = when (calls) {
+                            0 -> audio.copyOf(ROUTING_FINAL_SAMPLES)
+                            1 -> audio.copyOfRange(routingEnd - 4 * rate, routingEnd)
+                            2 -> audio.copyOfRange(routingEnd - 8 * rate, routingEnd)
+                            else -> error("Unexpected language check")
                         }
+                        assertTrue(expected.contentEquals(samples))
+                        assertTrue(calls < labels.size, "A resolved route must stop further checks")
+                        val label = labels[calls++]
+                        if (calls == failOnCheck) throw LanguageDetectorException(IllegalStateException("Detector unavailable"))
+                        label
                     }, retireLiveCleanup = {})
                 error("Expected a route selection or rejection")
             } catch (error: MissingLanguageRouteException) {
@@ -156,26 +160,29 @@ class SpeakSettingsTest {
             } catch (error: IllegalStateException) {
                 assertEquals(chosen.message, error.message)
             }
-            assertEquals(if (expectRetry) 2 else 1, calls)
+            assertEquals(labels.size, calls)
             return selection
         }
 
         val withFallback = config.copy(routingAutomaticFallback = true, routingFallbackModelId = czech.id)
-        assertEquals(RecognitionChoice(czech, "cs"), finish(config, "pl", "cs", expectRetry = true))
-        assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "cs", expectRetry = true))
+        assertEquals(RecognitionChoice(czech, "cs"), finish(config, "pl", "cs"))
+        assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "cs"))
+        assertEquals(RecognitionChoice(czech, "cs"), finish(withFallback, "pl", "hu", "cs"))
         assertEquals(RecognitionChoice(english, "en".takeIf { english.manualLanguage }),
-            finish(config, "en", "cs", expectRetry = false))
-        assertNull(finish(config, "sk", "sl", expectRetry = true))
-        assertEquals(RecognitionChoice(czech, null), finish(withFallback, "sk", null, expectRetry = true))
-        assertNull(finish(config.copy(detectorModelId = "whisper-base-lid"), "pl", "cs", expectRetry = false))
+            finish(config, "en"))
+        assertNull(finish(config, "sk", "sl", "pl"))
+        assertEquals(RecognitionChoice(czech, null), finish(withFallback, "sk", null, "sl"))
+        assertEquals(RecognitionChoice(czech, null), finish(withFallback, "sk", null, failOnCheck = 2))
+        assertNull(finish(config.copy(detectorModelId = "whisper-base-lid"), "pl"))
         assertTrue(czechMarker.delete())
-        assertNull(finish(config, "cs", "en", expectRetry = false))
+        assertNull(finish(config, "cs"))
         val automaticFallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         markModelInstalled(automaticFallback.id)
         val withSeparateFallback = withFallback.copy(routingFallbackModelId = automaticFallback.id)
-        assertNull(finish(withSeparateFallback, "pl", "cs", expectRetry = true, expectMissingCzech = true))
-        assertNull(finish(config, "pl", "cs", expectRetry = true, expectMissingCzech = true))
-        assertEquals(RecognitionChoice(automaticFallback, null), finish(withSeparateFallback, "pl", "sk", expectRetry = true))
+        assertNull(finish(withSeparateFallback, "pl", "cs", expectMissingCzech = true))
+        assertNull(finish(config, "pl", "cs", expectMissingCzech = true))
+        assertNull(finish(withSeparateFallback, "pl", "hu", "cs", expectMissingCzech = true))
+        assertEquals(RecognitionChoice(automaticFallback, null), finish(withSeparateFallback, "pl", "sk", "sl"))
     }
 
     @Test fun checksTheEndingWhenTheFinalOpeningRecoversAMissedPreviewRoute() = runBlocking<Unit> {
