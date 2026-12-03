@@ -5,6 +5,16 @@ plugins {
 }
 
 val sherpaAar = layout.projectDirectory.file("libs/sherpa-onnx-1.13.6.aar")
+val robolectricSdkDirectory = layout.buildDirectory.dir("robolectric-sdks")
+// Match Robolectric 4.17's instrumented SDKs for the API 28 and 29 test suites.
+val robolectricSdkJars = listOf("9-robolectric-4913185-2-i7", "10-robolectric-5803371-i7").map { version ->
+    configurations.detachedConfiguration(dependencies.create("org.robolectric:android-all-instrumented:$version"))
+        .apply { isTransitive = false }
+}
+val prepareRobolectricSdks by tasks.registering(Sync::class) {
+    from(robolectricSdkJars)
+    into(robolectricSdkDirectory)
+}
 
 android {
     namespace = "cz.localvoice.app"
@@ -54,8 +64,10 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            // Robolectric fetches its instrumented Android SDK outside Gradle's repositories.
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            it.dependsOn(prepareRobolectricSdks)
+            it.inputs.dir(robolectricSdkDirectory).withPathSensitivity(PathSensitivity.RELATIVE)
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.absolutePath)
         }
     }
 
