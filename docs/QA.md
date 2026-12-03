@@ -6439,6 +6439,50 @@ Zipformer, and VoxLingua installed.
 adb -s DEVICE shell am instrument -w -e unmatchedOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#explainsAnUnmatchedRouteAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Confirming a one-time local retry
+
+With only English assigned to Zipformer and automatic fallback off, the
+baseline on Huawei rejected the pinned Czech recording even with the
+separately selected automatic Orukeet model installed. The editor kept
+its text and caret. The following English recording used Zipformer,
+matched all 17 reference words and passed Undo.
+
+The candidate offers **Transcribe this recording** with the installed
+automatic model. It uses the captured speech and validates the editor
+and configuration before and after the retry. The choice applies to
+that recording. An unavailable assigned model keeps its own error.
+
+The offline Huawei acoustic run accepted the retry with Orukeet automatic.
+The Czech transcript kept its first and last words and had two edits in
+11 words. Declining preserved the editor and caret. Undo after accepting
+restored both, and the same setting routed the next English recording to
+Zipformer with zero edits. A separate acoustic repeat reached Orukeet and
+inserted text but had 11 word edits. That run failed the word assertion.
+Both runs used USB power and speaker playback at media volume 10/15.
+
+With the same pinned audio replayed at the recorder boundary, accepting
+the retry produced one Czech word edit. On this run the offer appeared
+1.021 s after Stop and the editor showed the insertion and Undo 9.941 s
+after the choice. Cancel left the editor intact. Moving the caret during
+the offer dismissed it and preserved the new caret location and the
+original text. Both actions left the language configuration intact. With
+no automatic model selected, the Czech replay still showed the route error
+and preserved the editor. English used Zipformer and passed Undo in both runs.
+
+Stage the same pinned Czech and English fixtures and install Orukeet
+alongside the models above. The test temporarily selects it as a separate
+automatic model and leaves automatic fallback off.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e unmatchedOverlay true -e unmatchedOverlayRecovery candidate -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#explainsAnUnmatchedRouteAndKeepsTheEditorReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `routedPcmReplay` to play the fixtures through the phone speaker into
+its microphone. Use `unmatchedOverlayRecovery baseline` with the original
+app and updated instrumentation to check the rejection with the model
+installed. Set neither recovery mode to check rejection without a selected
+automatic model.
+
 #### Live Orukeet fallback after unmatched routing checks
 
 On the Huawei YAL-L21 with USB power and no default network, the same paced

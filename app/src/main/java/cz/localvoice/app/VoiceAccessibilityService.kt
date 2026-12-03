@@ -512,40 +512,40 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (stopped.interrupted) toast(getString(R.string.dictation_capture_interrupted))
                 val cloudSpeech = running.transcription
                 if (cloudSpeech?.askBeforeSending == true) {
-                    requireCloudSession(running)
+                    requireCurrentDictation(running)
                     val duration = (range.audio.last - range.audio.first + 1).toDouble() / AudioCapture.SAMPLE_RATE
                     val message = cloudSpeech.targetLanguage?.let { tag ->
                         val language = Locale.forLanguageTag(tag).getDisplayName(resources.configuration.locales[0])
                         getString(R.string.cloud_review_audio_translation, cloudSpeech.baseUrl, duration, language)
                     } ?: getString(R.string.cloud_review_audio, cloudSpeech.baseUrl, duration)
                     val localOption = if (withContext(Dispatchers.IO) { canTranscribeOnDevice(running.config) }) {
-                        R.string.cloud_review_on_device to CloudDecision.ON_DEVICE
+                        R.string.cloud_review_on_device to OverlayDecision.ON_DEVICE
                     } else null
-                    requireCloudSession(running)
-                    when (confirmCloudAction(message, R.string.cloud_review_send_audio, R.string.cancel, null, localOption)) {
-                        CloudDecision.DECLINE -> {
+                    requireCurrentDictation(running)
+                    when (confirmOverlayAction(message, R.string.cloud_review_send_audio, R.string.cancel, null, localOption)) {
+                        OverlayDecision.DECLINE -> {
                             restoreSessionDraft(running)
                             return@launch
                         }
-                        CloudDecision.ON_DEVICE -> running.cloudBypassed = true
+                        OverlayDecision.ON_DEVICE -> running.cloudBypassed = true
                         else -> Unit
                     }
                 }
                 val cloudResult = if (cloudSpeech != null && !running.cloudBypassed) {
-                    requireCloudSession(running)
+                    requireCurrentDictation(running)
                     try {
                         val text = running.transport(cloudDictation).transcribe(cloudSpeech, stopped.samples, range.audio)
-                        requireCloudSession(running)
+                        requireCurrentDictation(running)
                         RecognitionResult(text, cloudSpeech.targetLanguage)
                     } catch (error: CloudRequestException) {
-                        requireCloudSession(running)
+                        requireCurrentDictation(running)
                         if (!withContext(Dispatchers.IO) { canTranscribeOnDevice(running.config) }) throw error
-                        requireCloudSession(running)
+                        requireCurrentDictation(running)
                         val title = if (error.rateLimited) R.string.cloud_recover_rate_limit_title
                             else R.string.cloud_recover_title
-                        val recovery = confirmCloudAction(getString(R.string.cloud_recover_audio),
+                        val recovery = confirmOverlayAction(getString(R.string.cloud_recover_audio),
                             R.string.cloud_transcribe_on_device, R.string.cancel, null, title = title)
-                        if (recovery != CloudDecision.ACCEPT) {
+                        if (recovery != OverlayDecision.ACCEPT) {
                             restoreSessionDraft(running)
                             return@launch
                         }
@@ -554,8 +554,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                 } else null
                 val result = cloudResult ?: run {
-                    if (cloudSpeech != null) requireCloudSession(running)
-                    val recognition = finishRecognition(running, stopped.samples, range, reusePreview)
+                    if (cloudSpeech != null) requireCurrentDictation(running)
+                    val recognition = try {
+                        finishRecognition(running, stopped.samples, range, reusePreview)
+                    } catch (error: MissingLanguageRouteException) {
+                        retryUnmatchedRoute(running, stopped.samples, range, error) ?: return@launch
+                    }
                     if (BuildConfig.DEBUG && running.config.routingEnabled) {
                         Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
                     }
@@ -622,7 +626,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 } else formatTranscript(running, transcript, language, finished = true)
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
-                if (running.usesCloud) requireCloudSession(running)
+                if (running.usesCloud) requireCurrentDictation(running)
                 val raw = transcript.takeUnless { it == finalText }
                 val shortened = running.shortenedEdit?.takeIf { it.isNotBlank() && it != finalText }
                 val applied = running.fieldWork.withLock {
@@ -697,22 +701,22 @@ class VoiceAccessibilityService : AccessibilityService() {
             val cloud = running.cloudCleanup?.takeUnless { running.cloudBypassed }
             var cloudLanguage = cloud?.cleanupLanguage(language)
             if (cloud?.askBeforeSending == true) {
-                requireCloudSession(running)
+                requireCurrentDictation(running)
                 val destination = cloudLanguage?.let {
                     getString(R.string.cloud_review_text_language, cloud.baseUrl, it)
                 } ?: getString(R.string.cloud_review_text, cloud.baseUrl)
-                val withLanguage = (R.string.cloud_review_send_text_with_language to CloudDecision.WITH_LANGUAGE)
+                val withLanguage = (R.string.cloud_review_send_text_with_language to OverlayDecision.WITH_LANGUAGE)
                     .takeIf { cloudLanguage != null }
-                val decision = confirmCloudAction("$destination\n\n$transcript", R.string.cloud_review_send_text,
+                val decision = confirmOverlayAction("$destination\n\n$transcript", R.string.cloud_review_send_text,
                     R.string.use_raw_transcript, keepOriginal, withLanguage)
-                if (decision == CloudDecision.DECLINE) return originalTranscript()
-                if (decision == CloudDecision.ACCEPT) cloudLanguage = null
+                if (decision == OverlayDecision.DECLINE) return originalTranscript()
+                if (decision == OverlayDecision.ACCEPT) cloudLanguage = null
             }
             val editing = running.cleanup.finishOrStart(transcript, language) {
                 if (cloud != null) return@finishOrStart scope.async {
-                    requireCloudSession(running)
+                    requireCurrentDictation(running)
                     val edited = running.transport(cloudDictation).clean(cloud, transcript, cloudLanguage)
-                    requireCloudSession(running)
+                    requireCurrentDictation(running)
                     if (SemanticDraft.substantiallyShortened(transcript, edited)) throw ShortenedDictation(edited)
                     edited
                 }
@@ -792,25 +796,25 @@ class VoiceAccessibilityService : AccessibilityService() {
             )
     }
 
-    private enum class CloudDecision { DECLINE, ACCEPT, WITH_LANGUAGE, ON_DEVICE }
+    private enum class OverlayDecision { DECLINE, ACCEPT, WITH_LANGUAGE, ON_DEVICE }
 
-    private suspend fun confirmCloudAction(
+    private suspend fun confirmOverlayAction(
         message: String, @StringRes accept: Int, @StringRes decline: Int, keepOriginal: Deferred<Unit>?,
-        alternative: Pair<Int, CloudDecision>? = null, @StringRes title: Int = R.string.cloud_review_title,
-    ): CloudDecision {
-        val decision = CompletableDeferred<CloudDecision>()
+        alternative: Pair<Int, OverlayDecision>? = null, @StringRes title: Int = R.string.cloud_review_title,
+    ): OverlayDecision {
+        val decision = CompletableDeferred<OverlayDecision>()
         val dialog = AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton(accept) { _, _ -> decision.complete(CloudDecision.ACCEPT) }
-            .setNegativeButton(decline) { _, _ -> decision.complete(CloudDecision.DECLINE) }
+            .setPositiveButton(accept) { _, _ -> decision.complete(OverlayDecision.ACCEPT) }
+            .setNegativeButton(decline) { _, _ -> decision.complete(OverlayDecision.DECLINE) }
             .apply {
                 alternative?.let { (label, choice) ->
                     setNeutralButton(label) { _, _ -> decision.complete(choice) }
                 }
             }
             .create()
-        dialog.setOnDismissListener { decision.complete(CloudDecision.DECLINE) }
+        dialog.setOnDismissListener { decision.complete(OverlayDecision.DECLINE) }
         dialog.window?.apply {
             setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
             // Confirmation must leave input focus on the same editor for the final field check.
@@ -820,16 +824,16 @@ class VoiceAccessibilityService : AccessibilityService() {
             dialog.show()
             return withTimeoutOrNull(60_000L) {
                 select {
-                    keepOriginal?.onAwait { CloudDecision.DECLINE }
+                    keepOriginal?.onAwait { OverlayDecision.DECLINE }
                     decision.onAwait { it }
                 }
-            } ?: CloudDecision.DECLINE
+            } ?: OverlayDecision.DECLINE
         } finally {
             dialog.dismiss()
         }
     }
 
-    private fun requireCloudSession(running: DictationSession) {
+    private fun requireCurrentDictation(running: DictationSession) {
         val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
         if (session === running && state == State.PROCESSING && current != null && running.accepts(current) &&
             UserSettings.accessibilityDisclosureAccepted(this) && SpeakSettings.load(this) == running.config &&
@@ -1192,6 +1196,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         samples: FloatArray,
         bounds: SpeechGate.Bounds,
         reusePreview: Boolean,
+        config: SpeakConfig = running.config,
     ): SessionRecognition {
         running.batchAudio?.complete(CapturedSpeech(samples, bounds))
         val preview = if (reusePreview) running.recognition?.await() else null
@@ -1200,7 +1205,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             preview.choice.model.supportsPreparedBatchRouting) return preview
         val measure = BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()
         return dictationRecognition.finish(
-            running.config, preview, running.overflow, samples, bounds,
+            config, preview, running.overflow, samples, bounds,
             verifyModel = {
                 val started = if (measure) SystemClock.elapsedRealtime() else 0L
                 verifyModel(running, it)
@@ -1217,6 +1222,24 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=retire_live " +
                 "retire_ms=${SystemClock.elapsedRealtime() - started}")
+        }
+    }
+
+    private suspend fun retryUnmatchedRoute(
+        running: DictationSession, samples: FloatArray, bounds: SpeechGate.Bounds, error: MissingLanguageRouteException,
+    ): SessionRecognition? {
+        if (running.usesCloud || running.config.routingAutomaticFallback || error.configuredModelId != null) throw error
+        val model = SpeakSettings.automaticFallbackModel(running.config) ?: throw error
+        if (!withContext(Dispatchers.IO) { ModelRepository(this@VoiceAccessibilityService).isInstalled(model) }) throw error
+        restoreSessionDraft(running)
+        requireCurrentDictation(running)
+        val retry = confirmOverlayAction(getString(R.string.dictation_route_retry_message, model.name),
+            R.string.dictation_route_retry, R.string.cancel, null, title = R.string.dictation_route_retry_title)
+        if (retry != OverlayDecision.ACCEPT) return null
+        requireCurrentDictation(running)
+        val config = running.config.copy(activeModelId = model.id, language = null, routingEnabled = false)
+        return finishRecognition(running, samples, bounds, reusePreview = false, config = config).also {
+            requireCurrentDictation(running)
         }
     }
 

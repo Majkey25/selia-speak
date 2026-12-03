@@ -72,11 +72,11 @@ Advanced settings are collapsed by default:
   no route and the recording contains more speech, the app checks the last four
   seconds, then the last eight seconds if needed. If neither matches, it can
   check an ending of at least two seconds after a pause beyond the opening.
-  An enabled automatic fallback can handle an unmatched language. If the final
-  language has no assigned model, the app reports it and preserves the original
-  field. With an installed automatic
-  model such as Orukeet selected, you can enable **Use automatic transcription
-  if no route matches** to transcribe those recordings locally.
+  An enabled automatic fallback can handle an unmatched language. With local
+  dictation and automatic fallback off, Selia can offer **Transcribe this
+  recording** using the selected, installed automatic model. The choice applies
+  to that recording. You can enable **Use automatic transcription if no route
+  matches** to apply the fallback automatically.
   The fallback also tries short recordings when the detector returns no language.
   With live preview available and VoxLingua, an enabled Orukeet fallback can
   show phrases when both opening checks find no route. Stop still checks the

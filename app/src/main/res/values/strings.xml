@@ -271,6 +271,9 @@
     <string name="dictation_raw_failed">Could not restore the original transcript. Check the text and cursor.</string>
     <string name="dictation_shortened_failed">Could not insert the shorter edit. Check the text and cursor.</string>
     <string name="dictation_route_failed">Language unclear. Try speaking longer or enable automatic fallback.</string>
+    <string name="dictation_route_retry_title">No matching language route</string>
+    <string name="dictation_route_retry_message">Try this recording on your device with %1$s in Automatic mode?</string>
+    <string name="dictation_route_retry">Transcribe this recording</string>
     <string name="dictation_route_unconfigured">The detector selected %1$s. Check your language routes in Advanced settings.</string>
     <string name="dictation_route_model_missing">The %1$s model for %2$s is unavailable. Check it in Models.</string>
     <string name="dictation_route_fallback_missing">The fallback model %1$s is unavailable. Check it in Models.</string>

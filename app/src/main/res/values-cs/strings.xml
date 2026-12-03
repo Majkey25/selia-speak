@@ -271,6 +271,9 @@
     <string name="dictation_raw_failed">Původní přepis se nepodařilo obnovit. Zkontrolujte text a kurzor.</string>
     <string name="dictation_shortened_failed">Zkrácenou úpravu se nepodařilo vložit. Zkontrolujte text a kurzor.</string>
     <string name="dictation_route_failed">Jazyk se nepodařilo určit. Zkuste mluvit déle nebo zapněte náhradní přepis.</string>
+    <string name="dictation_route_retry_title">Pro tento jazyk chybí přiřazení</string>
+    <string name="dictation_route_retry_message">Chcete tuto nahrávku přepsat na zařízení pomocí modelu %1$s v automatickém režimu?</string>
+    <string name="dictation_route_retry">Přepsat tuto nahrávku</string>
     <string name="dictation_route_unconfigured">Detektor vybral jazyk %1$s. Zkontrolujte přiřazení jazyků v pokročilém nastavení.</string>
     <string name="dictation_route_model_missing">Model %1$s pro jazyk %2$s není dostupný. Zkontrolujte ho v sekci Modely.</string>
     <string name="dictation_route_fallback_missing">Náhradní model %1$s není dostupný. Zkontrolujte ho v sekci Modely.</string>
