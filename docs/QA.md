@@ -11140,6 +11140,55 @@ It uses one fixture per language and measures neither model opening nor
 battery drain. The original APKs, dictation settings, Wi-Fi, volume and
 accessibility settings were verified after restoration.
 
+##### Neural noise suppression on identical Huawei inputs
+
+The Huawei YAL-L21 returned `false` from Android's
+[`NoiseSuppressor.isAvailable()`](https://developer.android.com/reference/android/media/audiofx/NoiseSuppressor#isAvailable()).
+Two offline runs then compared GTCRN and DPDFNet2 with the original PCM
+using the bundled sherpa-onnx 1.13.6 runtime on one CPU thread.
+
+Each run used the same 15 inputs for all three variants. Three were
+unaltered digital controls, two were speaker-to-microphone recordings,
+and ten were mixes made with that run's two independent recordings
+without playback. Media volume was 10 of 15, with USB power. The test
+gave each filter 100 ms of final silence and kept the original sample
+count and input bounds for both VoxLingua and Orukeet. VoxLingua labels
+went through the app's route selection with a temporary configuration. All
+transcripts came from Orukeet in automatic mode.
+
+| Result, rounds 1 / 2 | Original | GTCRN | DPDFNet2 |
+| --- | ---: | ---: | ---: |
+| Czech word edits, 121 reference words per round | 72 / 74 | 116 / 110 | 108 / 91 |
+| Czech inputs labeled Czech, 11 per round | 7 / 5 | 7 / 6 | 5 / 4 |
+| Czech microphone word edits, 11 reference words per round | 2 / 1 | 18 / 15 | 7 / 7 |
+| English word edits, 68 reference words per round | 0 / 0 | 0 / 0 | 0 / 0 |
+| Filter process CPU per 95.2 s of input | | 7.32 / 7.09 s | 27.27 / 26.96 s |
+
+Both filters changed the clean Czech label from Czech to Slovak in both
+runs. On the first run DPDFNet2 recovered the Czech label on both unboosted
+0.043 RMS mixes. Each still had 11 word edits. Both filters worsened
+Orukeet's Czech transcript on both microphone recordings. These results
+keep both filters in instrumentation. The inputs repeat one utterance per
+language. The CPU timings exclude opening the model and provide no battery
+discharge measurement.
+
+In addition to the pinned WAVs above, stage `files/gtcrn_simple.onnx`
+and `files/dpdfnet2.onnx` from the [sherpa-onnx speech enhancement release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speech-enhancement-models).
+The respective SHA-256 values are
+`e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534`
+and `ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9`.
+Keep VoxLingua, Orukeet, Parakeet TDT v3 and Zipformer installed.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e localModelsUnderNoise true -e nativeNoiseEnhancement true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesLocalRoutingAndDecodersAsBackgroundRises' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Capture the `SeliaSpeakExternal` log throughout. Each run should include
+two `native_noise_open` rows, 30 `native_noise_effect` rows, 45 route rows
+and 45 decode rows. Match each suffixed case to its original case. The test
+asserts the clean original controls and reports the measured comparisons
+as counts. JUnit completion establishes that the probe ran.
+
 ##### No words recognized, then retry in the same editor
 
 On the offline Huawei YAL-L21, the test opened an external editor with

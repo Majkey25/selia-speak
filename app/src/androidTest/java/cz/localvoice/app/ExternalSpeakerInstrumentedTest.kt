@@ -4,6 +4,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
@@ -12,6 +13,13 @@ import android.view.WindowManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiser
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserDpdfNetModelConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserGtcrnModelConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserModelConfig
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -165,7 +173,9 @@ class ExternalSpeakerInstrumentedTest {
 
     @Test
     fun comparesLocalRoutingAndDecodersAsBackgroundRises() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("localModelsUnderNoise") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("localModelsUnderNoise") == "true")
+        val enhance = arguments.getString("nativeNoiseEnhancement") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         fun installed(id: String): ModelSpec = requireNotNull(ModelCatalog.byId(id)).also {
@@ -174,7 +184,7 @@ class ExternalSpeakerInstrumentedTest {
         val detector = installed(ModelCatalog.VOXLINGUA_MODEL_ID)
         val orukeet = installed(ModelCatalog.ORUKEET_MODEL_ID)
         val parakeet = installed(ModelCatalog.PARAKEET_V3_MODEL_ID)
-        val nemotron = installed("nemotron-3-5-streaming-560ms-int8")
+        val models = if (enhance) listOf(orukeet) else listOf(orukeet, parakeet, installed("nemotron-3-5-streaming-560ms-int8"))
         val zipformer = installed("zipformer-en-streaming")
         val gate = SpeechGate()
         val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
@@ -216,6 +226,52 @@ class ExternalSpeakerInstrumentedTest {
             mix("mix_cs_boosted_${index + 1}_43", "cs", trimmedCzech, 0.043, CZECH_LOOPBACK_GAIN)
             mix("mix_en_${index + 1}_43", "en", trimmedEnglish, 0.043)
         }
+        if (enhance) {
+            Log.i(tag, "native_noise_platform android_suppressor_available=${NoiseSuppressor.isAvailable()}")
+            fun pinnedModel(name: String, sha256: String): String {
+                val file = File(context.filesDir, name)
+                val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+                assertEquals(sha256, digest.joinToString("") { "%02x".format(it) })
+                return file.path
+            }
+            val configurations = mapOf(
+                "gtcrn" to OfflineSpeechDenoiserModelConfig(gtcrn = OfflineSpeechDenoiserGtcrnModelConfig(
+                    model = pinnedModel("gtcrn_simple.onnx", "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534"),
+                )),
+                "dpdfnet2" to OfflineSpeechDenoiserModelConfig(dpdfnet = OfflineSpeechDenoiserDpdfNetModelConfig(
+                    model = pinnedModel("dpdfnet2.onnx", "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9"),
+                )),
+            )
+            val original = inputs.toList()
+            val caller = coroutineContext
+            for ((name, model) in configurations) {
+                val opened = SystemClock.elapsedRealtimeNanos()
+                val denoiser = OfflineSpeechDenoiser(config = OfflineSpeechDenoiserConfig(model = model))
+                try {
+                    Log.i(tag, "native_noise_open model=$name open_us=${(SystemClock.elapsedRealtimeNanos() - opened) / 1_000}")
+                    for (case in original) {
+                        caller.ensureActive()
+                        val samples = case.speech.samples
+                        // Give the filter room to flush its final frames without moving the decode or routing bounds.
+                        val padded = samples.copyOf(samples.size + rate / 10)
+                        val start = SystemClock.elapsedRealtimeNanos()
+                        val cpu = Process.getElapsedCpuTime()
+                        val output = denoiser.run(padded, rate)
+                        val cpuMs = Process.getElapsedCpuTime() - cpu
+                        val wallUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
+                        assertEquals(rate, output.sampleRate)
+                        check(output.samples.size >= samples.size) { "$name did not flush the full fixture" }
+                        check(output.samples.all(Float::isFinite)) { "$name returned non-finite samples" }
+                        val filtered = FloatArray(samples.size) { output.samples[it].coerceIn(-1f, 1f) }
+                        inputs += case.copy(id = "${case.id}__$name", speech = case.speech.copy(samples = filtered))
+                        Log.i(tag, "native_noise_effect case=${case.id} model=$name " +
+                            "samples=${samples.size} raw_rms=${rms(samples)} output_rms=${rms(filtered)} wall_us=$wallUs cpu_ms=$cpuMs")
+                    }
+                } finally {
+                    denoiser.release()
+                }
+            }
+        }
         val config = SpeakConfig(activeModelId = orukeet.id, routingEnabled = true, detectorModelId = detector.id,
             routes = mapOf("cs" to parakeet.id, "en" to zipformer.id), routingAutomaticFallback = true)
         val installedIds = setOf(orukeet.id, parakeet.id, zipformer.id)
@@ -228,11 +284,11 @@ class ExternalSpeakerInstrumentedTest {
                     Log.i(tag, "local_noise_route case=${case.id} language=${case.language} detected=$label " +
                         "model=${choice.model.id} samples=${range.last - range.first + 1} " +
                         "clipped=${case.speech.samples.count { abs(it) >= 0.999f }}")
-                    if (case.id.startsWith("clean_")) assertEquals(case.language, label)
+                    if (case.id == "clean_cs" || case.id == "clean_en") assertEquals(case.language, label)
                 }
             }
         }
-        for (model in listOf(orukeet, parakeet, nemotron)) {
+        for (model in models) {
             checkNotNull(repository.acquireVerified(model)).use {
                 // Use the known language for manual-language models to isolate transcription from routing errors.
                 val groups = if (model.manualLanguage) inputs.groupBy(Input::language) else mapOf(null to inputs)
@@ -250,7 +306,7 @@ class ExternalSpeakerInstrumentedTest {
                             Log.i(tag, "local_noise_decode case=${case.id} model=${model.id} language=$language " +
                                 "edits=$edits words=${words.split(' ').count(String::isNotEmpty)} " +
                                 "samples=${case.decodeRange.last - case.decodeRange.first + 1} decode_us=$wallUs cpu_ms=$cpuMs")
-                            if (case.id.startsWith("clean_") && model == orukeet) {
+                            if ((case.id == "clean_cs" || case.id == "clean_en") && model == orukeet) {
                                 assertTrue("The clean baseline must decode", edits <= 2)
                             }
                         }
