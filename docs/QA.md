@@ -8126,6 +8126,21 @@ The app and audit test APK SHA-256 values were
 `71ec0e710ad565061069887dfbf514b573d3379ff3d9f86f70006c476a0418c0` and
 `799435b49a69a1c0fc4038ad7a3be48d3e9c44a0530b1e8145fb93cbb7babb3c`.
 
+The same app APK completed a seven-recording series with
+`-e manualModelsAuditRounds 3`. The test alternated Orukeet and Zipformer
+in one editor and retained any transcript failures through the end of
+the series. All 119 reference words matched across four Orukeet and three
+Zipformer takes. All seven passed Undo. The four Orukeet captures matched
+their editor text in both replay modes, and none used omission recovery.
+The prior extra words did not recur. These runs repeat one public phrase
+and do not establish an error rate for general speech.
+
+JUnit completed in 74.481 s on the offline USB-powered Huawei at media
+volume 10/15. The first attempt stopped after three correct takes because
+the benchmark tried to select the model that was already active. The
+final test alternates the model on every switch. The test APK SHA-256 was
+`c7bc87331b7f46a585f3a6ccaa7b938c73693814b7231fa9a920f17ba4dee`.
+
 #### Routing with an unavailable default model
 
 On the offline Huawei, the test temporarily hid only the Moonshine default

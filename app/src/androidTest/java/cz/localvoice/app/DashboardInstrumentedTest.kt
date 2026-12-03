@@ -58,6 +58,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
 import org.junit.Assume.assumeTrue
+import org.junit.ComparisonFailure
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -212,6 +213,8 @@ class DashboardInstrumentedTest {
         val afterWord = args.getString("manualModelsAfterWord") == "true"
         val auditOrukeet = args.getString("manualModelsOrukeetAudit") == "true"
         require(!auditOrukeet || acoustic)
+        val rounds = args.getString("manualModelsAuditRounds", "1").toInt()
+        require(rounds in 1..3 && (rounds == 1 || auditOrukeet))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val owner = instrumentation.context.packageName
@@ -237,7 +240,9 @@ class DashboardInstrumentedTest {
             ui.activityRule.scenario.recreate()
             openDashboard()
             openLibrary()
-            for (model in models + models.first()) {
+            val mismatches = mutableListOf<Throwable>()
+            val selections = List(rounds * models.size + 1) { models[it % models.size] }
+            for ((take, model) in selections.withIndex()) {
                 selectInstalledModel(model)
                 ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == model.id }
                 val selected = SpeakSettings.load(context)
@@ -250,11 +255,15 @@ class DashboardInstrumentedTest {
                     info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                         AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                     automation.serviceInfo = info
-                    Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service model=${model.id}")
+                    Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service take=${take + 1} model=${model.id}")
                     runBlocking(Dispatchers.Default) {
                         exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord,
                             auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID)
                     }
+                } catch (failure: ComparisonFailure) {
+                    if (!auditOrukeet || rounds == 1) throw failure
+                    mismatches += failure
+                    Log.i("SeliaSpeakQA", "manual_external stage=transcript_mismatch take=${take + 1} model=${model.id}")
                 } finally {
                     info.flags = flags
                     automation.serviceInfo = info
@@ -262,6 +271,7 @@ class DashboardInstrumentedTest {
                     ui.waitUntil(10_000) { ui.activityRule.scenario.state == Lifecycle.State.RESUMED }
                 }
             }
+            MultipleFailureException.assertEmpty(mismatches)
         } finally {
             val writes = ui.activity.lifecycleScope.coroutineContext.job
             ui.activityRule.scenario.close()
