@@ -10816,6 +10816,61 @@ and Orukeet, grant microphone access, and set audible media volume.
 adb -s DEVICE shell am instrument -w -e microphoneCaptureRates true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesMicrophoneCaptureRates' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Speech admission with no test playback
+
+On the offline Huawei YAL-L21, the test interleaved six 6-second recordings
+without test playback and three recordings of known speech from its built-in
+speaker. It verified the built-in microphone at 16 kHz. The harness applied
+Selia Speak's ordinary energy gate, a separate Silero speech check, and the
+model trial's audio preparation and Orukeet decode to the same samples. It
+kept the audio and transcripts in memory and logged only aggregate metrics.
+
+In the first run the energy gate admitted all six recordings made without
+playback. Silero reported speech in three. Orukeet returned no words in five
+and one word in one, which Silero also admitted. The latter recording may
+contain room speech. The generated 180 Hz tone and seeded low-pass noise
+both passed the energy gate and neither passed Silero or yielded words.
+The three microphone speech controls had 2, 0 and 1 word edits in Czech,
+English and Czech respectively. The digital controls had 1 edit in Czech
+and 0 in English. JUnit completed in 83.617 s.
+
+A second run had an RMS of 0.00136 to 0.00145 of full scale across the six
+recordings without playback. None of the recordings passed either speech
+check or produced a transcript. The three microphone speech controls had 0,
+0 and 1 edits. Mixing the loudest unplayed recording into the gated Czech
+fixture kept the same one-edit result as the clean control, at both original
+speech gain and +10 dB. This mix used the recorded background level. JUnit
+completed in 82.129 s.
+
+A third run had an unplayed background RMS of 0.00134 to 0.00140. Again,
+neither speech check admitted any of those six recordings. The test used
+the recording with the highest RMS as the background for two paired mixes.
+It also amplified that same background from 0.00140 to 0.043 RMS before
+mixing, to match the elevated level measured in the first run. It reused
+the same gated Czech samples at each speech gain.
+
+| Gain applied to the Czech speech | Clean edits | Background at recorded level | Same background at 0.043 RMS |
+| --- | ---: | ---: | ---: |
+| Original | 1 | 0 | 11 |
+| +10 dB | 1 | 0 | 10 |
+
+Both amplified-background mixtures passed the two speech checks, and neither
+had clipped samples. Orukeet returned no words at the original speech gain
+and six words at +10 dB. The three fresh microphone speech controls had 1,
+0 and 1 edits. This digitally mixed control demonstrates sensitivity to the
+background at the tested level. The amplified waveform differs from the
+one recorded during the first run, so the cause of the original elevated
+input remains open. JUnit completed in 83.302 s. All three runs verified the
+restored APKs and settings hashes.
+
+Stage the pinned `files/parakeet-cs.wav` and `files/parakeet-en.wav`, install
+Orukeet, and grant microphone access. Use an audible media volume. The test
+records only while its activity is open.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e microphoneSpeechAdmission true -e class 'cz.localvoice.app.ExternalSpeakerInstrumentedTest#comparesSpeechAdmissionOnUnplayedMicrophoneInput' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Formatting during the wait for contextual cleanup
 
 On the offline Huawei YAL-L21, the floating microphone used direct Orukeet

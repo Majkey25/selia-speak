@@ -15,10 +15,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +35,91 @@ import kotlin.math.sqrt
 
 @RunWith(AndroidJUnit4::class)
 class ExternalSpeakerInstrumentedTest {
+    @Test
+    fun comparesSpeechAdmissionOnUnplayedMicrophoneInput() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("microphoneSpeechAdmission") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        data class Input(val name: String, val pcm: FloatArray, val reference: String? = null, val digitalSpeech: Boolean = false)
+        val gate = SpeechGate()
+        val tone = FloatArray(4 * rate) { (0.03 * sin(2 * PI * 180 * it / rate)).toFloat() }
+        val random = kotlin.random.Random(42)
+        var lowBand = 0f
+        val noise = FloatArray(4 * rate) {
+            lowBand += 0.1f * (0.12f * (2f * random.nextFloat() - 1f) - lowBand)
+            lowBand
+        }
+        val generated = listOf(Input("tone", tone), Input("noise", noise))
+        val inputs = generated.toMutableList().apply { addAll(listOf(
+            Input("digital_cs", czech.copyOf(), CZECH_REFERENCE.wordsOnly(), digitalSpeech = true),
+            Input("digital_en", english.copyOf(), ENGLISH_REFERENCE.wordsOnly(), digitalSpeech = true)))
+        }
+        val czechPlayback = FloatArray(czech.size) { czech[it] * CZECH_LOOPBACK_GAIN }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            for (round in 1..3) {
+                inputs += Input("unplayed_${2 * round - 1}", captureAtRate(rate, null))
+                val isCzech = round != 2
+                val playback = if (isCzech) czechPlayback else english
+                val reference = if (isCzech) CZECH_REFERENCE else ENGLISH_REFERENCE
+                inputs += Input("played_$round", captureAtRate(rate, playback), reference.wordsOnly())
+                inputs += Input("unplayed_${2 * round}", captureAtRate(rate, null))
+            }
+        }
+        val background = inputs.filter { it.name.startsWith("unplayed_") }.maxBy { rms(it.pcm) }
+        val backgroundRms = rms(background.pcm)
+        check(backgroundRms > 0) { "Expected a physical microphone signal" }
+        // Compare the captured background at both its observed level and the earlier elevated RMS.
+        val elevatedBackgroundGain = (0.043 / backgroundRms).toFloat()
+        val czechSpeech = gate.trim(czech, rate)
+        val czechReference = CZECH_REFERENCE.wordsOnly()
+        for ((level, gain) in listOf("source" to 1f, "boosted" to CZECH_LOOPBACK_GAIN)) {
+            val clean = FloatArray(czechSpeech.size) { (czechSpeech[it] * gain).coerceIn(-1f, 1f) }
+            inputs += Input("clean_cs_$level", clean, czechReference, digitalSpeech = true)
+            for ((name, backgroundGain) in listOf("observed" to 1f, "elevated" to elevatedBackgroundGain)) {
+                val merged = FloatArray(clean.size) {
+                    (clean[it] + background.pcm.getOrElse(it) { 0f } * backgroundGain).coerceIn(-1f, 1f)
+                }
+                inputs += Input("background_${name}_cs_$level", merged, czechReference)
+            }
+        }
+        Log.i(tag, "capture_speech_background source=${background.name} samples=${background.pcm.size} " +
+            "rms=$backgroundRms elevated_gain=$elevatedBackgroundGain")
+        val caller = coroutineContext
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { engine ->
+                for (input in inputs) {
+                    val energy = gate.findSpeechRange(input.pcm, rate)
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val confirmed = supportsOrukeetSpeechRetry(context.assets, input.pcm, input.pcm.indices,
+                        requireValidScore = true, checkpoint = caller::ensureActive)
+                    val vadUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
+                    val speech = try {
+                        prepareModelTrial(context, input.pcm.copyOf())
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                    val words = speech?.let {
+                        engine.transcribe(it.samples, splitOrukeetAtPauses = true, span = orukeetDecodeSpan(it, caller::ensureActive))
+                            .text.wordsOnly()
+                    }.orEmpty()
+                    val edits = input.reference?.let { wordEdits(it, words) }
+                    Log.i(tag, "capture_speech_admission case=${input.name} rms=${rms(input.pcm)} " +
+                        "clipped=${input.pcm.count { abs(it) >= 0.999f }} energy=${energy != null} confirmed=$confirmed " +
+                        "trial=${speech != null} words=${words.split(' ').count(String::isNotEmpty)} edits=$edits vad_us=$vadUs")
+                    if (input.digitalSpeech) {
+                        assertTrue("The digital speech control must reach both speech checks", energy != null && confirmed)
+                        assertTrue("The digital speech control must decode", requireNotNull(edits) <= 2)
+                    } else if (input in generated) {
+                        assertTrue("The generated control must exercise the ordinary energy gate", energy != null)
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun comparesMicrophoneCaptureRates() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("microphoneCaptureRates") == "true")
