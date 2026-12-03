@@ -3270,11 +3270,8 @@ class FloatingDictationPowerInstrumentedTest {
             } else if (batchRouteOnly) {
                 recordBatchRoute()
             } else if (continuousBilingual) {
-                val rate = AudioCapture.SAMPLE_RATE
                 val (english, czech) = continuousBilingualFixtures(context)
-                val probeInterior = auditArguments.getString("continuousBilingualInteriorProbe") == "true"
                 val expectedChoice = RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)), null)
-                val recognition = DictationRecognition(context)
                 for (czechFirst in listOf(false, true)) {
                     val order = if (czechFirst) "cs_en" else "en_cs"
                     val playback = if (czechFirst) czech + english else english + czech
@@ -3299,32 +3296,7 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                     val (choice, audio) = withTimeout(5_000) { capture.await() }
                     check(choice == expectedChoice)
-                    DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
-                        recognition.nativeWork.withLock {
-                            files.verify(choice.model)
-                            recognition.openSpeechModel(choice).use { engine ->
-                                val replay = engine.transcribe(audio.samples, splitOrukeetAtPauses = true,
-                                    span = audio.bounds.audio).text.wordsOnly()
-                                check(replay == committed) { "The editor and exact microphone replay differ" }
-                                val withoutRecovery = engine.transcribe(audio.samples, splitOrukeetAtPauses = true,
-                                    recoverOrukeetOmissions = false, span = audio.bounds.audio).text.wordsOnly()
-                                val digital = engine.transcribe(SpeechGate().trim(playback, rate)).text.wordsOnly()
-                                Log.i("SeliaSpeakQA", "continuous_overlay order=$order microphone=${!replayRoutingAudio} " +
-                                    "digital_edits=${wordEdits(reference, digital)} " +
-                                    "without_recovery_edits=${wordEdits(reference, withoutRecovery)} " +
-                                    "editor_edits=${wordEdits(reference, committed)} undo_restored=true editor_matches=true")
-                                if (probeInterior) {
-                                    val span = audio.bounds.audio
-                                    val oldText = engine.transcribe(audio.samples, splitOrukeetAtPauses = true,
-                                        span = span, recoverOrukeetInterior = false).text.wordsOnly()
-                                    val zeroEdges = audio.samples[span.first] == 0f && audio.samples[span.last] == 0f
-                                    Log.i("SeliaSpeakQA", "continuous_interior order=$order microphone=${!replayRoutingAudio} " +
-                                        "zero_edges=$zeroEdges changed_words=${oldText != replay} " +
-                                        "baseline_edits=${wordEdits(reference, oldText)} current_edits=${wordEdits(reference, replay)}")
-                                }
-                            }
-                        }
-                    }
+                    auditContinuousBilingual(context, choice, audio, playback, reference, committed, order, !replayRoutingAudio)
                 }
                 check(routedMismatches.isEmpty()) { "Continuous bilingual transcription failed for $routedMismatches" }
             } else if (reverseRouteChange) {
@@ -3533,6 +3505,41 @@ class FloatingDictationPowerInstrumentedTest {
         }
     }
 
+    private suspend fun auditContinuousBilingual(
+        context: Context, choice: RecognitionChoice, audio: CapturedSpeech, playback: FloatArray,
+        reference: String, committed: String, order: String, microphone: Boolean,
+    ) {
+        val arguments = InstrumentationRegistry.getArguments()
+        val recognition = DictationRecognition(context)
+        DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+            recognition.nativeWork.withLock {
+                files.verify(choice.model)
+                recognition.openSpeechModel(choice).use { engine ->
+                    val span = orukeetDecodeSpan(audio)
+                    var recovery = "none"
+                    val replay = engine.transcribe(audio.samples, splitOrukeetAtPauses = true,
+                        span = span, onOrukeetRecoveryForTest = { recovery = it }).text.wordsOnly()
+                    check(replay == committed) { "The editor and exact microphone replay differ" }
+                    val withoutRecovery = engine.transcribe(audio.samples, splitOrukeetAtPauses = true,
+                        recoverOrukeetOmissions = false, span = span).text.wordsOnly()
+                    val digital = engine.transcribe(SpeechGate().trim(playback, AudioCapture.SAMPLE_RATE)).text.wordsOnly()
+                    Log.i("SeliaSpeakQA", "continuous_overlay order=$order microphone=$microphone " +
+                        "digital_edits=${wordEdits(reference, digital)} recovery=$recovery " +
+                        "without_recovery_edits=${wordEdits(reference, withoutRecovery)} " +
+                        "editor_edits=${wordEdits(reference, committed)} undo_restored=true editor_matches=true")
+                    if (arguments.getString("continuousBilingualInteriorProbe") == "true") {
+                        val oldText = engine.transcribe(audio.samples, splitOrukeetAtPauses = true,
+                            span = span, recoverOrukeetInterior = false).text.wordsOnly()
+                        val zeroEdges = audio.samples[span.first] == 0f && audio.samples[span.last] == 0f
+                        Log.i("SeliaSpeakQA", "continuous_interior order=$order microphone=$microphone " +
+                            "zero_edges=$zeroEdges changed_words=${oldText != replay} " +
+                            "baseline_edits=${wordEdits(reference, oldText)} current_edits=${wordEdits(reference, replay)}")
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun auditRoutedCzechEnding(
         context: Context,
         round: Int,
@@ -3606,9 +3613,11 @@ class FloatingDictationPowerInstrumentedTest {
                         val split = name != "unsplit"
                         val tolerateClicks = name != "strict_pauses"
                         var decodes = 0
+                        var recovery = "none"
                         val words = recognizer.transcribe(samples, splitOrukeetAtPauses = split,
                             tolerateOrukeetClicks = tolerateClicks, recoverOrukeetOmissions = split && name != "no_recovery",
-                            span = range, onDecodeForTest = { decodes++ }).text.wordsOnly()
+                            span = range,
+                            onOrukeetRecoveryForTest = { recovery = it }, onDecodeForTest = { decodes++ }).text.wordsOnly()
                         val segments = if (split && model.id == ModelCatalog.ORUKEET_MODEL_ID) {
                             orukeetRanges(samples, tolerateClicks, range).count()
                         } else null
@@ -3616,7 +3625,7 @@ class FloatingDictationPowerInstrumentedTest {
                         val matchesEnding = words.substringAfterLast(' ') == reference.substringAfterLast(' ')
                         Log.i("SeliaSpeakQA", "routed_czech_ending model=${model.id} round=$round mode=$name " +
                             "first=${range.first} end=${range.last + 1} samples=${pcm.size} " +
-                            "words=${words.split(' ').count(String::isNotEmpty)} segments=$segments decodes=$decodes " +
+                            "words=${words.split(' ').count(String::isNotEmpty)} segments=$segments decodes=$decodes recovery=$recovery " +
                             "first_three_match=${words.startsWith("$opening ")} " +
                             "edits=${wordEdits(reference, words)} last_word_matches=$matchesEnding " +
                             "ending_matches=${words.endsWith(" $ending")} " +

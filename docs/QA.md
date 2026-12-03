@@ -10035,6 +10035,24 @@ and `fb5c5155b11029e9c53103f85e22193423c8f749bf8f9392d4c21f0f8f11c19f`.
 Install Parakeet TDT v3 and use the [editor replay command](#replaying-the-exact-audio-from-the-routed-editor) with
 `-e routedCzechReplayModel parakeet-tdt-v3-int8`.
 
+#### Which Orukeet recovery added text
+
+Two acoustic bilingual captures on the offline Huawei reproduced the editor
+text when replayed with the production span. Both directions had 2 word edits
+with the current recovery and 11 edits with recovery disabled. Undo restored
+text and caret in both directions. The English-to-Czech capture used ending
+recovery and still missed the last word, so the accuracy test failed. The
+Czech-to-English capture used opening recovery. A stricter Silero check for
+opening recovery (six consecutive windows at 0.90 confidence) produced the
+same words in both captures. These results leave the current thresholds in use.
+
+The separate routed check failed before decoding. The initial English preview
+was classified as Turkish and the retry as Portuguese. With the preview audit
+enabled, the Czech capture was classified as Welsh before and after Stop,
+including the four- and eight-second retries. The editor stayed unchanged.
+Neither run reached the comparison for extra words on routed Czech speech.
+All three runs used speaker playback, with USB connected and no default network.
+
 #### Shortening or silencing the same captured ending
 
 The Preview 62 source build at `6b9dc78` repeated the editor test on the

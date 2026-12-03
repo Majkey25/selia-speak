@@ -233,6 +233,7 @@ class LocalRecognizer internal constructor(
         span: IntRange = samples.indices,
         recoverOrukeetInterior: Boolean = true,
         rememberOrukeetPreview: Boolean = false,
+        onOrukeetRecoveryForTest: ((String) -> Unit)? = null,
         onDecodeForTest: (() -> Unit)? = null,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
@@ -347,6 +348,7 @@ class LocalRecognizer internal constructor(
                         val missing = orukeetUntranscribedEdge(segment, result, allowPrefix = range == span)
                         if (missing == null && range == span && recoverOrukeetInterior && splitOrukeetAtPauses) {
                             recoverInterior(segment, result, part)?.let { repaired ->
+                                if (BuildConfig.DEBUG) onOrukeetRecoveryForTest?.invoke("interior")
                                 return@synchronized RecognitionResult(
                                     repaired,
                                     detectedLanguage ?: result.lang.takeIf { it in spec.languages },
@@ -372,7 +374,10 @@ class LocalRecognizer internal constructor(
                 if (detectedLanguage == null) detectedLanguage = result.lang.takeIf { it in spec.languages }
             }
             recoveredText?.let { (offset, recovered) ->
-                if (recovered.length <= MAX_TRANSCRIPT_CHARS - text.length) text.insert(offset, recovered)
+                if (recovered.length <= MAX_TRANSCRIPT_CHARS - text.length) {
+                    text.insert(offset, recovered)
+                    if (BuildConfig.DEBUG) onOrukeetRecoveryForTest?.invoke(if (offset == 0) "opening" else "ending")
+                }
             }
             RecognitionResult(text.toString(), detectedLanguage)
         }
