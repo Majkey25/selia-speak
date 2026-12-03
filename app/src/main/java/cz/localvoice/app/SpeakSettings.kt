@@ -162,6 +162,26 @@ object SpeakSettings {
             }
         }
 
+    internal fun useCatalogModelDirectly(
+        context: Context, displayed: SpeakConfig, model: ModelSpec, language: String?,
+    ): SpeakConfig = editStoredConfig(context) { saved ->
+        require(model.role == ModelRole.ASR)
+        if (saved != displayed || !saved.routingEnabled || CloudSettings(context).active(CloudTask.TRANSCRIPTION) != null ||
+            !ModelRepository(context).isInstalled(model)) {
+            throw DictationSettingsChangedException()
+        }
+        // Pin an implicit fallback before changing which model is the default.
+        val switchingDefault = saved.usesDefaultRoutingFallback && saved.activeModelId != model.id
+        val previousFallback = automaticFallbackModel(saved)
+        val fallback = if (switchingDefault) previousFallback?.id else saved.routingFallbackModelId
+        // A previously unusable implicit fallback must not become active just from switching modes.
+        val newImplicitFallback = switchingDefault && previousFallback == null && model.autoLanguage
+        saved.withSpeechModel(model, language ?: suggestedModelLanguage(model, saved.language), routingEnabled = false)
+            .copy(routingFallbackModelId = fallback,
+                routingAutomaticFallback = saved.routingAutomaticFallback && !newImplicitFallback,
+                routingFallbackOnLanguageChange = saved.routingFallbackOnLanguageChange && !newImplicitFallback)
+    }
+
     internal fun editRoutes(
         context: Context,
         additions: Map<String, String> = emptyMap(),
@@ -344,7 +364,9 @@ object SpeakSettings {
             }
         val fallbackId = config.routingFallbackModelId
         val fallbackChanged = (fallbackId ?: config.activeModelId) != (saved.routingFallbackModelId ?: saved.activeModelId)
-        if (fallbackId != null && fallbackId != saved.routingFallbackModelId ||
+        val preservingFallback = saved.routingEnabled && !config.routingEnabled && saved.usesDefaultRoutingFallback &&
+            !fallbackChanged
+        if (fallbackId != null && fallbackId != saved.routingFallbackModelId && !preservingFallback ||
             (config.routingEnabled || fallbackId != null) && config.routingAutomaticFallback &&
             (fallbackChanged || !saved.routingAutomaticFallback)) {
             check(automaticFallbackModel(config)?.let(repository::isInstalled) == true) {

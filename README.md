@@ -91,6 +91,11 @@ Advanced settings are collapsed by default:
   Zipformer for English when installed. It keeps your compatible detector
   or prefers installed VoxLingua. Turn on language routing to use the
   assignments per recording.
+* With routing on, **Set default** changes the default model while your
+  language routes still handle dictation. **Use without language routing**
+  selects an installed model for direct dictation. Turn routing back on in
+  Advanced settings to use the saved detector and routes. If the previous
+  default served as the fallback, Selia keeps that model as the fallback.
 * **Czech and English in one recording** selects Orukeet in automatic language
   mode after you confirm. It turns off language routing. Turn routing back on
   to use your saved assignments again. If Orukeet is missing, the action searches

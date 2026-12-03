@@ -194,6 +194,8 @@
     <string name="action_for_subject">%1$s, %2$s</string>
     <string name="selected">Selected</string>
     <string name="select_model">Select</string>
+    <string name="select_default_model">Set default</string>
+    <string name="use_model_directly">Use without language routing</string>
     <string name="stop_using_model">Stop using this model</string>
     <string name="remove_model">Remove</string>
     <string name="model_in_use">This model is selected or used by a language route. Stop using it before removing it.</string>

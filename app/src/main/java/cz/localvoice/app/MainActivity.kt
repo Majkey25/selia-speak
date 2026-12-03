@@ -347,14 +347,17 @@ class MainActivity : ComponentActivity() {
         refreshLibrary()
     }
 
-    private fun chooseModel(model: ModelSpec) {
+    private fun chooseModel(model: ModelSpec, direct: Boolean = false) {
+        val displayed = config
+        fun select(language: String?) = persist {
+            if (direct) SpeakSettings.useCatalogModelDirectly(this, displayed, model, language)
+            else SpeakSettings.selectCatalogModel(this, model, language)
+        }
         if (model.role == ModelRole.ASR && !model.autoLanguage &&
-            SpeakSettings.suggestedModelLanguage(model, config.language) == null) {
-            languageRequest = LanguageRequest(model.languages, null, false) { language ->
-                persist { SpeakSettings.selectCatalogModel(this, model, language) }
-            }
+            SpeakSettings.suggestedModelLanguage(model, displayed.language) == null) {
+            languageRequest = LanguageRequest(model.languages, null, false, onPick = ::select)
         } else {
-            persist { SpeakSettings.selectCatalogModel(this, model) }
+            select(null)
         }
     }
 
@@ -1456,7 +1459,13 @@ class MainActivity : ComponentActivity() {
                     ActionLabel(R.string.cancel_download, model.name, R.drawable.ic_close)
                 }
             } else if (installed) {
-                val selectLabel = if (selected) R.string.selected else R.string.select_model
+                val routedDefault = model.role == ModelRole.ASR && config.routingEnabled
+                val selectLabel = when {
+                    routedDefault && selected -> R.string.default_speech_model
+                    routedDefault -> R.string.select_default_model
+                    selected -> R.string.selected
+                    else -> R.string.select_model
+                }
                 val select: @Composable (Modifier) -> Unit = { modifier ->
                     Button(onClick = { chooseModel(model) }, enabled = !selected && !settingsBusy && memoryFits,
                         modifier = modifier.heightIn(min = 48.dp)) {
@@ -1485,6 +1494,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (model.role == ModelRole.ASR) {
+                    if (routedDefault && CloudTask.TRANSCRIPTION !in cloudProfiles) {
+                        OutlinedButton(onClick = { chooseModel(model, direct = true) },
+                            enabled = memoryFits && !settingsBusy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            ActionLabel(R.string.use_model_directly, model.name, R.drawable.ic_mic)
+                        }
+                    }
                     val focus = LocalFocusManager.current
                     val keyboard = LocalSoftwareKeyboardController.current
                     OutlinedButton(

@@ -672,6 +672,58 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun usingACatalogModelDirectlyPreservesThePreviousRoutingFallback() {
+        val english = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        listOf(english.id, detector).forEach(::markModelInstalled)
+        val fallbackMarker = markModelInstalled(orukeet)
+        val routed = SpeakConfig(activeModelId = orukeet, enabled = true, routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("en" to english.id), routingAutomaticFallback = true)
+        SpeakSettings.save(context, routed)
+        val direct = routed.copy(activeModelId = english.id, language = "en", routingEnabled = false,
+            routingFallbackModelId = orukeet)
+        val first = SpeakSettings.useCatalogModelDirectly(context, routed, english, null)
+        assertEquals(direct, first)
+        assertEquals(direct.copy(routingEnabled = true), SpeakSettings.setRoutingEnabled(context, true))
+        assertEquals(orukeet, SpeakSettings.selectRecognition(SpeakSettings.load(context), "cs", setOf(orukeet, english.id)).model.id)
+
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.useCatalogModelDirectly(context, routed, english, null) }
+        val paused = routed.copy(enabled = false)
+        SpeakSettings.save(context, paused)
+        assertTrue(fallbackMarker.delete())
+        assertFailsWith<DictationSettingsChangedException> {
+            SpeakSettings.useCatalogModelDirectly(context, paused, checkNotNull(ModelCatalog.byId(orukeet)), null)
+        }
+        assertEquals(paused, SpeakSettings.load(context))
+        assertEquals(direct.copy(enabled = false), SpeakSettings.useCatalogModelDirectly(context, paused, english, null))
+        assertEquals(direct.copy(enabled = false), SpeakSettings.load(context))
+    }
+
+    @Test
+    fun aDirectSwitchDoesNotMakeAnUnusableImplicitFallbackActive() {
+        val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val english = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        listOf(orukeet.id, english.id, detector).forEach(::markModelInstalled)
+        val routed = SpeakConfig(activeModelId = orukeet.id, enabled = true, routingEnabled = true,
+            detectorModelId = detector, routes = mapOf("en" to english.id), routingAutomaticFallback = true)
+        SpeakSettings.save(context, routed)
+        SpeakSettings.setRoutingEnabled(context, false)
+        SpeakSettings.selectCatalogModel(context, english)
+        val unavailable = SpeakSettings.setRoutingEnabled(context, true)
+        assertEquals(null, SpeakSettings.automaticFallbackModel(unavailable))
+
+        val direct = SpeakSettings.useCatalogModelDirectly(context, unavailable, orukeet, null)
+        assertEquals(unavailable.copy(activeModelId = orukeet.id, language = null, routingEnabled = false,
+            routingAutomaticFallback = false), direct)
+        val restored = SpeakSettings.setRoutingEnabled(context, true)
+        assertFailsWith<MissingLanguageRouteException> {
+            SpeakSettings.selectRecognition(restored, "cs", setOf(orukeet.id, english.id))
+        }
+    }
+
+    @Test
     fun missingSavedRouteAllowsPausingAndDisablingRoutingButBlocksActivation() {
         markModelInstalled("whisper-tiny-int8")
         markModelInstalled("whisper-tiny-lid")

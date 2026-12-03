@@ -227,7 +227,9 @@ class DashboardInstrumentedTest {
         val acoustic = args.getString("manualModelsMicrophone") == "true"
         val afterWord = args.getString("manualModelsAfterWord") == "true"
         val auditOrukeet = args.getString("manualModelsOrukeetAudit") == "true"
+        val fromRouting = args.getString("manualModelsFromRouting") == "true"
         require(!auditOrukeet || acoustic)
+        require(!fromRouting || !auditOrukeet)
         val rounds = args.getString("manualModelsAuditRounds", "1").toInt()
         require(rounds in 1..3 && (rounds == 1 || auditOrukeet))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -250,18 +252,38 @@ class DashboardInstrumentedTest {
         val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra(ExternalEditorActivity.APPEND_TO_WORD, afterWord)
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID.takeIf { fromRouting }
+        val routed = detector?.let {
+            check(repository.isInstalled(checkNotNull(ModelCatalog.byId(it)))) { "Install VoxLingua" }
+            val orukeet = models.first().id
+            SpeakConfig(activeModelId = orukeet, enabled = true, routingEnabled = true, detectorModelId = it,
+                routes = mapOf("cs" to orukeet, "en" to orukeet), routingAutomaticFallback = true)
+        }
         try {
-            SpeakSettings.save(context, SpeakConfig(activeModelId = models.last().id, language = "en", enabled = true))
+            SpeakSettings.save(context, routed ?: SpeakConfig(activeModelId = models.last().id, language = "en", enabled = true))
             ui.activityRule.scenario.recreate()
             openDashboard()
-            openLibrary()
+            if (routed == null) openLibrary()
+            else ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().performClick()
             val mismatches = mutableListOf<Throwable>()
-            val selections = List(rounds * models.size + 1) { models[it % models.size] }
+            val selections = if (fromRouting) models.reversed() else List(rounds * models.size + 1) { models[it % models.size] }
             for ((take, model) in selections.withIndex()) {
-                selectInstalledModel(model)
-                ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == model.id }
-                val selected = SpeakSettings.load(context)
-                check(selected.enabled && !selected.routingEnabled && !selected.semanticEnabled)
+                val restoreRoutes = routed != null && take > 0
+                if (routed != null) {
+                    val direct = routed.copy(activeModelId = models.last().id, language = "en", routingEnabled = false,
+                        routingFallbackModelId = models.first().id)
+                    if (restoreRoutes) {
+                        backFromLibrary()
+                        expandAdvanced()
+                        ui.onNodeWithText(text(R.string.enable_routing)).performScrollTo().performClick()
+                    } else selectInstalledModel(model, R.string.use_model_directly)
+                    waitForSavedConfig(direct.copy(routingEnabled = restoreRoutes))
+                } else {
+                    selectInstalledModel(model)
+                    ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == model.id }
+                    val selected = SpeakSettings.load(context)
+                    check(selected.enabled && !selected.routingEnabled && !selected.semanticEnabled)
+                }
                 context.startActivity(editor)
                 val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
                 val info = automation.serviceInfo
@@ -273,7 +295,7 @@ class DashboardInstrumentedTest {
                     Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service take=${take + 1} model=${model.id}")
                     runBlocking(Dispatchers.Default) {
                         exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord,
-                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID)
+                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID, detector.takeIf { restoreRoutes })
                     }
                 } catch (failure: ComparisonFailure) {
                     if (!auditOrukeet || rounds == 1) throw failure
@@ -297,7 +319,7 @@ class DashboardInstrumentedTest {
 
     private suspend fun exerciseExternalModel(
         automation: UiAutomation, context: Context, owner: String, model: ModelSpec, audio: FloatArray,
-        acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean,
+        acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean, detector: String?,
     ) {
         val start = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
@@ -307,7 +329,9 @@ class DashboardInstrumentedTest {
             field.textSelectionStart == caret && field.textSelectionEnd == caret
         val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorMatches = ::restored)
         val verified = ConcurrentLinkedQueue<String>()
-        val observe: (ModelSpec, Boolean) -> Unit = { spec, _ -> if (spec.role == ModelRole.ASR) verified.add(spec.id) }
+        val observe: (ModelSpec, Boolean) -> Unit = { spec, _ ->
+            if (spec.role == ModelRole.ASR || spec.role == ModelRole.LANGUAGE_DETECTOR) verified.add(spec.id)
+        }
         val pcm = publicFixturePcm16(audio)
         val finished = CompletableDeferred<Unit>()
         var offset = 0
@@ -346,14 +370,14 @@ class DashboardInstrumentedTest {
             val words = actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly()
             assertEquals(actual.length - suffix.length, selectionStart)
             assertEquals(selectionStart, selectionEnd)
-            assertEquals("Verified ASR files during this recording", setOf(model.id), verified.toSet())
+            assertEquals("Verified speech and detector files during this recording", setOfNotNull(model.id, detector), verified.toSet())
             if (captured != null) {
                 val (choice, speech) = withTimeout(1_000) { captured.await() }
                 assertEquals(model, choice.model)
                 auditManualOrukeet(context, choice, speech, words)
             }
             assertEquals(ENGLISH_REFERENCE.wordsOnly(), words)
-            Log.i("SeliaSpeakQA", "manual_external model=${model.id} acoustic=$acoustic after_word=$afterWord words=17 undo=true")
+            Log.i("SeliaSpeakQA", "manual_external model=${model.id} detector=$detector acoustic=$acoustic after_word=$afterWord words=17 undo=true")
         } finally {
             VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)
             if (captured != null) DictationRecognition.observeBatchAudioForTest = null
@@ -1095,9 +1119,9 @@ class DashboardInstrumentedTest {
         }
     }
 
-    private fun selectInstalledModel(model: ModelSpec) {
+    private fun selectInstalledModel(model: ModelSpec, label: Int = R.string.select_model) {
         ui.onNode(hasScrollToIndexAction()).performScrollToKey(model.id)
-        val action = ui.activity.getString(R.string.action_for_subject, text(R.string.select_model), model.name)
+        val action = ui.activity.getString(R.string.action_for_subject, text(label), model.name)
         ui.onNodeWithContentDescription(action).performScrollTo().performClick()
     }
 

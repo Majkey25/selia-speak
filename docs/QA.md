@@ -8189,6 +8189,38 @@ Undo. This run used the same public English clip, Gboard and USB power.
 adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsAfterWord true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Using a catalog model directly and restoring language routing
+
+On the offline Huawei YAL-L21, the Models screen started with routing enabled.
+VoxLingua assigned Czech and English to Orukeet, and Orukeet was also the
+implicit fallback. The test chose **Use without language routing** on English
+Zipformer. The saved setting disabled routing and kept Orukeet as the fallback.
+The floating microphone then verified only Zipformer and inserted all 17 English
+reference words into a separate app's editor.
+
+The test returned to Advanced settings and turned routing back on. VoxLingua
+identified English and the original route selected Orukeet. The direct default
+remained Zipformer, and the detector, routes and fallback were still saved. The
+editor again received all 17 words. Undo restored the exact field and caret after
+both dictations. The Huawei used its speaker at 10 of 15, its hardware microphone,
+and USB power. The instrumentation completed the two dictations in 18.790 s.
+
+The ordinary Models selection check separately replayed pinned PCM for
+Orukeet, Zipformer and Orukeet with routing off. All three inserted the exact
+expected words and passed Undo. The two device runs restored and verified the
+original APKs, dictation settings, Wi-Fi, volume and accessibility settings.
+JVM checks also cover a stale selection, an unavailable selected model, a
+missing previous fallback, and leaving a previously unusable fallback inactive.
+All 267 JVM tests, Android lint, and debug, test and release assembly passed.
+
+Use the [existing editor setup](#selecting-models-and-dictating-in-a-separate-app),
+with VoxLingua also installed. This check uses the pinned English fixture for
+both recordings and verifies restoration of the saved Czech assignment.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsFromRouting true -e manualModelsAfterWord true -e manualModelsMicrophone true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Switching back to a previously used model
 
 On the Huawei YAL-L21, the test selected Orukeet, Zipformer, then Orukeet
