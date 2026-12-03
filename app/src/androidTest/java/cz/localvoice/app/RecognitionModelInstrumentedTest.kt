@@ -2467,7 +2467,9 @@ class RecognitionModelInstrumentedTest {
 
     @Test
     fun orukeetRecoversAnOmittedClauseWithoutAnInsertedPause() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetTailRecovery") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("orukeetTailRecovery") == "true")
+        val acousticEvidence = arguments.getString("orukeetTailAcousticEvidence") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         val repository = ModelRepository(context)
@@ -2489,6 +2491,16 @@ class RecognitionModelInstrumentedTest {
         val audio = trimToActiveFrames(czech) + trimToActiveFrames(english)
         val reference = ("Na pyramidy se promítají různé scény, jednotlivé pyramidy jsou postupně osvětlovány. " +
             "These are sometimes crowded family beaches with a good range of shops lining the shore. Swimming is safe.").wordsOnly()
+        val captures = if (acousticEvidence) {
+            val playback = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+                for (index in indices) this[index] *= CZECH_LOOPBACK_GAIN
+            }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                listOf(0L, 800L, 1_600L, 3_200L, 6_400L).map { hold ->
+                    hold to recordPublicFixture(context, playback, quietHoldMs = hold)
+                }
+            }
+        } else emptyList()
         val editsByMode = mutableMapOf<Boolean, Int>()
         checkNotNull(repository.acquireVerified(model)).use {
             LocalRecognizer(context, model, null).use { recognizer ->
@@ -2510,6 +2522,55 @@ class RecognitionModelInstrumentedTest {
                     val edits = wordEdits(reference, actual.text.wordsOnly())
                     assertEquals(editsByMode.getOrPut(recover) { edits }, edits)
                     Log.i("SeliaSpeakQA", "orukeet_omitted_clause recover=$recover edits=$edits decode_ms=$elapsed cpu_ms=$cpuMs")
+                }
+                if (acousticEvidence) {
+                    suspend fun compareEnding(name: String, pcm: FloatArray, span: IntRange, expected: String): Boolean {
+                        var ending: Pair<IntRange, String>? = null
+                        val primary = recognizer.transcribe(pcm, splitOrukeetAtPauses = true,
+                            recoverOrukeetOmissions = false, span = span).text.wordsOnly()
+                        val recovered = recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = span,
+                            onOrukeetEndingForTest = { range, text -> ending = range to text }).text.wordsOnly()
+                        val (retryRange, retry) = ending ?: run {
+                            Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=false " +
+                                "span_first=${span.first} span_end=${span.last + 1} pcm_samples=${pcm.size} " +
+                                "primary_edits=${wordEdits(expected, primary)} final_edits=${wordEdits(expected, recovered)}")
+                            return false
+                        }
+                        if (retry.isBlank()) {
+                            Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=empty " +
+                                "span_first=${span.first} span_end=${span.last + 1} pcm_samples=${pcm.size} " +
+                                "retry_first=${retryRange.first} retry_end=${retryRange.last + 1} " +
+                                "primary_edits=${wordEdits(expected, primary)} final_edits=${wordEdits(expected, recovered)}")
+                            return false
+                        }
+                        val muted = pcm.copyOf().apply { fill(0f, retryRange.first, retryRange.last + 1) }
+                        val masked = recognizer.transcribe(muted, splitOrukeetAtPauses = true,
+                            recoverOrukeetOmissions = false, span = span).text.wordsOnly()
+                        val primaryWords = primary.split(' ').toSet()
+                        val retryWords = retry.wordsOnly().split(' ').filter(String::isNotEmpty)
+                        Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=true " +
+                            "span_first=${span.first} span_end=${span.last + 1} pcm_samples=${pcm.size} " +
+                            "retry_first=${retryRange.first} retry_end=${retryRange.last + 1} " +
+                            "retry_words=${retryWords.size} in_primary=${retryWords.count(primaryWords::contains)} " +
+                            "primary_edits=${wordEdits(expected, primary)} final_edits=${wordEdits(expected, recovered)} " +
+                            "masked_edits=${wordEdits(expected, masked)} changes_from_primary=${wordEdits(primary, masked)}")
+                        return true
+                    }
+                    assertTrue("The omitted English clause must reach the ending comparison",
+                        compareEnding("mixed_control", audio, audio.indices, reference))
+                    val speechGate = SpeechGate()
+                    val czechReference = CZECH_REFERENCE.wordsOnly()
+                    for ((hold, pcm) in captures) {
+                        val name = "mic_hold_$hold"
+                        val bounds = speechGate.findSpeechRange(pcm, rate)
+                        if (bounds == null) {
+                            Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name speech=false")
+                        } else {
+                            val span = orukeetDecodeSpan(CapturedSpeech(pcm, bounds))
+                            compareEnding(name, pcm, span, czechReference)
+                            if (span != pcm.indices) compareEnding("${name}_full", pcm, pcm.indices, czechReference)
+                        }
+                    }
                 }
             }
         }

@@ -236,6 +236,7 @@ class LocalRecognizer internal constructor(
         onOrukeetRecoveryForTest: ((String) -> Unit)? = null,
         onDecodeForTest: (() -> Unit)? = null,
         verifyOrukeetPauseOpening: Boolean = true,
+        onOrukeetEndingForTest: ((IntRange, String) -> Unit)? = null,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
             coroutineContext.ensureActive()
@@ -374,6 +375,9 @@ class LocalRecognizer internal constructor(
                             } catch (_: Exception) {
                                 // The original segment remains usable if the optional decode fails.
                                 ""
+                            }
+                            if (BuildConfig.DEBUG && missing.first != 0) {
+                                onOrukeetEndingForTest?.invoke((range.first + missing.first)..(range.first + missing.last), recovered)
                             }
                             if (recovered.isNotEmpty()) {
                                 recoveredText = if (missing.first == 0) 0 to "$recovered "

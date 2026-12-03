@@ -8713,6 +8713,40 @@ successful bilingual and omitted-clause controls.
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedCzechModel parakeet-tdt-v3-int8 -e routedCzechEndingAudit true -e routedCzechReplayModel orukeet-v0-1-0-int8 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+##### Comparing the exact Orukeet ending retry
+
+On 3 December 2026 the Huawei YAL-L21 ran the [omitted-clause regression](#recovering-an-omitted-orukeet-suffix)
+offline, on USB, and replayed the pinned `files/parakeet-cs.wav` at +10 dB
+through the built-in speaker and microphone. The speaker volume was 10 of 15.
+The probe compares each original capture with and without recovery. When a
+retry returns text, it also sets just those samples to zero in an equal-length
+copy and decodes that copy with recovery off. The log records sample ranges
+and word counts. The captured PCM and recognized text stay in phone memory.
+
+With an 800 ms hold after playback, Orukeet's primary decode of all 202,560
+samples matched all 11 Czech words. Its ending retry decoded samples
+`[149120, 202560)` and appended nine words, none present in the primary
+transcript. Muting the retry interval still produced all 11 correct words in
+the primary decode. The other four captures, with holds of 0, 1,600, 3,200
+and 6,400 ms, had 10, 10, 3 and 11 word edits with recovery on or off on the
+normal speech ranges. The full 3,200 ms capture also triggered an empty retry.
+An earlier run with five immediate stops had one or two word edits per
+capture and produced no nonempty retry.
+
+On the Czech-to-English positive control, the ending retry decoded samples
+`[104320, 200960)` and reduced the edits from 18 to 5. Muting the interval
+left the primary transcript unchanged there too. A successful mask check
+therefore cannot distinguish omitted speech from extra words. The prior
+retry is reproduced for one new microphone capture. The cause within that
+audio and a guard that retains real speech remain unverified.
+
+Stage the same pinned WAVs as the omitted-clause test and include the Czech
+playback fixture to run the microphone comparison. JUnit passed in 118.418 s.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e orukeetTailRecovery true -e orukeetTailAcousticEvidence true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetRecoversAnOmittedClauseWithoutAnInsertedPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ##### Confirming speech before Orukeet's first pause
 
 An audible sound before speech can satisfy the energy threshold and create
