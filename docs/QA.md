@@ -186,6 +186,25 @@ permissions and isolated cloud settings store as in the cloud editor test.
 adb -s DEVICE shell am instrument -w -e cloudOverlay true -e cloudRecovery true -e class cz.localvoice.app.CloudServiceInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Cloud recovery with an unavailable default fallback
+
+The Preview 86 source build ran the same three recovery scenarios on the
+offline Huawei with the pinned PCM replay. In the two scenarios with local
+recovery available, the test configured VoxLingua with a Zipformer route for
+English and hid the default Orukeet fallback's readiness marker. After the
+simulated 429, accepting local recovery used Zipformer, inserted all 17 reference
+words, and restored the original editor text and selection on Undo. Cancel
+and the cloud-only control kept the editor unchanged. Each scenario asserted
+one simulated handshake after Stop and no cloud cleanup request. This covers
+the failure before audio transfer with a substituted transport.
+Both runs passed, in 22.597 and 22.857 seconds. The second run verified
+restoration of the Android settings, app preferences, model marker and APKs.
+
+Also install VoxLingua and Orukeet and add `-e missingImplicitFallback true`
+to the command above. The debug APK and instrumentation APK SHA-256 values
+were `3deca8109059c95a35b3ecbb6b04861759cf74eb36c50c58a56072bfec206432` and
+`2ef87636de136db1d8cb109d8d9bf9112b62e565db2791580e9639bd7be07c06`.
+
 ## Baseline
 
 On 12 November 2026, inherited Local Voice revision

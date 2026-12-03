@@ -46,7 +46,9 @@ class CloudServiceInstrumentedTest {
         assumeTrue(arguments.getString("cloudOverlay") == "true")
         val recoverCloudSpeech = arguments.getString("cloudRecovery") == "true"
         val retryUnmatched = arguments.getString("cloudUnmatchedRoute") == "true"
+        val missingImplicitFallback = arguments.getString("missingImplicitFallback") == "true"
         require(!(recoverCloudSpeech && retryUnmatched))
+        require(!missingImplicitFallback || recoverCloudSpeech)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val settings = CloudSettings(context)
@@ -183,6 +185,7 @@ class CloudServiceInstrumentedTest {
             info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             automation.serviceInfo = info
             context.startActivity(intent)
+            Log.i("SeliaCloudQA", "waiting_for_service")
             automation.awaitControl(start, 120_000L)
             check(field().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, original)
@@ -195,6 +198,15 @@ class CloudServiceInstrumentedTest {
             val local = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
             val repository = ModelRepository(context)
             val localInstalled = repository.isInstalled(local)
+            val fallback = if (missingImplicitFallback) {
+                checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)).also {
+                    check(repository.isInstalled(it)) { "Install Orukeet for the missing fallback check" }
+                }
+            } else null
+            val recoveryConfig = fallback?.let {
+                SpeakConfig(activeModelId = it.id, enabled = true, routingEnabled = true, routingAutomaticFallback = true,
+                    detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to local.id))
+            }
             val both = CloudTask.entries.toSet()
             val unmatchedConfig = if (retryUnmatched) {
                 val batch = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
@@ -235,7 +247,8 @@ class CloudServiceInstrumentedTest {
                     shareLanguage = review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE)
                 save(CloudTask.TRANSCRIPTION, cloudSpeech, review)
                 if (!cloudSpeech || onDevice || review == Review.CANCEL_RECOVERY) {
-                    SpeakSettings.save(context, unmatchedConfig ?: SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
+                    SpeakSettings.save(context, unmatchedConfig ?: recoveryConfig ?:
+                        SpeakConfig(activeModelId = local.id, language = "en", enabled = true))
                 }
                 var offset = 0
                 val delivered = CompletableDeferred<Unit>()
@@ -248,7 +261,11 @@ class CloudServiceInstrumentedTest {
                 }
                 check(VoiceAccessibilityService.nextCloudTransportForTest.compareAndSet(null, transport))
                 check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
+                var readiness: AutoCloseable? = null
                 try {
+                    if (fallback != null && review != Review.NO_LOCAL_MODEL) {
+                        readiness = temporarilyHideModelReadiness(context, fallback)
+                    }
                     automation.tap(automation.awaitControl(start, without = undo, editorMatches = ::restored))
                     withTimeout(30_000) { delivered.await() }
                     val stop = automation.awaitControl(finish, editorMatches = ::restored)
@@ -354,6 +371,7 @@ class CloudServiceInstrumentedTest {
                     automation.tap(inserted)
                     automation.awaitControl(start, without = undo, editorMatches = ::restored)
                     if (unmatchedConfig != null) check(SpeakSettings.load(context) == unmatchedConfig)
+                    if (recoveryConfig != null) check(SpeakSettings.load(context) == recoveryConfig)
                     Log.i("SeliaCloudQA", "passed review=$review tasks=$stagesEnabled")
                     paths.clear()
                     cleanInputs.clear()
@@ -361,6 +379,7 @@ class CloudServiceInstrumentedTest {
                 } finally {
                     VoiceAccessibilityService.nextCloudTransportForTest.compareAndSet(transport, null)
                     VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
+                    readiness?.close()
                 }
             }
         } finally {
