@@ -32,13 +32,26 @@ class AudioChunksTest {
     @Test
     fun parakeetSplitsLongAudioAtAQuietWindowAndLeavesShortClipsWhole() {
         val second = AudioCapture.SAMPLE_RATE
-        val samples = FloatArray(second * 27) { 0.1f }
+        val samples = FloatArray(second * 27).apply { fillActivity(0, size) }
         val silenceStart = second * 16
         val silenceEnd = silenceStart + second / 50
         samples.fill(0f, silenceStart, silenceEnd)
         val split = (silenceStart + silenceEnd) / 2
         assertEquals(listOf(0 until split, split until samples.size), parakeetRanges(samples).toList())
         assertEquals(listOf(0 until second), parakeetRanges(FloatArray(second)).toList())
+    }
+
+    @Test
+    fun parakeetKeepsThePauseWhenItsDcOffsetExceedsVoicedFrameEnergy() {
+        val second = AudioCapture.SAMPLE_RATE
+        val frame = second / 50
+        val pause = second * 16
+        val samples = FloatArray(second * 27) { if (it % 2 == 0) 0.01f else -0.01f }
+        val split = pause + frame / 2
+        for (bias in listOf(0f, 0.03f, -0.03f)) {
+            samples.fill(bias, pause, pause + frame)
+            assertEquals(listOf(0 until split, split until samples.size), parakeetRanges(samples).toList())
+        }
     }
 
     @Test

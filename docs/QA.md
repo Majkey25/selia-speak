@@ -3313,6 +3313,41 @@ with no default network. It skipped the microphone, detector and editor.
 adb -s DEVICE shell am instrument -w -e orukeetThreadProbe true -e orukeetHandoffThreads true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetCpuThreadComparison' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Long Parakeet dictation with a biased pause
+
+The duration-limited chunker now ranks candidate frames by energy around
+their own mean. The JVM regression places a constant offset of either
+sign in a known quiet frame. The old chunker picked a voiced frame at
+sample 319,840. The candidate kept the split at sample 256,160.
+
+On the offline Huawei YAL-L21, the paired native Parakeet v3 probe joined
+four English passages and the pinned Czech passage, with an 800 ms pause
+between languages. It added either no offset or a constant offset of
+±0.03125 of full scale to the pause. The input, model files and search
+settings matched between builds. With either offset the old build chose
+14.310 s, before the pause at 16.140 to 16.940 s, and made eight word edits.
+The candidate chose 16.930 s and matched all 79 reference words for all
+three inputs. The no-offset control also matched all words on the old build.
+The paired test APK SHA-256 was
+`460e7fb5d30cfa99a8a192d1691c1d0f6ee0beaaa7a6c64bdfe533d19dfb0097`.
+The original and candidate app APK SHA-256 values were
+`774459f0cbf6f72aa0d3d3862eb42b605a680e03b2eab780579c91f83bf4f201`
+and `62f909331d5ca320631456d310e2cd937c6603ee2f6b274b5aa59dc1da7d7574`.
+
+The follow-up required exact word matches for all three Parakeet inputs
+and ran the Orukeet constant-offset regression. In both language orders,
+Orukeet found the same split with and without the offset and made one edit
+in 28 words in each case. Both instrumented tests passed in 27.050 s.
+The final test APK SHA-256 was
+`1e861545d3f6ba600be7d9c3dd5e777fdf46340bf8c0d4412fa2c4615e7593e8`.
+All 255 JVM tests, Android lint, and debug, test and release assembly passed.
+This was a native test with constructed digital input on USB. The original
+APKs, dictation preferences and network settings were restored.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetBiasedPause true -e orukeetOffsetProbe true -e class 'cz.localvoice.app.RecognitionModelInstrumentedTest#keepsTheParakeetBilingualSplitInsideABiasedPause,cz.localvoice.app.RecognitionModelInstrumentedTest#orukeetKeepsTheBilingualPauseWithAConstantSignalOffset' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Orukeet switches languages across a pause
 
 On Huawei YAL-L21 (Android 10, USB powered), both versions used the same

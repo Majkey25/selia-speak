@@ -1680,6 +1680,49 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun keepsTheParakeetBilingualSplitInsideABiasedPause() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetBiasedPause") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val english = gate.trim(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256), rate)
+        val czech = gate.trim(pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256), rate)
+        val gap = FloatArray(rate / 4)
+        val opening = english + gap + english + gap + english + gap + english
+        val frame = rate / 50
+        val pauseStart = (opening.size + frame - 1) / frame * frame
+        val pauseEnd = pauseStart + 40 * frame
+        check(pauseStart >= rate * 14 && pauseEnd < rate * 20)
+        val clean = opening.copyOf(pauseStart) + FloatArray(pauseEnd - pauseStart) + czech
+        // Distinguish the intentionally silent pause from digitally silent frames in the clips.
+        for (index in clean.indices) if (index !in pauseStart until pauseEnd) {
+            clean[index] = (clean[index] + if (index % 2 == 0) 1f / 32768 else -1f / 32768).coerceIn(-1f, 1f)
+        }
+        val reference = (List(4) { ENGLISH_REFERENCE } + CZECH_REFERENCE).joinToString(" ").wordsOnly()
+        val splits = mutableListOf<Int>()
+        val wordErrors = mutableListOf<Int>()
+        checkNotNull(ModelRepository(context).acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { engine ->
+                for (offset in listOf(0f, 0.03125f, -0.03125f)) {
+                    val samples = clean.copyOf().apply { fill(offset, pauseStart, pauseEnd) }
+                    val split = parakeetRanges(samples).first().last + 1
+                    splits += split
+                    val words = engine.transcribe(samples).text.wordsOnly()
+                    val edits = wordEdits(reference, words)
+                    wordErrors += edits
+                    Log.i("SeliaSpeakQA", "parakeet_biased_pause offset=$offset split=$split pause_start=$pauseStart " +
+                        "pause_end=$pauseEnd edits=$edits " +
+                        "keeps_czech_ending=${words.endsWith("rozhodnutí soudu")}")
+                }
+            }
+        }
+        assertTrue("The long-recording split left the known bilingual pause: $splits",
+            splits.distinct().size == 1 && splits.all { it in pauseStart until pauseEnd })
+        assertEquals("Both passages must keep every word at every tested offset", listOf(0, 0, 0), wordErrors)
+    }
+
+    @Test
     fun preparedParakeetFollowsTheFinalRouteAndMatchesFreshRecognition() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetPreparedRoute") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

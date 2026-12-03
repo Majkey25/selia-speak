@@ -663,11 +663,7 @@ internal fun parakeetRanges(samples: FloatArray, span: IntRange = samples.indice
         var split = start + PARAKEET_MAX_SAMPLES
         val searchEnd = minOf(start + PARAKEET_MAX_SAMPLES, end - AudioCapture.SAMPLE_RATE)
         for (offset in start + searchStart..searchEnd - frame step frame) {
-            var energy = 0.0
-            for (index in offset until offset + frame) {
-                val sample = samples[index]
-                energy += sample * sample
-            }
+            val energy = samples.centeredFrameEnergy(offset, offset + frame)
             if (energy <= quietest) {
                 quietest = energy
                 split = offset + frame / 2
@@ -677,6 +673,18 @@ internal fun parakeetRanges(samples: FloatArray, span: IntRange = samples.indice
         start = split
     }
     if (start < end) yield(start until end)
+}
+
+// A constant microphone offset must not turn a pause into speech.
+private fun FloatArray.centeredFrameEnergy(start: Int, end: Int): Double {
+    var sum = 0.0
+    var energy = 0.0
+    for (index in start until end) {
+        val sample = this[index].toDouble()
+        sum += sample
+        energy += sample * sample
+    }
+    return (energy - sum * sum / (end - start)).coerceAtLeast(0.0)
 }
 
 internal fun orukeetRanges(
@@ -721,16 +729,7 @@ private fun orukeetClauses(
         if ((offset - span.first) % rate == 0) checkpoint()
         val end = minOf(offset + frame, endExclusive)
         val count = end - offset
-        var sum = 0.0
-        var energy = 0.0
-        for (index in offset until end) {
-            val sample = samples[index].toDouble()
-            sum += sample
-            energy += sample * sample
-        }
-        // A microphone's constant offset must not turn a language pause into speech.
-        val centeredEnergy = energy - sum * sum / count
-        if (centeredEnergy < count * ORUKEET_QUIET_RMS * ORUKEET_QUIET_RMS) continue
+        if (samples.centeredFrameEnergy(offset, end) < count * ORUKEET_QUIET_RMS * ORUKEET_QUIET_RMS) continue
         // Bridge a brief burst in the middle of a pause, away from the edges of speech.
         val pauseStart = when {
             !tolerateClicks || split != 0 || offset - previousActiveEnd !in clickPadding until pause ->
