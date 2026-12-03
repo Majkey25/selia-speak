@@ -164,12 +164,14 @@ internal class GeminiLiveDictation(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { fail() }
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { fail() }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            fail(CloudRequestException(rateLimited = response?.code == 429))
+        }
 
-        fun fail() {
-            result.completeExceptionally(CloudRequestException())
-            ready.completeExceptionally(CloudRequestException())
-            connected.completeExceptionally(CloudRequestException())
+        fun fail(error: CloudRequestException = CloudRequestException()) {
+            result.completeExceptionally(error)
+            ready.completeExceptionally(error)
+            connected.completeExceptionally(error)
         }
 
         private fun JsonObject.flag(name: String): Boolean = get(name)?.let {

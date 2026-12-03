@@ -148,6 +148,24 @@ class CloudDictationTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test(timeout = 10000) fun geminiReportsAnHttpRateLimitWithoutResendingTheRecording() {
+        for ((index, model) in GeminiLiveModel.entries.withIndex()) {
+            server.enqueue(MockResponse.Builder().code(429).setHeader("Retry-After", "0")
+                .body("private-quota-detail").build())
+            val error = assertThrows(CloudRequestException::class.java) {
+                runBlocking {
+                    val target = if (model == GeminiLiveModel.TRANSLATION) "cs" else null
+                    client.transcribe(liveProfile(model, target), floatArrayOf(.3f), 0..0)
+                }
+            }
+            assertEquals("Cloud provider rate limit reached", error.message)
+            assertTrue(error.rateLimited)
+            assertNull(error.cause)
+            assertEquals(index + 1, server.requestCount)
+            assertEquals(0L, requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).bodySize)
+        }
+    }
+
     @Test(timeout = 10000) fun revokingGeminiBeforeSetupCompletesSendsNoAudio() = runBlocking {
         val active = AtomicReference<(() -> Unit)?>()
         authorize = { _, _, cancel -> if (cancel != null) active.set(cancel); "test-only" }

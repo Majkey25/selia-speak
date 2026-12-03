@@ -51,6 +51,8 @@ internal class CloudDictation(
             }) { it.string("text") }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: CloudRequestException) {
+            throw error
         } catch (_: Exception) {
             throw CloudRequestException()
         }

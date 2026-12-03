@@ -824,7 +824,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         is ModelIntegrityException -> getString(R.string.dictation_model_invalid)
         is LanguageDetectorException -> getString(R.string.dictation_detector_failed)
         is MissingLanguageRouteException -> routeFailureMessage(error)
-        is CloudRequestException -> getString(if (cleanupFailed) R.string.cloud_cleanup_failed else R.string.cloud_transcription_failed)
+        is CloudRequestException -> getString(when {
+            error.rateLimited -> R.string.cloud_rate_limited
+            cleanupFailed -> R.string.cloud_cleanup_failed
+            else -> R.string.cloud_transcription_failed
+        })
         else -> getString(if (cleanupFailed) R.string.dictation_semantic_failed else R.string.dictation_failed)
     })
 

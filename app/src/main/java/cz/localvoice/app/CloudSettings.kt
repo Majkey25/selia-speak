@@ -82,7 +82,9 @@ internal val cloudProviders = listOf(
     CloudProvider("custom", "Custom", "", true, true),
 )
 
-internal class CloudRequestException : RuntimeException("Cloud request unavailable")
+internal class CloudRequestException(val rateLimited: Boolean = false) : RuntimeException(
+    if (rateLimited) "Cloud provider rate limit reached" else "Cloud request unavailable",
+)
 
 internal fun CloudProfile.validated(task: CloudTask): CloudProfile {
     val provider = requireNotNull(cloudProviders.find { it.id == providerId })

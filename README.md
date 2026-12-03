@@ -186,8 +186,13 @@ Choose a preset or an HTTPS endpoint with the OpenAI-compatible API for that
 task. The experimental **Gemini 4 Live** and **Gemini 4 Live Translate**
 presets send audio to Google's Gemini Live API after Stop. Select a target
 language in the Translate preset to insert the translation as text.
-[Gemini free-tier quotas](https://aistudio.google.com/docs/rate-limits#gemini-4-live)
-apply per Google project.
+Google lists free-tier limits of 65,000 tokens per minute for
+[Gemini 4 Live](https://aistudio.google.com/docs/rate-limits#gemini-4-live)
+and 20,000 for [Gemini 4 Live Translate](https://aistudio.google.com/docs/rate-limits#gemini-4-live-translate).
+Check your project's active quota in [Google AI Studio](https://aistudio.google.com/rate-limit).
+If the connection returns HTTP 429, Selia reports the limit without retrying.
+Review [Google's Gemini API terms](https://aistudio.google.com/docs/terms) for
+regional availability, billing requirements, and how Google handles submitted audio.
 
 Each request includes the selected model ID and uses your API key to
 authenticate. Saving a key leaves sending off until you enable the task.
