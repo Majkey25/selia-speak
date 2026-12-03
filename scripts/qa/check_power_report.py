@@ -106,6 +106,7 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         evidence[key] = row
 
     coverage_fractions: list[float] = []
+    mean_currents: dict[tuple[str, str], int] = {}
     integral = 0
     charge_deltas: list[int] = []
     verification_modes: set[str] = set()
@@ -131,7 +132,7 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         )
         coverage_fractions.append(coverage / wall)
         integral += int(row["current_integral_nah"])
-        int(row["mean_ua"])
+        mean_currents[row["round"], row["stage"]] = int(row["mean_ua"])
         if row["charge_delta_uah"] != "unsupported":
             charge_deltas.append(int(row["charge_delta_uah"]))
 
@@ -203,10 +204,32 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         if len(charge_deltas) == len(stages)
         else "incomplete"
     )
-    return (
+    overview = (
         f"Battery report complete. {summary}. Sampled current integral {integral / 1000:.3f} µAh. "
         f"Charge counter delta {charge_delta}. Gauge calibration unverified."
     )
+    comparisons = (
+        ("Keyboard idle vs paused", "overlay_idle_keyboard", "overlay_idle_paused"),
+        ("Direct English dictation vs playback", direct, "overlay_speaker_only"),
+        (
+            "Routed English dictation vs playback",
+            routed_english,
+            "overlay_speaker_only",
+        ),
+        ("Routed Czech dictation vs playback", routed_czech, "overlay_speaker_only_cs"),
+    )
+    lines = [
+        overview,
+        "Additional average battery draw over sampled intervals (round 1 / round 2)",
+    ]
+    for label, workload, control in comparisons:
+        deltas = [
+            (mean_currents[round_id, control] - mean_currents[round_id, workload])
+            / 1000
+            for round_id in ("0", "1")
+        ]
+        lines.append(f"{label}: {deltas[0]:+.1f} / {deltas[1]:+.1f} mA")
+    return "\n".join(lines)
 
 
 def main() -> None:

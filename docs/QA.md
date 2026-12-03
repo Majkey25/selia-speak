@@ -8660,6 +8660,11 @@ and the expected transcript, model verification, route and Undo evidence.
 It requires exact English words and allows at most one Czech word edit.
 It prints the minimum current coverage and the sampled current integral.
 Use the charge counter delta shown alongside it to examine gauge agreement.
+It also prints the difference in mean current for each round. Compare
+keyboard idle with dictation paused, and each dictation with playback of
+the same clip. A positive value means higher whole-phone battery draw
+during the first workload named. The means cover sampled intervals only.
+[Android battery current convention](https://developer.android.com/reference/android/os/BatteryManager#BATTERY_PROPERTY_CURRENT_NOW)
 A passing check establishes report completeness. Gauge calibration and the
 physical power setup must be verified separately. `--usb-diagnostic` checks
 the wired report format and evidence while labeling it as a USB diagnostic.

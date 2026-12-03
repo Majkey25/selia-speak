@@ -11,7 +11,7 @@ ROUTING_EN = f"overlay_routed_{DETECTOR}_{ENGLISH}"
 ROUTING_CS = f"overlay_routed_{DETECTOR}_{CZECH}"
 
 
-def report(*, battery_only: bool = True) -> str:
+def report(*, battery_only: bool = True, zero_current: bool = False) -> str:
     power = f"battery_only={str(battery_only).lower()}"
     gauge_state = (
         "0/3/4114/280/710000/null" if battery_only else "2/4/4114/280/710000/null"
@@ -25,8 +25,23 @@ def report(*, battery_only: bool = True) -> str:
         "overlay_speaker_only_cs",
         ROUTING_CS,
     ]
+    current_by_stage = [
+        -400_000,
+        -410_000,
+        -450_000,
+        -620_000,
+        -650_000,
+        -480_000,
+        -690_000,
+    ]
     lines = [f"{RUN} event=started {power} stages=0"]
     for index, name in enumerate(first + first[::-1], start=1):
+        mean = current_by_stage[first.index(name)]
+        if index > len(first) and name == ROUTING_CS:
+            mean = -460_000
+        if zero_current:
+            mean = 0
+        integral = round(mean * 19_600 / 3_600)
         stage = f"{RUN} for_stage={index}"
         if name in (DIRECT, ROUTING_EN, ROUTING_CS):
             language, words, model = (
@@ -52,7 +67,7 @@ def report(*, battery_only: bool = True) -> str:
                 )
         lines.append(
             f"{RUN} round={(index - 1) // 7} stage={name} {power} stage_index={index} wall_ms=20000 "
-            f"samples=40 coverage_ms=19600 mean_ua=-400000 current_integral_nah=-2177778 "
+            f"samples=40 coverage_ms=19600 mean_ua={mean} current_integral_nah={integral} "
             f"charge_delta_uah=-2000 initial={gauge_state} final={gauge_state}",
         )
     return "\n".join([*lines, f"{RUN} event=completed {power} stages=14"])
@@ -63,14 +78,22 @@ class PowerReportTest(unittest.TestCase):
         summary = check_report(report(), usb_diagnostic=False)
         self.assertIn("minimum current coverage 98.0%", summary)
         self.assertIn("Charge counter delta -28000 µAh", summary)
+        self.assertIn("Keyboard idle vs paused: +10.0 / +10.0 mA", summary)
+        self.assertIn(
+            "Direct English dictation vs playback: +170.0 / +170.0 mA", summary
+        )
+        self.assertIn(
+            "Routed English dictation vs playback: +200.0 / +200.0 mA", summary
+        )
+        self.assertIn("Routed Czech dictation vs playback: +210.0 / -20.0 mA", summary)
 
     def test_wired_report_requires_explicit_diagnostic_mode(self) -> None:
         wired = report(battery_only=False)
         with self.assertRaisesRegex(ValueError, "requested power mode"):
             check_report(wired, usb_diagnostic=False)
-        self.assertTrue(
-            check_report(wired, usb_diagnostic=True).startswith("USB diagnostic only.")
-        )
+        summary = check_report(wired, usb_diagnostic=True)
+        self.assertTrue(summary.startswith("USB diagnostic only."))
+        self.assertNotIn("battery draw", summary)
 
     def test_report_rejects_lost_coverage_and_partial_stage_evidence(self) -> None:
         baseline = report()
@@ -89,9 +112,7 @@ class PowerReportTest(unittest.TestCase):
             "stages": truncated,
             "route": no_route,
             "complete": baseline.replace("event=completed", "event=invalid"),
-            "discharge current": baseline.replace(
-                "current_integral_nah=-2177778", "current_integral_nah=0"
-            ),
+            "discharge current": report(zero_current=True),
             "different runs": baseline.replace(
                 RUN, "run_id=00000000-0000-0000-0000-000000000002", 1
             ),
