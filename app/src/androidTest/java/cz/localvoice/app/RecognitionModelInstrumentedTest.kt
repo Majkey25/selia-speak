@@ -592,6 +592,11 @@ internal class DictationPowerMeter(
         logMeasurement("run_id=$runId event=verified_route for_stage=$emittedStages model=$model language=$language")
     }
 
+    fun recordLocalTraffic(sentBytes: Long, receivedBytes: Long) {
+        logMeasurement("run_id=$runId event=app_network_traffic tx_bytes=$sentBytes rx_bytes=$receivedBytes")
+        check(sentBytes == 0L && receivedBytes == 0L) { "The local dictation run did not have zero app network traffic" }
+    }
+
     fun recordModelVerification(modelIds: Set<String>, reused: Boolean) {
         val event = if (reused) "recent_model_verification" else "full_model_verification"
         logMeasurement("run_id=$runId event=$event for_stage=$emittedStages " +

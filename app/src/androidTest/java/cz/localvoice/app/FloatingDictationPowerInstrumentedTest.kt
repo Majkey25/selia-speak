@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.media.AudioManager
+import android.net.TrafficStats
 import android.os.Build
 import android.os.Bundle
 import android.os.Debug
@@ -478,6 +479,7 @@ class FloatingDictationPowerInstrumentedTest {
         val batteryOnly = arguments.getString("powerBatteryOnly") == "true"
         val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
         val reuseVerification = arguments.getString("powerOverlayRecentVerification") == "true"
+        val assertLocalTraffic = arguments.getString("powerOverlayAssertLocalTraffic") == "true"
         require(!reuseVerification || requestedDetectorId != null) {
             "Recent file verification requires a paired direct and routed comparison"
         }
@@ -489,7 +491,8 @@ class FloatingDictationPowerInstrumentedTest {
             else -> "floating-dictation"
         }
         val verificationSuffix = if (reuseVerification) "-recent" else ""
-        val reportName = "$reportPrefix$verificationSuffix-${if (batteryOnly) "discharge" else "power"}.txt"
+        val trafficSuffix = if (assertLocalTraffic) "-local" else ""
+        val reportName = "$reportPrefix$verificationSuffix$trafficSuffix-${if (batteryOnly) "discharge" else "power"}.txt"
         // A preflight failure must not leave the previous run's completed report at this path.
         val report = AtomicFile(File(context.cacheDir, reportName)).apply { delete() }
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
@@ -510,6 +513,10 @@ class FloatingDictationPowerInstrumentedTest {
         check(requestedConfig.enabled) { "Enable dictation before the benchmark" }
         check(!requestedConfig.routingEnabled && !requestedConfig.semanticEnabled) {
             "Turn off routing and text cleanup for a single-model power run"
+        }
+        val cloud = CloudSettings(context)
+        check(CloudTask.entries.none { cloud.active(it) != null }) {
+            "Turn off cloud transcription and cleanup before measuring local dictation"
         }
         val detector = requestedDetectorId?.let { id ->
             val spec = requireNotNull(ModelCatalog.byId(id)) { "Select an installed English language detector" }
@@ -567,6 +574,14 @@ class FloatingDictationPowerInstrumentedTest {
         val meter = DictationPowerMeter(context, batteryOnly, fixedWorkWindow = true, report = report)
         val editorIntent = Intent(context, OverlayPowerEditorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val uid = Process.myUid()
+        val initialTraffic = if (assertLocalTraffic) {
+            check(uid == context.applicationInfo.uid) { "Read traffic counters from the app's own process" }
+            val sent = TrafficStats.getUidTxBytes(uid)
+            val received = TrafficStats.getUidRxBytes(uid)
+            check(sent >= 0L && received >= 0L) { "Android did not supply the app's network traffic counters" }
+            sent to received
+        } else null
         var applied = original
         var editorOpened = false
         fun applyConfiguration(target: SpeakConfig) = synchronized(ModelRepository.mutationLock) {
@@ -727,6 +742,10 @@ class FloatingDictationPowerInstrumentedTest {
                             })) { "The test editor could not be cleared" }
                         }
                     }
+                }
+                initialTraffic?.let { (sent, received) ->
+                    meter.recordLocalTraffic(TrafficStats.getUidTxBytes(uid) - sent,
+                        TrafficStats.getUidRxBytes(uid) - received)
                 }
             }
         } finally {

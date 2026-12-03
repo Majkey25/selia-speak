@@ -8023,6 +8023,16 @@ until both rounds complete. Check that the retrieved rows have all the
 A run with missing stages, `event=invalid`, a missing completion record,
 or only `battery_only=false` rows gives no unplugged result.
 
+The local overlay benchmark requires cloud transcription and cleanup to be
+off. Add `-e powerOverlayAssertLocalTraffic true` to check the app UID's
+Android network byte counters from before opening the editor through both
+rounds. The report adds `-local` before `-power.txt` or `-discharge.txt`.
+A passing traffic check includes `event=app_network_traffic tx_bytes=0 rx_bytes=0`
+with the completed run's ID. Check that the device has a validated default
+network separately to exercise the local path while a network is available.
+This evidence covers traffic attributed to the app UID during the measured
+interval. [Android TrafficStats](https://developer.android.com/reference/android/net/TrafficStats#getUidTxBytes(int))
+
 In the bilingual keyboard benchmark, match the evidence rows to each
 `stage_index` using `for_stage` and the same `run_id`. Each dictation
 has a `dictation_transcript` row with word-edit and boundary-word checks,
@@ -8542,6 +8552,54 @@ The report ends with `event=completed battery_only=false stages=14`.
 Unplugged battery consumption remains unverified. The original APKs,
 preference files, accessibility, network and volume settings were verified
 after restoration.
+
+#### Local routes with Wi-Fi available on Huawei
+
+The debug app at `c526c61` passed two acoustic manual selections in an
+external editor with no default network at nine checks. The Models screen
+selected Orukeet and then Zipformer. Each recording verified only the
+selected recognizer, inserted all 17 reference words after `Before` and
+restored the original text and caret with Undo. JUnit took 17.153 s.
+
+The bilingual overlay run `f134ab75-da2c-4dd7-bea1-8f0c28f92788` completed
+both orders and all 14 stages in 284.951 s. The phone played both public
+fixtures through its speaker at 10 of 15 and recorded them with its
+microphone. Live preview was on. Cloud profiles and cleanup were off.
+VoxLingua selected English Zipformer and Czech Parakeet v3 both times
+per language. Six dictations passed Undo and the recent model verification
+checks. All 68 English reference words matched. One of the 22 Czech reference
+words differed, at the end of the second Czech recording.
+
+| Workload, 20 s per stage | Process CPU, rounds 1 / 2 | Stop to insertion, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Paused with the keyboard open | 193 / 101 ms | |
+| Ready with the keyboard open | 153 / 117 ms | |
+| English speaker control | 191 / 123 ms | |
+| Direct English, Zipformer | 3,832 / 3,605 ms | 512 / 484 ms |
+| Routed English, Zipformer | 3,992 / 3,964 ms | 906 / 811 ms |
+| Czech speaker control | 147 / 159 ms | |
+| Routed Czech, Parakeet v3 | 7,493 / 7,074 ms | 2,899 / 2,511 ms |
+
+All 112 connectivity checks observed validated Wi-Fi as the default network.
+The same completed report recorded zero transmitted and received bytes for
+the app UID. The device reported USB power at both boundaries of each stage.
+Process CPU includes instrumentation. This run measures neither unplugged
+battery consumption nor recognition accuracy across speakers.
+
+Use the [acoustic manual selections command](#selecting-models-and-dictating-in-a-separate-app)
+with `manualModelsMicrophone true` for the first check. Use the recent
+bilingual power command with `powerOverlayAssertLocalTraffic true` and
+validated Wi-Fi for the second. Its report is
+`cache/floating-dictation-bilingual-recent-local-power.txt`.
+A back-to-back setup left the accessibility service in Binding before
+any measured stage. Reinstalling the same debug APKs with the service off
+and starting the routing case separately resolved the setup failure.
+Both original APKs, settings file hashes, accessibility, network toggles
+and media volume were verified after restoration.
+
+The app and test APK SHA-256 values were respectively
+`f4a7284b8c404d2d3a8dc586b4220305d56c30d788a15f58ebd40e7771fbc027`
+and `20970da2bcbc4ff7cfc9040ff6fba8fc104643a9c2094fcfbf3111920ebb4695`.
 
 ### Automatic fallback for an unmatched language
 
