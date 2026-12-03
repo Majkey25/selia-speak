@@ -660,29 +660,50 @@ class DashboardInstrumentedTest {
 
     @Test fun resumesRoutingWithTheUnusedDefaultUnavailable() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("unavailableRoutedDefault") == "true")
+        checkRoutedDashboardWithMissingDefault(implicitFallback = false)
+    }
+
+    @Test fun activeRoutingShowsReadyWhenTheImplicitFallbackIsUnavailable() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("missingImplicitFallback") == "true")
+        checkRoutedDashboardWithMissingDefault(implicitFallback = true)
+    }
+
+    private fun checkRoutedDashboardWithMissingDefault(implicitFallback: Boolean) {
         val context = ui.activity.applicationContext
         check(UserSettings.isOnboardingDone(context)) { "Finish onboarding before running this check" }
         check(UserSettings.accessibilityDisclosureAccepted(context)) { "Accept the accessibility disclosure" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        if (implicitFallback) Log.i("SeliaSpeakQA", "implicit_fallback_dashboard stage=waiting_for_service")
         ui.waitUntil(30_000) { ServiceConnection.connected.value }
         val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val key = SpeakSettings.CONFIGURATION_KEY
         val original = preferences.getString(key, null)
-        val model = requireNotNull(ModelCatalog.byId("moonshine-tiny-en-quantized"))
-        val paused = SpeakConfig(activeModelId = model.id, language = "en", routingEnabled = true,
+        val defaultId = if (implicitFallback) ModelCatalog.ORUKEET_MODEL_ID else "moonshine-tiny-en-quantized"
+        val model = requireNotNull(ModelCatalog.byId(defaultId))
+        val paused = SpeakConfig(activeModelId = model.id, language = "en".takeUnless { implicitFallback },
+            routingEnabled = true, routingAutomaticFallback = implicitFallback,
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
             routes = mapOf("cs" to "parakeet-tdt-v3-int8", "en" to "zipformer-en-streaming"))
         val enabled = paused.copy(enabled = true)
         try {
-            SpeakSettings.save(context, paused)
+            SpeakSettings.save(context, if (implicitFallback) enabled else paused)
             temporarilyHideModelReadiness(context, model).use {
                 ui.activityRule.scenario.recreate()
-                val resume = ui.onNode(hasText(text(R.string.resume_dictation)) and hasClickAction())
-                ui.waitUntil(8_000) { resume.isDisplayed() }
-                resume.performClick()
-                waitForSavedConfig(enabled)
-                ui.onNodeWithText(text(R.string.status_ready)).assertIsDisplayed()
-                ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().assertIsDisplayed()
+                val ready = ui.onNodeWithText(text(R.string.status_ready))
+                if (implicitFallback) {
+                    ui.waitUntil(8_000) { ready.isDisplayed() }
+                    val pause = ui.onNode(hasText(text(R.string.stop_dictation)) and hasClickAction())
+                    pause.performScrollTo().performClick()
+                    waitForSavedConfig(paused)
+                    ui.onNodeWithText(text(R.string.status_choose_model)).assertIsDisplayed()
+                } else {
+                    val resume = ui.onNode(hasText(text(R.string.resume_dictation)) and hasClickAction())
+                    ui.waitUntil(8_000) { resume.isDisplayed() }
+                    resume.performClick()
+                    waitForSavedConfig(enabled)
+                    ready.assertIsDisplayed()
+                    ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().assertIsDisplayed()
+                }
             }
         } finally {
             val writes = ui.activity.lifecycleScope.coroutineContext.job

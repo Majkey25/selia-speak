@@ -8488,7 +8488,7 @@ used the default. The Preview 45 build opened the dashboard on the first Start
 tap and did not begin recording. The focused JVM case also failed when enabling
 routing with the default files unavailable.
 
-The fix checks the default files when dictation runs directly or an enabled
+That build checks the default files when dictation runs directly or an enabled
 fallback uses that model. A default selected explicitly by name as the fallback
 has the same installation requirement. Re-enabling direct dictation with its
 default missing still fails. Switching back to direct mode in that situation
@@ -8512,6 +8512,29 @@ The model marker and both settings files matched their starting hashes.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e unavailableRoutedDefault true -e routedCzechModel parakeet-tdt-v3-int8 -e class 'cz.localvoice.app.DashboardInstrumentedTest#resumesRoutingWithTheUnusedDefaultUnavailable,cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+#### Keeping assigned routes active when the default fallback disappears
+
+With Orukeet as the implicit fallback, the Preview 85 source build opened the
+dashboard on Start when the test hid Orukeet's readiness marker. The floating
+microphone test timed out waiting for the recording control. The fixed build
+records first and checks the files for the model selected by language routing.
+The dashboard reflects active routing readiness. Activation after pausing still
+checks the configured fallback's availability.
+
+The fixed build passed both checks on the offline Huawei in 22.715 s. The
+dashboard showed Ready and could pause dictation. The microphone test named
+Orukeet as the unavailable fallback on a Czech take and preserved the editor.
+The next English take used Zipformer, matched all 17 reference words, and passed
+Undo. The test restored the original APKs, model readiness marker, preferences,
+Wi-Fi, volume and accessibility settings. The runs used USB power. The fixed
+debug APK and instrumentation APK SHA-256 values were
+`3deca8109059c95a35b3ecbb6b04861759cf74eb36c50c58a56072bfec206432` and
+`7d123cdc23f41473521101539d86f3985e0f4b6c14cbbf20c69c8374050e6dc1`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e missingFallbackOverlay true -e missingImplicitFallback true -e class 'cz.localvoice.app.DashboardInstrumentedTest#activeRoutingShowsReadyWhenTheImplicitFallbackIsUnavailable,cz.localvoice.app.FloatingDictationPowerInstrumentedTest#namesTheUnavailableFallbackAndKeepsTheAssignedRouteReady' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 #### Timing shown for language routes

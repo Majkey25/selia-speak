@@ -322,7 +322,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         val transcription = cloudSettings.active(CloudTask.TRANSCRIPTION)
         val cleanup = cloudSettings.active(CloudTask.CLEANUP)
         val repository = ModelRepository(this)
-        if (transcription == null && (selected == null || config.requiresDefaultModelFiles && !repository.isInstalled(selected))) {
+        // Routed dictation verifies the files for the model selected after detection.
+        if (transcription == null && (selected == null || !config.routingEnabled && !repository.isInstalled(selected))) {
             toast(getString(R.string.dictation_model_required))
             startActivity(
                 Intent(this, MainActivity::class.java)
@@ -786,8 +787,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun canTranscribeOnDevice(config: SpeakConfig): Boolean {
         val selected = ModelCatalog.byId(config.activeModelId) ?: return false
         val repository = ModelRepository(this)
-        if (config.requiresDefaultModelFiles && !repository.isInstalled(selected)) return false
-        if (!config.routingEnabled) return true
+        if (!config.routingEnabled) return repository.isInstalled(selected)
         val detector = ModelCatalog.byId(config.detectorModelId) ?: return false
         return repository.isInstalled(detector) && (
             config.routes.values.any { ModelCatalog.byId(it)?.let(repository::isInstalled) == true } ||

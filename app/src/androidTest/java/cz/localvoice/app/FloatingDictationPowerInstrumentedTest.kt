@@ -1617,10 +1617,11 @@ class FloatingDictationPowerInstrumentedTest {
 
     @Test
     fun namesTheUnavailableFallbackAndKeepsTheAssignedRouteReady() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("missingFallbackOverlay") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("missingFallbackOverlay") == "true")
         val fallback = ModelCatalog.ORUKEET_MODEL_ID
         checkConfiguredOverlay(routes = mapOf("en" to "zipformer-en-streaming"), fallbackModelId = fallback,
-            unavailableModelId = fallback)
+            unavailableModelId = fallback, implicitFallback = arguments.getString("missingImplicitFallback") == "true")
     }
 
     @Test
@@ -2232,6 +2233,7 @@ class FloatingDictationPowerInstrumentedTest {
         busyPreviewDetector: Boolean = false,
         unavailableModelId: String? = null,
         livePreview: Boolean = true,
+        implicitFallback: Boolean = false,
     ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
@@ -2263,14 +2265,15 @@ class FloatingDictationPowerInstrumentedTest {
                             InstrumentationRegistry.getArguments().getString("semanticModel", "qwen3-17b-editing")
                         } else "qwen3-17b-editing"
                         current.copy(
-                            activeModelId = "moonshine-tiny-en-quantized", enabled = true, language = "en",
+                            activeModelId = if (implicitFallback) requireNotNull(fallbackModelId) else "moonshine-tiny-en-quantized",
+                            enabled = true, language = "en".takeUnless { implicitFallback },
                             livePreview = livePreview, routingEnabled = true, semanticEnabled = cleanup,
                             semanticModelId = if (cleanup) cleanupModelId else current.semanticModelId,
                             detectorModelId = detector,
                             routingAutomaticFallback = fallbackModelId != null,
                             routingFallbackModelId = if (reverseRouteChange || languageChangeFallback || retryUnmatched) {
                                 ModelCatalog.ORUKEET_MODEL_ID
-                            } else fallbackModelId,
+                            } else fallbackModelId.takeUnless { implicitFallback },
                             routingFallbackOnLanguageChange = languageChangeFallback,
                             routes = routes,
                         )

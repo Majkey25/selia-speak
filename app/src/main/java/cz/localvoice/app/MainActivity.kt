@@ -574,6 +574,10 @@ class MainActivity : ComponentActivity() {
         return accessibilityEnabled && disclosureAccepted && serviceConnected
     }
 
+    private val defaultModelReady: Boolean
+        get() = config.activeModelId != null && (config.activeModelId in installedIds ||
+            config.routingEnabled && (config.enabled || !config.requiresDefaultModelFiles))
+
     @Composable
     private fun dictationStep(): NextStep {
         val serviceConnected by ServiceConnection.connected.collectAsState()
@@ -582,7 +586,7 @@ class MainActivity : ComponentActivity() {
             else null
         val permissions: () -> Unit = { screen = Screen.PERMISSIONS }
         return when {
-            localSpeech && (config.activeModelId == null || config.requiresDefaultModelFiles && config.activeModelId !in installedIds) ->
+            localSpeech && !defaultModelReady ->
                 NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
                 R.string.choose_model, R.drawable.ic_models) { openModels() }
             !microphoneGranted -> NextStep(R.string.status_microphone, R.string.status_microphone_detail,
@@ -619,10 +623,8 @@ class MainActivity : ComponentActivity() {
         val step = dictationStep()
         val ready = step.title == R.string.status_ready
         val cloudSpeech = cloudProfiles[CloudTask.TRANSCRIPTION]
-        val modelReady = cloudSpeech != null || if (config.routingEnabled) {
-            (!config.requiresDefaultModelFiles || config.activeModelId in installedIds) &&
-                config.detectorModelId in installedIds && config.routes.values.all { it in installedIds }
-        } else config.activeModelId in installedIds
+        val modelReady = cloudSpeech != null || defaultModelReady && (!config.routingEnabled ||
+            config.detectorModelId in installedIds && config.routes.values.all { it in installedIds })
         val floatingReady = floatingReady()
         var advanced by rememberSaveable { mutableStateOf(false) }
         Page(getString(R.string.app_name), R.drawable.ic_waveform) {
