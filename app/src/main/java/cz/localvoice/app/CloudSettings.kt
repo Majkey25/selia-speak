@@ -40,9 +40,9 @@ internal data class CloudProvider(
     val liveModel: GeminiLiveModel? = null,
 )
 
-internal enum class GeminiLiveModel(val id: String, val label: String) {
-    TRANSCRIPTION("gemini-4-live", "Gemini 4 Live"),
-    TRANSLATION("gemini-4-live-translate", "Gemini 4 Live Translate");
+internal enum class GeminiLiveModel(val id: String, val label: String, val publishedFreeTokensPerMinute: Int) {
+    TRANSCRIPTION("gemini-4-live", "Gemini 4 Live", 65_000),
+    TRANSLATION("gemini-4-live-translate", "Gemini 4 Live Translate", 20_000);
 
     companion object {
         const val BASE_URL = "https://generativelanguage.googleapis.com"

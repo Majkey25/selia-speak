@@ -32,6 +32,7 @@
     <string name="cloud_custom">Custom endpoint</string>
     <string name="cloud_url">HTTPS base URL</string>
     <string name="cloud_model">Model ID</string>
+    <string name="cloud_gemini_free_limit">Google lists %1$,d tokens per minute where the free tier is available. Check your project’s quota in Google AI Studio.</string>
     <string name="cloud_translation_language">Translate into %1$s</string>
     <string name="cloud_key">API key</string>
     <string name="cloud_key_replace">Replace saved API key</string>

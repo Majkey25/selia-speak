@@ -209,10 +209,14 @@ private fun CloudProfileDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     label = { Text(stringResource(R.string.cloud_url)) })
                 else Text(url)
-                if (provider.liveModel == null) {
+                val liveModel = provider.liveModel
+                if (liveModel == null) {
                     OutlinedTextField(model, { if (model != it) { enabled = false; model = it } },
                         Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                         label = { Text(stringResource(R.string.cloud_model)) })
+                } else {
+                    Text(stringResource(R.string.cloud_gemini_free_limit, liveModel.publishedFreeTokensPerMinute),
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 targetLanguage?.let { target ->
                     TranslationLanguageMenu(locale, target, !busy) { targetLanguage = it }

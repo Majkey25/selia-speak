@@ -183,6 +183,28 @@ class DashboardInstrumentedTest {
         ui.onNodeWithText(text(R.string.routing_title)).assertExists()
     }
 
+    @Test fun geminiLivePresetsShowTheirOwnQuotaAndLeaveAudioSharingOff() {
+        assumeTrue(UserSettings.isOnboardingDone(ui.activity))
+        assumeTrue(CloudSettings(ui.activity).profile(CloudTask.TRANSCRIPTION) == null)
+        openDashboard()
+        ui.onNodeWithText(text(R.string.cloud_settings)).performScrollTo().performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText(text(R.string.cloud_configure)).fetchSemanticsNodes().size == 2
+        }
+        ui.onAllNodesWithText(text(R.string.cloud_configure))[0].performScrollTo().performClick()
+        val context = ui.activity
+        var current = "OpenAI"
+        for ((preset, limit) in listOf("Gemini 4 Live" to 65_000, "Gemini 4 Live Translate" to 20_000)) {
+            ui.onNodeWithText(context.getString(R.string.cloud_provider, current)).performScrollTo().performClick()
+            ui.onNodeWithText(preset).performScrollTo().performClick()
+            ui.onNodeWithText(context.getString(R.string.cloud_gemini_free_limit, limit))
+                .performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText(text(R.string.cloud_audio_consent)).performScrollTo().assertIsOff().assertIsNotEnabled()
+            ui.onNodeWithText(text(R.string.cloud_ask_each_time)).performScrollTo().assertIsOn()
+            current = preset
+        }
+    }
+
     @Test fun manualModelSelectionsDictateIntoAnExternalEditor() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("manualModelsExternal") == "true")

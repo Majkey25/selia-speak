@@ -32,6 +32,7 @@
     <string name="cloud_custom">Vlastní server</string>
     <string name="cloud_url">Základní adresa HTTPS</string>
     <string name="cloud_model">ID modelu</string>
+    <string name="cloud_gemini_free_limit">Kde je dostupný bezplatný tarif, Google uvádí %1$,d tokenů za minutu. Limit svého projektu ověřte v Google AI Studiu.</string>
     <string name="cloud_translation_language">Jazyk překladu: %1$s</string>
     <string name="cloud_key">Klíč API</string>
     <string name="cloud_key_replace">Nahradit uložený klíč API</string>
