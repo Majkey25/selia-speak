@@ -6222,6 +6222,44 @@ teardown. The original dictation configuration could not be recovered. The
 measured runs backed up and restored the configuration available after that
 attempt. APKs, Wi-Fi, volume and accessibility settings were restored.
 
+#### First-phrase preview with routed Parakeet TDT v3
+
+The debug probe uses the recognizer already prepared for the Czech route to
+decode one phrase during capture. Stop still checks the final language and
+transcribes the full speech range. The offline Huawei used VoxLingua and the
+same pinned Czech PCM delivered at the microphone reader's pace. Each arm ran
+three Czech recordings between two English Zipformer controls. Stop followed
+fixture delivery in both arms. A different amount of trailing silence could
+be captured before the tap. Both runs passed and restored the device state.
+
+| Czech measurement | Prepared model only | First-phrase preview |
+| --- | ---: | ---: |
+| Matching preview observed before Stop | 0/3 | 3/3 |
+| Final word edits | 3/33 | 3/33 |
+| Median Stop to editor commit | 2.557 s | 2.493 s |
+| Process CPU from Start through commit, sum | 21.128 s | 24.878 s |
+
+All six normalized Czech transcripts had the same hash and retained the last
+word. The four English controls matched all 17 words independently. The editor
+check verified Undo each time. This test observes the Czech preview at the end
+of playback and does not measure when the first words appear. CPU includes the
+instrumentation and rose 17.7% across the three Czech replays. The phone was
+on USB. Early Stop during native preview decode, Cancel, and battery discharge
+remain unmeasured for the pilot.
+
+A separate prototype also tried saving up to six seconds of preview audio
+for exact-input reuse. It recorded no reuse in three Czech replays and used
+25.315 s of process CPU in total. The retained debug probe measures the
+single-phrase path with a fresh final decode.
+
+Stage `parakeet-en.wav` and `parakeet-cs.wav`. Enable the accessibility service
+after `routed_overlay stage=waiting_for_service` appears. Use the same command
+with `-e parakeetPhraseProbe candidate` for the preview arm.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedPcmReplay true -e routedCzechModel parakeet-tdt-v3-int8 -e parakeetPhraseProbe baseline -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak

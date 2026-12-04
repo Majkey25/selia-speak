@@ -1363,9 +1363,17 @@ class FloatingDictationPowerInstrumentedTest {
         val unavailableDefault = arguments.getString("unavailableRoutedDefault") == "true"
         val defaultModelId = "moonshine-tiny-en-quantized"
         require(!unavailableDefault || defaultModelId !in setOf(czechId, englishId))
-        checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId),
-            fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback },
-            unavailableModelId = defaultModelId.takeIf { unavailableDefault })
+        val phraseProbe = arguments.getString("parakeetPhraseProbe")
+        require(phraseProbe == null || phraseProbe in setOf("baseline", "candidate") &&
+            arguments.getString("routedPcmReplay") == "true" && czechId == ModelCatalog.PARAKEET_V3_MODEL_ID)
+        if (phraseProbe == "candidate") check(VoiceAccessibilityService.parakeetPhraseProbeForTest.compareAndSet(false, true))
+        try {
+            checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId),
+                fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback },
+                unavailableModelId = defaultModelId.takeIf { unavailableDefault })
+        } finally {
+            if (phraseProbe == "candidate") VoiceAccessibilityService.parakeetPhraseProbeForTest.set(false)
+        }
     }
 
     @Test
@@ -2330,6 +2338,7 @@ class FloatingDictationPowerInstrumentedTest {
         require(!rejectStopPreview || !delayPreviewWrite)
         val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
         val routedCorpus = auditArguments.getString("routedOverlayCorpus") == "true"
+        val phraseProbe = auditArguments.getString("parakeetPhraseProbe")
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
@@ -2349,7 +2358,7 @@ class FloatingDictationPowerInstrumentedTest {
         require(!replayRoutingAudio || contextualReplay || continuousBilingual || routed &&
             (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
                 auditArguments.getString("unmatchedOverlay") == "true" ||
-                shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus ||
+                shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus || phraseProbe != null ||
                 auditArguments.getString("unavailableRoutedDefault") == "true" ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
@@ -2491,7 +2500,8 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
-            val initialCpu = if (fallbackPreviewProbe != null || routedCorpus) Process.getElapsedCpuTime() else 0L
+            val measureCpu = routedCorpus || phraseProbe != null
+            val initialCpu = if (fallbackPreviewProbe != null || measureCpu) Process.getElapsedCpuTime() else 0L
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
                 routed && keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) System.currentTimeMillis() else 0
             val replayFinished = CompletableDeferred<Unit>()
@@ -2536,7 +2546,7 @@ class FloatingDictationPowerInstrumentedTest {
                     timeoutMs = samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000,
                     alternative = alternativeRoutingLogBeforeEnd, required = false)
             } else null
-            if (previewExpected && !diagnoseAcousticPreview) {
+            if (previewExpected && !diagnoseAcousticPreview && !(phraseProbe != null && language == "cs")) {
                 try {
                     automation.awaitControl(stopLabel, editorMatches = hasPreview)
                 } catch (error: IllegalStateException) {
@@ -2568,6 +2578,7 @@ class FloatingDictationPowerInstrumentedTest {
                     rejectLivePreview || previewAfterStop || delayFinalWrite || batchRouteOnly ||
                         checkBeforeFallbackStop ||
                         fallbackPreviewProbe == "baseline" && language == "cs" ||
+                        phraseProbe == "baseline" && language == "cs" ||
                         routed && language == "en" && !previewExpected && !routedSoak -> ::restored
                     else -> hasPreview
                 })
@@ -2584,7 +2595,7 @@ class FloatingDictationPowerInstrumentedTest {
                     acousticRoute?.cancel()
                 }
             }
-            val provisionalWords = if (routedSoak || routedCorpus) {
+            val provisionalWords = if (routedSoak || measureCpu) {
                 automation.windows.focusedTestEditor(context.packageName)?.let(::insertedWords)
             } else null
             val previewHasEnglishOpening = if (finalRouteChange) {
@@ -2595,7 +2606,7 @@ class FloatingDictationPowerInstrumentedTest {
             } else false
             val end = if (endLabel == stopLabel) stop else automation.awaitControl(endLabel, editorMatches = hasPreview)
             val ending = SystemClock.elapsedRealtime()
-            val stopCpu = if (routedCorpus) Process.getElapsedCpuTime() else 0L
+            val stopCpu = if (measureCpu) Process.getElapsedCpuTime() else 0L
             if (delayPreviewWrite || delayFinalWrite) {
                 automation.executeAndWaitForEvent({
                     // This simulated editor responds after Selia's one-second acknowledgement deadline.
@@ -2767,12 +2778,13 @@ class FloatingDictationPowerInstrumentedTest {
                         } else matchesFinal(words)
                     })
                 val commitMs = SystemClock.elapsedRealtime() - ending
-                if (routedCorpus) {
+                if (measureCpu) {
                     val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     val words = insertedWords(editor).trim()
                     val expected = checkNotNull(routedReference)
                     val commitCpu = Process.getElapsedCpuTime()
-                    Log.i("SeliaSpeakQA", "routed_corpus fixture=$language committed=true " +
+                    val row = if (phraseProbe == null) "routed_corpus" else "parakeet_phrase mode=$phraseProbe"
+                    Log.i("SeliaSpeakQA", "$row fixture=$language committed=true " +
                         "any_preview=${!provisionalWords.isNullOrBlank()} stop_ms=$commitMs " +
                         "ref_words=${expected.split(' ').size} edits=${wordEdits(expected, words)} " +
                         "recording_cpu_ms=${stopCpu - initialCpu} stop_cpu_ms=${commitCpu - stopCpu}")
@@ -3675,12 +3687,20 @@ class FloatingDictationPowerInstrumentedTest {
                                 } else czechMatches
                                 record(if (longCzech) "cs_long" else "cs", playback, stopLabel, matchesPreview,
                                     { " kácení " in it && " soudu " in it && wordEdits(reference, it.trim()) <= maximumEdits },
-                                    previewExpected = expectOrukeetPreview,
-                                    diagnosePreview = previewAudit,
+                                    previewExpected = expectOrukeetPreview || phraseProbe == "candidate",
+                                    diagnosePreview = previewAudit || phraseProbe == "candidate",
                                     routingLogAfterEnd = "final model=${config.routes.getValue("cs")} language=cs",
                                     routedReference = reference, onCommittedWords = observe)
                             }
-                            if (routedSoak) {
+                            if (phraseProbe != null) {
+                                repeat(3) { index ->
+                                    recordCzech { words ->
+                                        val digest = MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
+                                            .joinToString("") { "%02x".format(it) }
+                                        Log.i("SeliaSpeakQA", "parakeet_phrase mode=$phraseProbe pass=${index + 1} final_sha256=$digest")
+                                    }
+                                }
+                            } else if (routedSoak) {
                                 recordSoak(::recordEnglish) { recordCzech() }
                             } else if (auditEnding) {
                                 val replayModel = auditReplayModel()

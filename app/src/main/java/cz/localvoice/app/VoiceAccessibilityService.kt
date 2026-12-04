@@ -475,7 +475,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             Log.i("SeliaSpeakQA", "routed_cleanup stage=stop stale_preview_cancelled=$cancelledPreview")
         }
         setState(State.PROCESSING)
-        if (running.orukeetPreview) running.stopPreviewInput()
+        if (running.phrasePreview) running.stopPreviewInput()
         processingJob = scope.launch {
             var rawText: String? = null
             var committed = false
@@ -918,12 +918,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (current != null && running.draft.canRestore(current)) {
                     running.previewWritesBlocked = true
                     running.cleanup.stopPreviews()
-                    if (running.orukeetPreview) running.stopPreviewInput()
+                    if (running.phrasePreview) running.stopPreviewInput()
                     return
                 }
             }
             when (applied) {
-                DraftWrite.PREVIEW_TOO_LONG -> if (running.orukeetPreview) running.stopPreviewInput()
+                DraftWrite.PREVIEW_TOO_LONG -> if (running.phrasePreview) running.stopPreviewInput()
                 DraftWrite.REFUSED, DraftWrite.REJECTED, DraftWrite.TIMED_OUT, DraftWrite.PREVIEW_SETTLED_LATE -> {
                     cancelSession()
                     resetTargetState()
@@ -1285,7 +1285,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                 }
                 if (phrases != null) {
-                    publishOrukeetPhrases(running, recognizer, phrases, phrase)
+                    publishBatchPhrases(running, recognizer, phrases, phrase)
                     running.stopPreviewInput()
                 }
                 if (running.overflow) null else finalAudio.await()
@@ -1295,13 +1295,14 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun publishOrukeetPhrases(
+    private suspend fun publishBatchPhrases(
         running: DictationSession,
         recognizer: LocalRecognizer,
         phrases: SpeechGate.PreviewPhrases,
         firstPhrase: FloatArray?,
         routeLanguage: String? = null,
         quietWindow: IntRange? = null,
+        firstOnly: Boolean = false,
     ): Boolean {
         var phrase = firstPhrase
         val text = StringBuilder()
@@ -1327,10 +1328,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                 audio = speech.trim(audio)
                 audio.amplifyQuietAudio()
             }
-            val result = previewOrukeet(recognizer, audio) ?: return false
+            val result = previewBatchPhrase(recognizer, audio) ?: return false
             val part = result.text
             detectedLanguage = detectedLanguage ?: result.language
-            if (part.isEmpty()) continue
+            if (part.isEmpty()) {
+                if (firstOnly) break
+                continue
+            }
             val separator = if (text.isEmpty()) "" else " "
             if (part.length + separator.length > LocalRecognizer.MAX_TRANSCRIPT_CHARS - text.length) break
             text.append(separator).append(part)
@@ -1339,13 +1343,15 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (state == State.LISTENING && session === running) running.quietWindow = quietWindow
                 applyPreview(running, text.toString(), cleanupLanguage, detectedLanguage ?: routeLanguage)
             }
+            if (firstOnly) break
         }
         return true
     }
 
-    private suspend fun previewOrukeet(recognizer: LocalRecognizer, audio: FloatArray): RecognitionResult? = try {
+    private suspend fun previewBatchPhrase(recognizer: LocalRecognizer, audio: FloatArray): RecognitionResult? = try {
         recognizer.transcribe(
-            audio, splitOrukeetAtPauses = true, recoverOrukeetOmissions = false, rememberOrukeetPreview = true,
+            audio, splitOrukeetAtPauses = true, recoverOrukeetOmissions = false,
+            rememberOrukeetPreview = recognizer.spec.id == ModelCatalog.ORUKEET_MODEL_ID,
         )
     } catch (error: CancellationException) {
         throw error
@@ -1596,12 +1602,15 @@ class VoiceAccessibilityService : AccessibilityService() {
             running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow || shortChoice != null }
             if (choice != null && ModelCatalog.supportsRoutedParakeetPreparation(choice.model.id) &&
                 canPrepareRoutedParakeet(running.config)) {
-                return prepareRoutedParakeet(running, choice, ::stillListening)
+                val previewOpening = routedPrefix?.previewAudio.takeIf {
+                    BuildConfig.DEBUG && parakeetPhraseProbeForTest.get() && choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID
+                }
+                return prepareRoutedParakeet(running, choice, ::stillListening, previewOpening)
             }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
                     val active = session === running && state == State.LISTENING && running.needsPreviewSamples()
-                    if (active) running.orukeetPreview = true
+                    if (active) running.phrasePreview = true
                     active
                 }
                 if (!listening) return earlyOrukeet?.let { finishRoutedOrukeetPreview(running, it) }
@@ -1628,7 +1637,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                     // The routing check already confirmed this opening. Do not wait for a phrase boundary to show it.
                     quietOpening?.let { opening ->
-                        val text = previewOrukeet(it, opening)?.text.orEmpty()
+                        val text = previewBatchPhrase(it, opening)?.text.orEmpty()
                         if (BuildConfig.DEBUG) {
                             Log.d("SeliaSpeakRouting", "quiet Orukeet opening samples=${opening.size} chars=${text.length}")
                         }
@@ -1642,7 +1651,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                     val phraseGate = if (routedPrefix.quiet) SpeechGate(minimumRms = QUIET_SPEECH_RMS) else speechGate
                     val phrases = phraseGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
-                    if (!publishOrukeetPhrases(
+                    if (!publishBatchPhrases(
                             running, it, phrases, phrases.accept(routedPrefix.previewAudio), choice.language, routedPrefix.quietWindow,
                         ) || routedPrefix.quiet) return null
                     return finishRoutedOrukeetPreview(running, it)
@@ -1743,6 +1752,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     // Both prefix paths own nativeWork before opening a batch recognizer.
     private suspend fun prepareRoutedParakeet(
         running: DictationSession, choice: RecognitionChoice, stillListening: suspend () -> Boolean,
+        previewOpening: FloatArray? = null,
     ): SessionRecognition? {
         val finalAudio = running.batchAudio ?: return null
         try {
@@ -1753,12 +1763,26 @@ class VoiceAccessibilityService : AccessibilityService() {
                 !dictationRecognition.canCheckVoxLinguaWithBatchModel(choice.model.totalBytes)) return null
             coroutineContext.ensureActive()
             // The full capture continues after the prefix reader closes.
-            running.stopPreviewInput()
+            if (previewOpening == null) running.stopPreviewInput()
             if (running.overflow) return null
             return dictationRecognition.openSpeechModel(choice).use { recognizer ->
                 if (!dictationRecognition.canCheckVoxLinguaWithBatchModel()) return null
                 if (BuildConfig.DEBUG && stillListening()) {
                     Log.d("SeliaSpeakRouting", "prepared model=${choice.model.id} language=${choice.language}")
+                }
+                if (previewOpening != null) {
+                    val listening = withContext(Dispatchers.Main.immediate) {
+                        val active = session === running && state == State.LISTENING && running.needsPreviewSamples()
+                        if (active) running.phrasePreview = true
+                        active
+                    }
+                    if (listening) {
+                        val phrases = speechGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
+                        publishBatchPhrases(running, recognizer, phrases, phrases.accept(previewOpening), choice.language,
+                            firstOnly = true)
+                    }
+                    running.stopPreviewInput()
+                    if (running.overflow) return null
                 }
                 dictationRecognition.finishWithOpenBatchModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
                     verifyDetector = { verifyModel(running, it) })
@@ -1855,7 +1879,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     session === running && state == State.LISTENING
                 }
                 if (listening) {
-                    val result = previewOrukeet(recognizer, window)
+                    val result = previewBatchPhrase(recognizer, window)
                     if (result != null && result.text.isNotBlank()) withContext(Dispatchers.Main.immediate) {
                         val cleanupLanguage = if (running.cleanup.worker != null &&
                             dictationRecognition.allowsLiveCleanup(running.config, recognizer.spec)
@@ -2569,7 +2593,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val draft: FieldDraft,
         val models: DictationModelFiles,
         val batchAudio: CompletableDeferred<CapturedSpeech>?,
-        var orukeetPreview: Boolean,
+        var phrasePreview: Boolean,
         val formatting: SessionTextFormatting?,
         val transcription: CloudProfile?,
         val cloudCleanup: CloudProfile?,
@@ -2625,6 +2649,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val nextCloudTransportForTest = AtomicReference<CloudDictation?>(null)
         internal val nextFormatterInputForTest = AtomicReference<((String, Boolean) -> String)?>(null)
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
+        internal val parakeetPhraseProbeForTest = AtomicBoolean(false)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)
         internal val shortenedFinalCleanupForTest = AtomicReference<String?>(null)
