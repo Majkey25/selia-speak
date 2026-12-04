@@ -758,6 +758,54 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
     }
 
+    @Test
+    fun comparesParakeetV3AcrossABilingualPause() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetV3BilingualPause") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).let { clip ->
+            val gain = 10f.pow(10f / 20f)
+            FloatArray(rate * 88 / 10) { clip[it] * gain }
+        }
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val clips = mapOf("cs" to czech, "en" to english)
+        val references = mapOf("cs" to CZECH_REFERENCE.normalizedWords(), "en" to ENGLISH_REFERENCE.normalizedWords())
+        val parakeet = ModelCatalog.PARAKEET_V3_MODEL_ID
+        val config = SpeakConfig(activeModelId = parakeet, routingEnabled = true, livePreview = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet, "en" to "zipformer-en-streaming"),
+            routingFallbackModelId = parakeet)
+        val recognition = DictationRecognition(context)
+        for ((first, second) in listOf("cs" to "en", "en" to "cs", "cs" to "cs", "en" to "en")) {
+            val samples = publicFixturePcm16(clips.getValue(first) + FloatArray(rate) + clips.getValue(second)).normalizedPcm16()
+            val bounds = gate.speechRange(samples, rate)
+            val reference = references.getValue(first) + references.getValue(second)
+            repeat(2) { pair ->
+                val outputs = mutableMapOf<Boolean, RecognitionResult>()
+                for (enabled in if (pair == 0) listOf(false, true) else listOf(true, false)) {
+                    val started = SystemClock.elapsedRealtime()
+                    val cpu = Process.getElapsedCpuTime()
+                    val selection = DictationModelFiles({ repository.acquireVerified(it, reuseRecent = true) }).use { files ->
+                        recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled), null, false, samples, bounds,
+                            verifyModel = { files.verify(it) }, previewLanguage = first, retireLiveCleanup = {})
+                    }
+                    val result = checkNotNull(selection.result)
+                    outputs[enabled] = result
+                    val edits = align(reference, result.text.normalizedWords()).total
+                    Log.i(TAG, "parakeet_v3_bilingual first=$first second=$second pair=$pair enabled=$enabled " +
+                        "model=${selection.choice.model.id} ref_words=${reference.size} edits=$edits " +
+                        "wall_ms=${SystemClock.elapsedRealtime() - started} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+                    if (enabled && first != second) {
+                        assertEquals(parakeet, selection.choice.model.id)
+                        assertEquals("Both languages in spoken order: $first then $second", reference, result.text.normalizedWords())
+                    }
+                }
+                if (first == second) assertEquals("Preserve same-language output: $first", outputs[false], outputs[true])
+            }
+        }
+    }
+
     private suspend fun compareParakeetV3EndCorpus(context: Context, recognizer: LocalRecognizer, impulse: FloatArray) {
         val directory = File(context.filesDir, "czech-search-corpus")
         assertEquals("Pinned Czech development subset",

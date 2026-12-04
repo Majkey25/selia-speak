@@ -282,7 +282,7 @@ internal class DictationRecognition(
             // A detector may need the same native slot as Orukeet to resolve the final route.
             if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID || checkEnding && previewPrepared == null) {
                 val speech = finalAudio().takeIf { it.matches(window) } ?: return null
-                val finalRoute = if (checkEnding) {
+                val finalRoute = if (checkEnding || choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID) {
                     val start = speech.bounds.routingStart
                     checkLaterLanguage(config, choice, null, speech, start until start + window.size, detectLanguage)
                 } else FinalRoute(choice)
@@ -441,7 +441,7 @@ internal class DictationRecognition(
             return SessionRecognition(choice, null, minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES),
                 splitAt = route.splitAt)
         }
-        return transcribe(choice, recognizer, speech)
+        return transcribe(choice, recognizer, speech, splitAt = route.splitAt)
     }
 
     private suspend fun chooseFinalRoute(
@@ -496,6 +496,49 @@ internal class DictationRecognition(
             propagateDetectorFailure, streamingPreview)
     }
 
+    private suspend fun splitParakeetRoute(
+        config: SpeakConfig,
+        opening: RecognitionChoice,
+        speech: CapturedSpeech,
+        openingLanguage: String?,
+        detectLanguage: suspend (FloatArray) -> String?,
+    ): FinalRoute? {
+        if (!config.routingFallbackOnLanguageChange || !config.livePreview || config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID ||
+            openingLanguage == null || openingLanguage !in config.routes) return null
+        val model = if (opening.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID) opening.model
+            else laterLanguageFallback(config, opening)?.takeIf { it.id == ModelCatalog.PARAKEET_V3_MODEL_ID } ?: return null
+        if (openingLanguage !in model.languages || config.routes.keys.none { it != openingLanguage && it in model.languages }) return null
+        val (samples, bounds) = speech
+        val start = bounds.audio.first
+        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+        if (bounds.audio.last + 1 - start > PARAKEET_MAX_SAMPLES) return null
+        val caller = coroutineContext
+        val gate = SpeechGate()
+        val rate = AudioCapture.SAMPLE_RATE
+        val split = gate.languagePauseMidpoint(samples, rate,
+            (start + VOX_MIN_ROUTING_TAIL_SAMPLES) until (end - VOX_MIN_ROUTING_TAIL_SAMPLES),
+            caller::ensureActive) ?: return null
+        return try {
+            val before = maxOf(start, split - ROUTING_TAIL_SAMPLES)
+            val after = minOf(end, split + ROUTING_TAIL_SAMPLES)
+            val first = detectLanguage(samples.copyOfRange(before, split))
+            if (first != openingLanguage) return null
+            val last = detectLanguage(samples.copyOfRange(split, after))
+            if (last == first || last !in config.routes || last !in model.languages) return null
+            // A confirmed pause may use the same configured fallback as ordinary tail routing.
+            val choice = if (model == opening.model) opening else selectModel(config, last, previewLanguage = openingLanguage)
+            if (choice.model != model || model != opening.model && choice.language != null) return null
+            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "Parakeet language pause sample=$split before=$first after=$last")
+            FinalRoute(choice, split)
+        } catch (_: LanguageDetectorException) {
+            null
+        } catch (_: ModelIntegrityException) {
+            null
+        } catch (_: MissingLanguageRouteException) {
+            null
+        }
+    }
+
     private fun laterLanguageFallback(config: SpeakConfig, opening: RecognitionChoice): ModelSpec? {
         val language = opening.language ?: return null
         if (!config.livePreview || !config.routingFallbackOnLanguageChange) return null
@@ -519,6 +562,7 @@ internal class DictationRecognition(
         streamingPreview: SessionRecognition? = null,
     ): FinalRoute {
         val unchanged = FinalRoute(opening)
+        splitParakeetRoute(config, opening, speech, previewLanguage ?: opening.language, detectLanguage)?.let { return it }
         val language = opening.language ?: return unchanged
         if (previewLanguage != null && language != previewLanguage) return unchanged
         val fallback = laterLanguageFallback(config, opening) ?: return unchanged
@@ -630,8 +674,7 @@ internal class DictationRecognition(
         caller.ensureActive()
         if (BuildConfig.DEBUG) observeBatchAudioForTest?.invoke(choice, speech)
         val span = when {
-            splitAt != null -> speech.bounds.audio
-            choice.model.id == ModelCatalog.ORUKEET_MODEL_ID -> orukeetDecodeSpan(speech, caller::ensureActive)
+            splitAt == null && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID -> orukeetDecodeSpan(speech, caller::ensureActive)
             choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && speech.bounds.ordinaryOnset &&
                 speech.bounds.audio.first == speech.bounds.routingStart ->
                 parakeetV3DecodeSpan(context.assets, speech.samples, speech.bounds.audio, caller::ensureActive)

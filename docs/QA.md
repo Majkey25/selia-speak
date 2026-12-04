@@ -6377,6 +6377,40 @@ test ran with the experimental phrase preview disabled.
 adb -s DEVICE shell am instrument -w -e parakeetV3EndGuard true -e parakeetV3EndCorpus true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesGuardedParakeetV3EndWithQuietAndResumedSpeech' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Parakeet v3 across a bilingual pause
+
+With live preview, VoxLingua and the optional language-change fallback
+enabled, the router checks both sides of a pause in a capture that fits in
+one Parakeet v3 input window. A split requires two distinct configured
+languages. The app decodes the two ranges with one Parakeet session. If
+the language check fails or either segment cannot be transcribed, the
+normal full-audio path remains available.
+
+The offline Huawei YAL-L21 replayed the pinned Czech and English fixtures
+in both orders with a one-second gap. With Parakeet alone, one native
+decode needed 17 word edits for Czech then English and 21 for English then
+Czech. Two decodes at the confirmed pause needed zero edits out of 28 in
+both orders. Each comparison ran twice with alternating order.
+
+The configured routing test uses Parakeet v3 for Czech and as fallback,
+and Zipformer for English. The Czech-first baseline needed 17 edits with
+Parakeet. The English-first baseline stayed on Zipformer and needed 15.
+With the option enabled, both selected Parakeet and matched all 28 words.
+The English-first comparison includes switching the ASR model. These
+are replays of fixed phrases with a pause on a USB-powered phone.
+
+The floating microphone replay inserted all 28 words in each order.
+Undo restored the text and caret after both insertions. The English-first
+case took 6.975 s from Stop to insertion, including the switch from the
+live Zipformer route to Parakeet. This test injects published fixture PCM
+into the capture callback. It leaves continuous human speech and battery
+discharge unmeasured.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetV3BilingualPause true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesParakeetV3AcrossABilingualPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e parakeetSplitOverlay true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsBothLanguagesAcrossAParakeetPauseInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak

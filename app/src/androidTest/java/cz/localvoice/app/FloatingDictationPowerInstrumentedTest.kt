@@ -1402,6 +1402,12 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     @Test
+    fun keepsBothLanguagesAcrossAParakeetPauseInTheEditor() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetSplitOverlay") == "true")
+        checkConfiguredOverlay(routes = mapOf("cs" to ModelCatalog.PARAKEET_V3_MODEL_ID, "en" to "zipformer-en-streaming"))
+    }
+
+    @Test
     fun transcribesLongCzechDictationWithOnlyABatchRoute() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("batchRoutePreparation") == "true")
@@ -2270,7 +2276,8 @@ class FloatingDictationPowerInstrumentedTest {
                         val detector = if (finalRouteChange) {
                             InstrumentationRegistry.getArguments().getString("handoffDetector", "whisper-base-lid")
                         } else InstrumentationRegistry.getArguments().getString("routedDetector", ModelCatalog.VOXLINGUA_MODEL_ID)
-                        val languageChangeFallback = (reverseRouteChange || finalRouteChange) &&
+                        val parakeetSplit = InstrumentationRegistry.getArguments().getString("parakeetSplitOverlay") == "true"
+                        val languageChangeFallback = parakeetSplit || (reverseRouteChange || finalRouteChange) &&
                             InstrumentationRegistry.getArguments().getString("handoffLanguageChangeFallback") == "true"
                         val retryUnmatched = InstrumentationRegistry.getArguments().getString("unmatchedOverlayRecovery") != null
                         val cleanupModelId = if (finalRouteChange) {
@@ -2283,9 +2290,11 @@ class FloatingDictationPowerInstrumentedTest {
                             semanticModelId = if (cleanup) cleanupModelId else current.semanticModelId,
                             detectorModelId = detector,
                             routingAutomaticFallback = fallbackModelId != null,
-                            routingFallbackModelId = if (reverseRouteChange || languageChangeFallback || retryUnmatched) {
-                                ModelCatalog.ORUKEET_MODEL_ID
-                            } else fallbackModelId.takeUnless { implicitFallback },
+                            routingFallbackModelId = when {
+                                parakeetSplit -> ModelCatalog.PARAKEET_V3_MODEL_ID
+                                reverseRouteChange || languageChangeFallback || retryUnmatched -> ModelCatalog.ORUKEET_MODEL_ID
+                                else -> fallbackModelId.takeUnless { implicitFallback }
+                            },
                             routingFallbackOnLanguageChange = languageChangeFallback,
                             routes = routes,
                         )
@@ -2343,6 +2352,7 @@ class FloatingDictationPowerInstrumentedTest {
         val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
         val routedCorpus = auditArguments.getString("routedOverlayCorpus") == "true"
         val phraseProbe = auditArguments.getString("parakeetPhraseProbe")
+        val parakeetSplit = routed && auditArguments.getString("parakeetSplitOverlay") == "true"
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
@@ -2362,7 +2372,7 @@ class FloatingDictationPowerInstrumentedTest {
         require(!replayRoutingAudio || contextualReplay || continuousBilingual || routed &&
             (shortBatchRoute || cancelPreparedBatch || fallbackPreviewProbe != null ||
                 auditArguments.getString("unmatchedOverlay") == "true" ||
-                shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus || phraseProbe != null ||
+                shortMixedBatch || finalRouteChange || reverseRouteChange || routedCorpus || parakeetSplit || phraseProbe != null ||
                 auditArguments.getString("unavailableRoutedDefault") == "true" ||
             auditArguments.getString("routedOrukeetPreview") == "true"))
         val config = configure?.invoke(false) ?: SpeakSettings.load(context)
@@ -3605,6 +3615,29 @@ class FloatingDictationPowerInstrumentedTest {
                     auditContinuousBilingual(context, choice, audio, playback, reference, committed, order, !replayRoutingAudio)
                 }
                 check(routedMismatches.isEmpty()) { "Continuous bilingual transcription failed for $routedMismatches" }
+            } else if (parakeetSplit) {
+                val rate = AudioCapture.SAMPLE_RATE
+                val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+                val gain = 10f.pow(10f / 20f)
+                val czech = FloatArray(rate * 88 / 10) { source[it] * gain }
+                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val gap = FloatArray(rate)
+                for (czechFirst in listOf(true, false)) {
+                    val samples = if (czechFirst) czech + gap + english else english + gap + czech
+                    val reference = if (czechFirst) "$czechReference $LOOPBACK_ENGLISH_REFERENCE"
+                        else "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
+                    val before = System.currentTimeMillis()
+                    val routedLanguage = if (czechFirst) "cs" else "null"
+                    record("parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}", samples, stopLabel,
+                        matches = { false }, matchesFinal = { it.trim() == reference }, previewExpected = false,
+                        routedReference = reference,
+                        routingLogAfterEnd = "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID} language=$routedLanguage",
+                    )
+                    if (routedMismatches.isEmpty()) {
+                        automation.awaitRoutingLog(before, "Parakeet language pause", matchPrefix = true)
+                    }
+                }
+                check(routedMismatches.isEmpty()) { "Bilingual Parakeet transcript mismatches: $routedMismatches" }
             } else if (reverseRouteChange) {
                 val rate = AudioCapture.SAMPLE_RATE
                 val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)

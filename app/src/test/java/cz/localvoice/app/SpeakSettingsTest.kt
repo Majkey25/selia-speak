@@ -347,6 +347,41 @@ class SpeakSettingsTest {
         assertNull(prepare(false, "cs", "ja", offset = 0.02f))
     }
 
+    @Test fun aPreparedParakeetRouteSurvivesOptionalLanguageDetectionFailure() = runBlocking<Unit> {
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val english = "zipformer-en-streaming"
+        markModelInstalled(parakeet.id)
+        markModelInstalled(english)
+        val config = SpeakConfig(activeModelId = parakeet.id, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet.id, "en" to english),
+            routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val audio = FloatArray(13 * rate) { index ->
+            if (index in 7 * rate until 8 * rate) 0f else if (index % 2 == 0) 0.1f else -0.1f
+        }
+        val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
+        val recognition = DictationRecognition(context)
+        suspend fun prepare(tailLanguage: String?): SessionRecognition? {
+            var calls = 0
+            return recognition.prepareRoutedOrukeet(config, null, { audio.copyOf(ROUTING_FINAL_SAMPLES) },
+                verifyModel = { error("No recognizer is needed to prepare the route") },
+                detectLanguage = {
+                    when (++calls) {
+                        1, 2 -> "cs"
+                        3 -> tailLanguage ?: throw LanguageDetectorException(IllegalStateException())
+                        else -> error("Unexpected language check")
+                    }
+                },
+                verifyCandidate = { error("No speculative model is needed") },
+                finalAudio = { speech },
+            ).also { assertEquals(3, calls) }
+        }
+        val original = SessionRecognition(RecognitionChoice(parakeet, "cs"), null, ROUTING_FINAL_SAMPLES)
+        assertEquals(original, prepare(null))
+        assertEquals(original, prepare("cs"))
+        assertEquals(original.copy(splitAt = 15 * rate / 2), prepare("en"))
+    }
+
     @Test fun failedFirstSegmentGoesStraightToTheCompleteRecording() = runBlocking<Unit> {
         val span = 10..29
         val opening = 10..19

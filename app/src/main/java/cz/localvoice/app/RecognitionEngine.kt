@@ -582,7 +582,7 @@ class LocalRecognizer internal constructor(
     }
 }
 
-private const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
+internal const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
 private const val ORUKEET_QUIET_RMS = 0.005
 
 private fun orukeetUntranscribedEdge(
