@@ -360,8 +360,51 @@ on. Both results already had the correct weekday and both kept `napalované`.
 The field committed 0.488 and 29.629 s after Stop, respectively. The cleanup
 run spent 13.283 s initializing Qwen3 1.7B and 15.027 s applying the edit.
 The full Czech repair assertion failed after Undo restored the field and caret.
-The CTC results support testing acoustic recognition alternatives on a larger
-corpus. The semantic repair and catalog integration remain open.
+#### Comparing 24 Czech recordings with Orukeet
+
+The offline Huawei used the original 12 Czech FLEURS cases from the
+[catalog benchmark](QA.md#comparable-czech-and-english-model-measurements)
+and the next 12 distinct sentence IDs in the same SHA-256 basename
+order. The pinned Czech split's 723 rows all have the `MALE` label. The
+additional cases use different sentences. Speaker independence is unknown.
+Rebuilding both historical language sets reproduced the published manifest
+hash. The 24 Czech clips total 275.280 seconds and 417 reference words.
+The Czech-only manifest SHA-256 is
+`6628cdef64f18effad5ed377013acc9ebb86558c02b086f1daa4bb95d2a8b54d`.
+
+The same Huawei used two CPU threads and two decodes per recording in each
+configuration. Each configuration repeated its normalized hypotheses.
+Orukeet ran through the app benchmark. The FastConformer ONNX probe ran
+on precomputed log-mel inputs. The FastConformer sherpa-onnx probe ran
+directly from the same WAVs, including its feature extraction and CTC decode.
+
+| Configuration | Original set edits / 190 words | Additional set edits / 227 words | Total edits / 417 words | Wall / process CPU per 30 s of audio |
+| --- | ---: | ---: | ---: | ---: |
+| Orukeet, app benchmark | 39 | 43 | 82 | 3.042 / 6.163 s |
+| FastConformer, prepared features | 40 | 40 | 80 | 0.433 / 0.669 s |
+| FastConformer, WAV through sherpa-onnx 1.13.6 | 42 | 38 | 80 | 0.401 / 0.794 s |
+
+Compared with Orukeet, the WAV probe had fewer edits on 11 recordings,
+the same number on five and more on eight. The two FastConformer paths
+had the same overall count with different errors. A separate calculation
+reproduced the edit totals from each set of saved hypotheses. All three timings
+exclude initial model load. The WAV probe loaded in 1.033 s with the
+bundled Android JNI and app runtime classes in a standalone process.
+These are sequential USB runs on one phone.
+
+The upstream graph lacks the metadata sherpa-onnx requires. The WAV
+probe added `model_type=nemo_ctc`, `vocab_size=513`,
+`subsampling_factor=8` and `normalize_type=per_feature`, and mapped the
+publisher's labels to their existing indices in a sherpa token file.
+The derived graph and token file SHA-256 values were respectively
+`f6abe3ba09694a880d6596f61e6b9ef9424593b9a924603b6a5c616ee2c42cc3` and
+`cbe5c98a0f883e9f381311fcd3c024571f9185b761413330bb4fd99db0ee4bbd`.
+[Pinned sherpa model reader](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/offline-nemo-enc-dec-ctc-model.cc)
+
+The result supports a Czech-only candidate for phones where download
+size and CPU load matter. Catalog and routing integration, microphone
+capture, editor insertion, speaker diversity and battery discharge remain
+unverified. The Czech semantic repair remains a separate problem.
 
 ### A single output token for local editing on Huawei
 
