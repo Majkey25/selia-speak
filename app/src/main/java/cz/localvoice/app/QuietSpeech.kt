@@ -5,6 +5,7 @@ import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
@@ -68,6 +69,46 @@ internal fun supportsOrukeetSpeechRetry(
         return false
     } finally {
         vad.release()
+    }
+}
+
+internal fun parakeetV3DecodeSpan(
+    assets: AssetManager, samples: FloatArray, span: IntRange, checkpoint: () -> Unit,
+): IntRange {
+    val pulse = isolatedParakeetTailStart(samples, span) ?: return span
+    val prefix = SpeechGate().findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = pulse,
+        checkpoint = checkpoint, startInclusive = span.first)?.audio ?: return span
+    if (prefix.first != span.first || prefix.last >= span.last) return span
+    val keep = prefix.last + 1
+    checkpoint()
+    val discardedEnd = span.last + 1
+    return try {
+        val vad = openSpeechVad(assets)
+        try {
+            val window = FloatArray(VAD_WINDOW)
+            for (gain in listOf(1f, QUIET_GAIN)) {
+                vad.reset()
+                for (offset in keep until discardedEnd step VAD_WINDOW) {
+                    checkpoint()
+                    for (index in window.indices) {
+                        val position = offset + index
+                        window[index] = if (position < discardedEnd) (samples[position] * gain).coerceIn(-1f, 1f) else 0f
+                    }
+                    // A single possibly voiced window is enough to preserve the original input.
+                    val confidence = vad.compute(window)
+                    if (!(confidence >= 0f && confidence < TAIL_RECHECK_CONFIDENCE)) return span
+                }
+            }
+            span.first until keep
+        } finally {
+            vad.release()
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: RuntimeException) {
+        span
+    } catch (_: LinkageError) {
+        span
     }
 }
 

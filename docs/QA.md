@@ -6325,6 +6325,58 @@ no routing, editor or battery measurement.
 adb -s DEVICE shell am instrument -w -e parakeetV3Tail true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesParakeetV3TrailingAudioOnTheSameCzechSpeech' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Guarded Parakeet TDT v3 endpoint
+
+The final dictation path checks an isolated burst of up to two 20 ms frames
+after a one-second pause. It applies the ordinary speech gate to the prefix
+and lets Silero inspect every discarded sample at original and boosted gain.
+Any possible speech preserves the original range. Earlier one-second pauses
+also preserve the range. An earlier experimental cut changed words in two
+Czech clauses separated by a pause even though the edit count stayed at four.
+
+The check uses the retained speech start and runs only for ordinary Parakeet
+v3 captures of up to 20 seconds. An explicit language split or adjusted
+quiet opening uses the existing decode path. Routing resolves before the
+check, and the original PCM stays intact.
+
+The USB-connected, offline Huawei replay includes the original impulse,
+30 extra seconds of leading silence, a quiet final word, and resumed
+speech. On the below-threshold Czech continuation the energy rule proposed
+a trim, then Silero retained the complete input. That recording's baseline
+already missed the quiet clause. The second Czech clause and the raw Czech
+to English control kept their exact baseline transcripts with the final
+pause check. The raw bilingual Parakeet control had 19 edits in 28 words.
+The isolated impulse case improved from one edit to zero edits in 11 words
+in both passes. Decode plus the endpoint check took 1.214 to 1.228 s,
+compared with 1.502 to 1.589 s for decoding with the original range. The
+30-second leading-silence control also matched all 11 words after trimming.
+
+The corpus arm uses the pinned [Czech development subset](#czech-decoder-search-on-identical-digital-and-microphone-inputs)
+with 12 recordings and 198 reference words. It decodes the original
+recording, the recording with the same late impulse appended, and the
+guarded version of the recording with the impulse. It checks every input
+hash, compares full normalized transcripts, and gates regressions in edit
+counts and the final word.
+
+The 12 clean recordings totaled 33 edits. The added impulse raised that
+to 40. The guard restored the exact clean transcript for one recording,
+reducing its edits from eight to six. The other 11 kept their exact noisy
+baseline transcripts. Total edits with the guard were 38. This corpus is
+read speech with a synthetic tail. Unplugged power remains unmeasured.
+
+The routed editor test replayed three full Czech inputs with the original
+impulse and two English controls. VoxLingua selected the Czech Parakeet v3
+and English Zipformer routes as configured. The Czech attempts inserted
+all 33 reference words and took 2.085 to 2.228 s from Stop to insertion.
+The earlier run of the same replay without the guard had three edits and
+took 2.473 to 2.598 s. Both English controls matched all 17 words. Undo
+restored the text and caret after every insertion. The route and editor
+test ran with the experimental phrase preview disabled.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetV3EndGuard true -e parakeetV3EndCorpus true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesGuardedParakeetV3EndWithQuietAndResumedSpeech' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak

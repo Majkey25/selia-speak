@@ -702,6 +702,39 @@ internal fun parakeetRanges(samples: FloatArray, span: IntRange = samples.indice
     if (start < end) yield(start until end)
 }
 
+internal fun isolatedParakeetTailStart(samples: FloatArray, span: IntRange): Int? {
+    val rate = AudioCapture.SAMPLE_RATE
+    val frame = rate / 50
+    val threshold = SpeechGate.DEFAULT_MINIMUM_RMS * SpeechGate.DEFAULT_MINIMUM_RMS
+    val end = span.last + 1
+    // Keep the original boundaries of recordings that the decoder splits.
+    if (end - span.first > PARAKEET_MAX_SAMPLES) return null
+    val searchStart = maxOf(span.first, end - 4 * rate)
+    var burstStart = end
+    var burstEnd = end
+    var speechStart: Int? = null
+    for (offset in (span.last / frame * frame) downTo span.first step frame) {
+        if (speechStart == null && offset < searchStart) return null
+        val frameEnd = minOf(offset + frame, end)
+        if (samples.centeredFrameEnergy(offset, frameEnd) < (frameEnd - offset) * threshold) continue
+        if (speechStart != null) {
+            // Changing the tail can change recognition of earlier phrases across a pause.
+            if (speechStart - frameEnd >= rate) return null
+            speechStart = offset
+        } else if (burstStart == end) {
+            if (end - frameEnd < rate / 10) return null
+            burstStart = offset
+            burstEnd = frameEnd
+        } else if (frameEnd == burstStart && burstEnd - offset <= 2 * frame) {
+            burstStart = offset
+        } else {
+            if (burstStart - frameEnd < rate || frameEnd - span.first < rate) return null
+            speechStart = offset
+        }
+    }
+    return burstStart.takeIf { speechStart != null }
+}
+
 // A constant microphone offset must not turn a pause into speech.
 private fun FloatArray.centeredFrameEnergy(start: Int, end: Int): Double {
     var sum = 0.0

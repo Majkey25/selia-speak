@@ -1,5 +1,6 @@
 package cz.localvoice.app
 
+import android.content.Context
 import android.os.Build
 import android.os.Debug
 import android.os.PowerManager
@@ -18,6 +19,7 @@ import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.WaveReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -30,6 +32,7 @@ import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.coroutines.coroutineContext
 
 private const val TAG = "SeliaSpeakAsrBench"
 
@@ -666,6 +669,135 @@ class SpeechModelBenchmarkInstrumentedTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun comparesGuardedParakeetV3EndWithQuietAndResumedSpeech() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("parakeetV3EndGuard") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val rate = AudioCapture.SAMPLE_RATE
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).let { clip ->
+            val gain = 10f.pow(10f / 20f)
+            FloatArray(clip.size) { clip[it] * gain }
+        }
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czechReference = CZECH_REFERENCE.normalizedWords()
+        val englishReference = ENGLISH_REFERENCE.normalizedWords()
+        val lastWordRange = (rate * 745 / 100) until (rate * 825 / 100)
+        val quietLastWord = czech.copyOf().apply {
+            for (index in lastWordRange) this[index] *= 0.25f
+        }
+        val postponedLastWord = czech.copyOf().apply {
+            fill(0f, fromIndex = lastWordRange.first, toIndex = rate * 9)
+            for ((offset, index) in lastWordRange.withIndex()) this[rate * 9 + offset] = czech[index] * 0.16f
+        }
+        val clauseStart = rate * 62 / 10
+        val clause = czech.copyOfRange(clauseStart, lastWordRange.last + 1)
+        val belowGateGain = (SpeechGate.DEFAULT_MINIMUM_RMS * 0.98 / clause.maxOf(::abs)).toFloat()
+        val quietClause = czech.copyOf(clauseStart) + FloatArray(rate * 4 / 5) +
+            FloatArray(clause.size) { clause[it] * belowGateGain } + FloatArray(rate / 5) +
+            czech.copyOfRange(rate * 1006 / 100, czech.size)
+        val cases = listOf(
+            Triple("late_impulse", czech, czechReference),
+            Triple("late_impulse_after_long_start", FloatArray(30 * rate) + czech, czechReference),
+            Triple("clean", czech.copyOf(rate * 88 / 10), czechReference),
+            Triple("quiet_last_word", quietLastWord, czechReference),
+            Triple("quiet_word_after_pause", postponedLastWord, czechReference),
+            Triple("below_gate_clause_after_pause", quietClause, czechReference),
+            Triple("czech_after_pause", czech + FloatArray(rate) + czech, czechReference + czechReference),
+            Triple("english_after_pause", czech + FloatArray(rate) + english, czechReference + englishReference),
+        )
+        val repository = ModelRepository(context)
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val gate = SpeechGate()
+        val caller = coroutineContext
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                repeat(2) { round ->
+                    for ((name, clip, reference) in cases) {
+                        val samples = publicFixturePcm16(clip).normalizedPcm16()
+                        val span = gate.speechRange(samples, rate).audio
+                        val proposed = isolatedParakeetTailStart(samples, span)
+                        val variants = listOf("baseline", "guard")
+                        val transcripts = mutableMapOf<String, List<String>>()
+                        for (mode in if (round == 0) variants else variants.asReversed()) {
+                            val started = SystemClock.elapsedRealtimeNanos()
+                            val cpu = Process.getElapsedCpuTime()
+                            val used = if (mode == "guard") {
+                                parakeetV3DecodeSpan(context.assets, samples, span, caller::ensureActive)
+                            } else span
+                            val guardUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
+                            val words = recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = used).text.normalizedWords()
+                            val elapsedUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
+                            val cpuMs = Process.getElapsedCpuTime() - cpu
+                            transcripts[mode] = words
+                            Log.i(TAG, "parakeet_v3_end round=${round + 1} case=$name mode=$mode " +
+                                "start=${span.first} end=${span.last + 1} proposal=$proposed used=${used.last + 1} " +
+                                "ref_words=${reference.size} edits=${align(reference, words).total} last=${words.lastOrNull()} " +
+                                "guard_us=$guardUs total_us=$elapsedUs cpu_ms=$cpuMs")
+                            if (mode == "guard" && name.startsWith("late_impulse")) {
+                                assertTrue("The impulse must be trimmed", used.last < span.last)
+                            }
+                            if (mode == "guard" && name == "below_gate_clause_after_pause") {
+                                assertTrue("Low-energy speech must reach the VAD check", proposed != null)
+                                assertEquals("The VAD must preserve the weak continuation", span, used)
+                            }
+                        }
+                        if (name.startsWith("late_impulse") || name in setOf("clean", "quiet_last_word")) {
+                            assertEquals("Complete Czech text: $name", reference, transcripts.getValue("guard"))
+                        } else {
+                            assertEquals("Preserve resumed transcript: $name", transcripts.getValue("baseline"), transcripts.getValue("guard"))
+                        }
+                    }
+                }
+                if (arguments.getString("parakeetV3EndCorpus") == "true") {
+                    compareParakeetV3EndCorpus(context, recognizer, czech.copyOfRange(rate * 1006 / 100, rate * 1010 / 100))
+                }
+            }
+        }
+    }
+
+    private suspend fun compareParakeetV3EndCorpus(context: Context, recognizer: LocalRecognizer, impulse: FloatArray) {
+        val directory = File(context.filesDir, "czech-search-corpus")
+        assertEquals("Pinned Czech development subset",
+            "8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f", sha256(File(directory, "cases.tsv")))
+        val gate = SpeechGate()
+        val rate = AudioCapture.SAMPLE_RATE
+        val caller = coroutineContext
+        var trimmed = 0
+        for (case in loadCases(directory, mapOf("cs" to 12))) {
+            val gain = minOf(10f.pow(10f / 20f), 0.75f / case.samples.maxOf(::abs))
+            val clean = FloatArray(case.samples.size) { case.samples[it] * gain }
+            val cleanPcm = publicFixturePcm16(clean).normalizedPcm16()
+            val noisyPcm = publicFixturePcm16(clean + FloatArray(rate * 13 / 10) + impulse).normalizedPcm16()
+            val cleanSpan = gate.speechRange(cleanPcm, rate).audio
+            val noisySpan = gate.speechRange(noisyPcm, rate).audio
+            val cleanWords = recognizer.transcribe(cleanPcm, splitOrukeetAtPauses = true, span = cleanSpan).text.normalizedWords()
+            val baseline = recognizer.transcribe(noisyPcm, splitOrukeetAtPauses = true, span = noisySpan).text.normalizedWords()
+            val start = SystemClock.elapsedRealtimeNanos()
+            val guardedSpan = parakeetV3DecodeSpan(context.assets, noisyPcm, noisySpan, caller::ensureActive)
+            val guardUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
+            val guarded = recognizer.transcribe(noisyPcm, splitOrukeetAtPauses = true, span = guardedSpan).text.normalizedWords()
+            val last = case.reference.last()
+            val baselineEdits = align(case.reference, baseline).total
+            val guardEdits = align(case.reference, guarded).total
+            Log.i(TAG, "parakeet_v3_end_corpus case=${case.name} ref_words=${case.reference.size} " +
+                "clean_edits=${align(case.reference, cleanWords).total} baseline_edits=$baselineEdits " +
+                "guard_edits=$guardEdits clean_last=${cleanWords.lastOrNull() == last} " +
+                "baseline_last=${baseline.lastOrNull() == last} guard_last=${guarded.lastOrNull() == last} " +
+                "removed=${noisySpan.last - guardedSpan.last} matches_clean=${guarded == cleanWords} " +
+                "matches_baseline=${guarded == baseline} guard_us=$guardUs")
+            assertTrue("No added errors: ${case.name}", guardEdits <= baselineEdits)
+            if (baseline.lastOrNull() == last) assertEquals("Preserve the final word: ${case.name}", last, guarded.lastOrNull())
+            if (guardedSpan != noisySpan) {
+                trimmed++
+                assertEquals("Recover the clean transcript: ${case.name}", cleanWords, guarded)
+            } else {
+                assertEquals("Preserve an untrimmed transcript: ${case.name}", baseline, guarded)
+            }
+        }
+        assertTrue("Exercise a positive trim outside the single-clip probe", trimmed > 0)
     }
 
     @Test
