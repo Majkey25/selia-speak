@@ -1864,6 +1864,41 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun keepsTheConfirmedPreparedOpeningWhenTheFinalWindowMisses() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("preparedBilingualRetry") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val recognition = DictationRecognition(context)
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val english = "zipformer-en-streaming"
+        val config = SpeakConfig(activeModelId = english, language = "en", routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet.id, "en" to english),
+            routingFallbackModelId = parakeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).copyOf(rate * 88 / 10)
+        val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val samples = czech + FloatArray(rate) + quote
+        val speech = CapturedSpeech(samples, SpeechGate().speechRange(samples, rate))
+        assertTrue(speech.bounds.routingSamples > ROUTING_FINAL_SAMPLES)
+        val detections = listOf("sk", "en", "cs", "en").iterator()
+
+        DictationModelFiles(repository::acquireVerified).use { models ->
+            models.verify(parakeet)
+            val result = recognition.nativeWork.withLock {
+                recognition.openSpeechModel(RecognitionChoice(parakeet, "cs")).use { prepared ->
+                    recognition.finishWithOpenBatchModel(config, prepared, speech, preparedParakeetLanguage = "cs") {
+                        detections.next()
+                    }
+                }
+            }
+            assertEquals(parakeet.id, result.choice.model.id)
+            assertFalse(detections.hasNext())
+            val expected = "${CZECH_REFERENCE.wordsOnly()} ${ENGLISH_REFERENCE.wordsOnly()}"
+            assertTrue(wordEdits(expected, checkNotNull(result.result).text.wordsOnly()) <= 2)
+        }
+    }
+
+    @Test
     fun comparesProcessCpuWhenKeepingOrukeetForTheFinalRoute() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetReuseCpu") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

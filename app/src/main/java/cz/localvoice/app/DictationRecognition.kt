@@ -207,6 +207,7 @@ internal class DictationRecognition(
         input: ReceiveChannel<ShortArray>,
         overflow: () -> Boolean,
         verifyModel: suspend (ModelSpec) -> Unit,
+        config: SpeakConfig? = null,
         publish: suspend (RecognitionResult) -> Unit,
     ): SessionRecognition {
         val contextSamples = routedPrefix?.let { it.previewAudio.size - it.languageOffset } ?: 0
@@ -219,6 +220,9 @@ internal class DictationRecognition(
             // The provisional route may change when Stop checks the full recording.
             if (routedPrefix == null) throw error
             null
+        } catch (error: LinkageError) {
+            if (routedPrefix == null) throw error
+            null
         }
 
         val recognizer = tryPreview {
@@ -226,33 +230,93 @@ internal class DictationRecognition(
             openSpeechModel(choice)
         } ?: return incomplete
         val quiet = routedPrefix?.quiet == true
-        val result = recognizer.use {
-            val stream = tryPreview { it.openStream() } ?: return incomplete
+        val fallback = config?.takeIf {
+            routedPrefix != null && !quiet && it.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID
+        }?.let { laterLanguageFallback(it, choice) }?.takeIf { ModelRepository(context).isInstalled(it) }
+        val alternateLanguages = fallback?.let { model ->
+            config.routes.keys.filter { language ->
+                language != choice.language && language in model.languages &&
+                    (choice.model.manualLanguage || language !in choice.model.languages)
+            }
+        }.orEmpty()
+        val pauseCheck = if (alternateLanguages.isNotEmpty()) {
+            SpeechGate().PreviewLanguageWindow(
+                AudioCapture.SAMPLE_RATE, VOX_MIN_ROUTING_TAIL_SAMPLES, ROUTING_PREVIEW_RETRY_SAMPLES,
+            )
+        } else null
+        val deferred = incomplete.copy(requiresFinalLanguageCheck = true)
+        val result = recognizer.use { activeRecognizer ->
+            val stream = tryPreview { activeRecognizer.openStream() } ?: return incomplete
             stream.use streamUse@{
                 if (BuildConfig.DEBUG && routedPrefix != null) {
                     Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
+                }
+                suspend fun acceptPreview(samples: FloatArray): Boolean {
+                    val window = pauseCheck?.accept(samples)
+                    if (window != null) {
+                        if (!canCheckVoxLinguaWithBatchModel()) return false
+                        val language = tryPreview {
+                            val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+                            verifyModel(detector)
+                            activeRecognizer.checkLanguageWithVoxLingua(detector, window).orEmpty()
+                        }?.takeIf(String::isNotEmpty) ?: return false
+                        coroutineContext.ensureActive()
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview after pause language=$language samples=${window.size}")
+                        if (language != choice.language && (choice.model.manualLanguage || language !in choice.model.languages)) {
+                            val confirmedAlternate = language in alternateLanguages &&
+                                tryPreview { confirmTailSpeech(window, window.indices) } == true
+                            if (confirmedAlternate || !pauseCheck.canRetry) {
+                                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for language=$language")
+                                return false
+                            }
+                            // A short window can mislabel real speech. Keep waiting for more context.
+                            pauseCheck.resolve(retry = true)
+                        } else {
+                            pauseCheck.resolve(retry = false)
+                        }
+                    }
+                    if (pauseCheck?.checking == true) {
+                        // Keep the correct preview visible while the resumed speech is being classified.
+                        return tryPreview { stream.feed(samples) } != null
+                    }
+                    val partial = tryPreview { stream.accept(samples) } ?: return false
+                    publish(partial)
+                    return true
                 }
                 if (routedPrefix != null) {
                     val audio = routedPrefix.previewAudio
                     val openingEnd = routedPrefix.languageOffset + AudioCapture.SAMPLE_RATE
                     val remaining = if (choice.model.id == "zipformer-en-streaming" && !quiet && openingEnd < audio.size) {
                         // Show the opening words while Zipformer catches up with the buffered audio.
-                        val opening = tryPreview { stream.accept(audio.copyOf(openingEnd)) } ?: return incomplete
-                        publish(opening)
+                        if (!acceptPreview(audio.copyOf(openingEnd))) return deferred
                         coroutineContext.ensureActive()
                         if (overflow()) return@streamUse null
                         audio.copyOfRange(openingEnd, audio.size)
                     } else audio
-                    val partial = tryPreview { stream.accept(remaining) } ?: return incomplete
-                    publish(partial)
+                    if (!acceptPreview(remaining)) return deferred
                 }
+                var normalized: FloatArray? = null
                 for (chunk in input) {
                     coroutineContext.ensureActive()
                     if (overflow()) return@streamUse null
-                    val partial = tryPreview { stream.acceptPcm16(chunk, quiet) } ?: return incomplete
-                    publish(partial)
+                    if (pauseCheck == null) {
+                        val partial = tryPreview { stream.acceptPcm16(chunk, quiet) } ?: return incomplete
+                        publish(partial)
+                    } else {
+                        val samples = chunk.normalizedPcm16(normalized)
+                        normalized = samples
+                        if (!acceptPreview(samples)) return deferred
+                    }
                 }
                 coroutineContext.ensureActive()
+                if (overflow()) return@streamUse null
+                pauseCheck?.pendingAudio()?.let { audio ->
+                    val caller = coroutineContext
+                    // The stream received all samples. Reuse it only if its unchecked tail is noise.
+                    if (tryPreview { isConfidentlyNonSpeech(context.assets, audio, audio.indices, caller::ensureActive) } != true) {
+                        return deferred
+                    }
+                }
                 if (quiet || overflow()) null else tryPreview { stream.finish() }
             }
         }
@@ -502,6 +566,11 @@ internal class DictationRecognition(
                     }
                     if (retry in config.routes) {
                         val choice = selectModel(config, retry, previewLanguage = previewLanguage)
+                        if (previewLanguage == null && preparedParakeetLanguage != null && preparedParakeetLanguage != retry) {
+                            // Confirm both sides before letting the recovered suffix replace a prepared opening.
+                            checkParakeetBilingualRoute(config, choice, speech, preparedParakeetLanguage, detectLanguage)
+                                ?.let { return it }
+                        }
                         return checkParakeetBilingualRoute(config, choice, speech, previewLanguage ?: retry, detectLanguage)
                             ?: FinalRoute(choice)
                     }

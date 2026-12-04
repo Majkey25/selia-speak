@@ -2538,6 +2538,7 @@ class FloatingDictationPowerInstrumentedTest {
             keyboardDuringCleanup: String? = null,
             rejectLivePreview: Boolean = false,
             expectNoText: Boolean = false,
+            expectedPreviewWords: String? = null,
         ) = coroutineScope {
             fun announcement(action: String, event: AccessibilityEvent): Boolean =
                 event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
@@ -2662,6 +2663,13 @@ class FloatingDictationPowerInstrumentedTest {
                 captureEditorForAudit(language, "final")
                 Log.i("SeliaSpeakQA", "silence_editor fixture=$language unchanged=true")
                 return@coroutineScope
+            }
+            if (expectedPreviewWords != null) {
+                val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
+                val words = insertedWords(editor).trim()
+                captureEditorForAudit(language, "preview")
+                Log.i("SeliaSpeakQA", "public_fixture_preview fixture=$language text=$words")
+                if (words != expectedPreviewWords) routedMismatches += "${language}_preview_words"
             }
             if (diagnosePreview) {
                 val editor = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
@@ -3141,7 +3149,8 @@ class FloatingDictationPowerInstrumentedTest {
                 record("parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}", samples, stopLabel,
                     matches = { false }, matchesFinal = {
                         if (edge) wordEdits(reference, it.trim()) <= 2 else it.trim() == reference
-                    }, previewExpected = false, routedReference = reference)
+                    }, previewExpected = false, routedReference = reference,
+                    expectedPreviewWords = LOOPBACK_ENGLISH_REFERENCE.takeIf { !czechFirst && gapMs == null })
                 if (routedMismatches.isEmpty()) {
                     val evidence = if (edge) "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
                         else "Parakeet language pause"

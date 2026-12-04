@@ -90,32 +90,39 @@ internal fun parakeetV3DecodeSpan(
     checkpoint()
     val discardedEnd = span.last + 1
     return try {
-        val vad = openSpeechVad(assets)
-        try {
-            val window = FloatArray(VAD_WINDOW)
-            for (gain in listOf(1f, QUIET_GAIN)) {
-                vad.reset()
-                for (offset in keep until discardedEnd step VAD_WINDOW) {
-                    checkpoint()
-                    for (index in window.indices) {
-                        val position = offset + index
-                        window[index] = if (position < discardedEnd) (samples[position] * gain).coerceIn(-1f, 1f) else 0f
-                    }
-                    // A single possibly voiced window is enough to preserve the original input.
-                    val confidence = vad.compute(window)
-                    if (!(confidence >= 0f && confidence < TAIL_RECHECK_CONFIDENCE)) return span
-                }
-            }
-            span.first until keep
-        } finally {
-            vad.release()
-        }
+        if (isConfidentlyNonSpeech(assets, samples, keep until discardedEnd, checkpoint)) span.first until keep else span
     } catch (error: CancellationException) {
         throw error
     } catch (_: RuntimeException) {
         span
     } catch (_: LinkageError) {
         span
+    }
+}
+
+internal fun isConfidentlyNonSpeech(
+    assets: AssetManager, samples: FloatArray, range: IntRange, checkpoint: () -> Unit,
+): Boolean {
+    val vad = openSpeechVad(assets)
+    val end = range.last + 1
+    try {
+        val window = FloatArray(VAD_WINDOW)
+        for (gain in listOf(1f, QUIET_GAIN)) {
+            vad.reset()
+            for (offset in range step VAD_WINDOW) {
+                checkpoint()
+                for (index in window.indices) {
+                    val position = offset + index
+                    window[index] = if (position < end) (samples[position] * gain).coerceIn(-1f, 1f) else 0f
+                }
+                // A single possibly voiced window is enough to preserve the original input.
+                val confidence = vad.compute(window)
+                if (!(confidence >= 0f && confidence < TAIL_RECHECK_CONFIDENCE)) return false
+            }
+        }
+        return true
+    } finally {
+        vad.release()
     }
 }
 

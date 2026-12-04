@@ -36,7 +36,7 @@ import kotlin.math.roundToInt
 
 data class RecognitionResult(val text: String, val language: String?)
 
-// One primary speech engine owns the slot. Orukeet can run a temporary VoxLingua check inside it.
+// One primary speech engine owns the slot. Its route can run a temporary VoxLingua check inside it.
 private object RecognitionSlot {
     private val slot = Semaphore(1)
 
@@ -197,7 +197,7 @@ class LocalRecognizer internal constructor(
     internal suspend fun checkLanguageWithVoxLingua(detector: ModelSpec, samples: FloatArray): String? =
         withVoxLinguaDetector(detector) { detect -> detect(samples) }
 
-    // The route owns nativeWork and returns before Orukeet decodes the final audio.
+    // The route owns nativeWork and releases the detector before closing its recognizer.
     internal suspend fun <T> withVoxLinguaDetector(
         detector: ModelSpec, route: suspend ((FloatArray) -> String?) -> T,
     ): T {
@@ -208,7 +208,7 @@ class LocalRecognizer internal constructor(
             return route { samples ->
                 synchronized(lock) {
                     requireWorkerThread()
-                    check(!closed && spec.supportsPreparedBatchRouting)
+                    check(!closed && (spec.supportsPreparedBatchRouting || spec.streaming))
                     validateAudio(samples, ROUTING_FINAL_SAMPLES)
                     if (samples.size < AudioCapture.SAMPLE_RATE) return@synchronized null
                     if (lease == null) lease = repository.acquire(detector)

@@ -97,6 +97,28 @@ class SpeechGateTest {
         }
     }
 
+    @Test fun liveLanguageWindowStartsWithSpeechAfterAPause() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val window = gate.PreviewLanguageWindow(rate, 2 * rate, 6 * rate)
+        val resumed = tone(6 * rate, 0.12f)
+        assertNull(window.accept(FloatArray(rate)))
+        assertNull(window.accept(tone(rate, 0.03f)))
+        assertFalse(window.checking)
+        assertNull(window.accept(FloatArray(rate / 2)))
+        assertFalse(window.checking)
+
+        assertNull(window.accept(resumed.copyOfRange(0, 517)))
+        assertTrue(window.checking)
+        assertContentEquals(resumed.copyOf(2 * rate), window.accept(resumed.copyOfRange(517, 2 * rate)))
+        assertTrue(window.checking)
+        window.resolve(retry = true)
+        assertContentEquals(resumed, window.accept(resumed.copyOfRange(2 * rate, resumed.size)))
+        window.resolve(retry = false)
+        assertFalse(window.checking)
+        assertNull(window.accept(tone(rate, 0.12f)))
+        assertFalse(window.checking)
+    }
+
     @Test fun constantMicrophoneOffsetDoesNotHideTheActualSpeechOnset() {
         val rate = AudioCapture.SAMPLE_RATE
         val offset = 0.02f

@@ -243,6 +243,62 @@ class SpeechGate(
         }
     }
 
+    internal inner class PreviewLanguageWindow(
+        sampleRate: Int, private val contextSamples: Int, private val retrySamples: Int = contextSamples,
+    ) {
+        private val frameSize = samplesPerFrame(sampleRate)
+        private val pauseSamples = sampleRate * LANGUAGE_PAUSE_MS / 1_000
+        private val frames = SpeechFrames(frameSize)
+        private val frame = FloatArray(frameSize)
+        private var samplesRead = 0
+        private var paused = false
+        private var window: FloatArray? = null
+        private var filled = 0
+        private var required = contextSamples
+        val checking: Boolean get() = window != null
+        val canRetry: Boolean get() = required < retrySamples
+        fun pendingAudio(): FloatArray? = window?.copyOf(filled + samplesRead % frameSize)?.also {
+            frame.copyInto(it, filled, endIndex = samplesRead % frameSize)
+        }
+
+        fun resolve(retry: Boolean) {
+            if (retry) required = retrySamples else window = null
+        }
+
+        fun accept(samples: FloatArray): FloatArray? {
+            var ready: FloatArray? = null
+            var from = 0
+            while (from < samples.size) {
+                val frameOffset = samplesRead % frameSize
+                val count = minOf(frameSize - frameOffset, samples.size - from)
+                frames.accept(samples, endExclusive = from + count, startInclusive = from)
+                samples.copyInto(frame, frameOffset, from, from + count)
+                samplesRead += count
+                from += count
+                if (samplesRead % frameSize != 0) continue
+
+                val lastActive = frames.lastActiveEnd
+                if (lastActive >= 0 && window == null && ready == null) {
+                    if (samplesRead - lastActive >= pauseSamples) paused = true
+                    if (paused && lastActive == samplesRead) {
+                        paused = false
+                        window = FloatArray(retrySamples)
+                        filled = 0
+                        required = contextSamples
+                    }
+                }
+                val pending = window
+                if (pending != null) {
+                    val copied = minOf(frameSize, pending.size - filled)
+                    frame.copyInto(pending, filled, endIndex = copied)
+                    filled += copied
+                    if (ready == null && filled >= required) ready = pending.copyOf(required)
+                }
+            }
+            return ready
+        }
+    }
+
     internal inner class PreviewPhrases(private val sampleRate: Int) {
         private val frameSize = samplesPerFrame(sampleRate)
         private val pause = sampleRate * 480 / 1_000

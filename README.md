@@ -86,6 +86,10 @@ Advanced settings are collapsed by default:
   preview on and a streaming route, it can use the fallback for the whole
   recording when checks pick different assigned languages that the fallback
   supports. Longer recordings can also check for a switch near the end.
+  With VoxLingua and a compatible fallback installed, Selia can hold new
+  preview text after a pause while it verifies the resumed language. When
+  the streaming model cannot handle the new language, the complete transcript
+  appears after Stop.
 * **Add Czech + English** shows which installed models will handle Czech and
   English and which detector will choose the language. It keeps existing
   assignments and fills missing routes, preferring Orukeet for Czech and

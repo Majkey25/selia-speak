@@ -1699,6 +1699,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             return dictationRecognition.recognizeStreamingPreview(
                 choice, routedPrefix, running.input, { running.overflow },
                 { verifyModel(running, it, invalidateOnMismatch = routedPrefix == null) },
+                config = running.config,
             ) { partial ->
                 if (partial.text.isNotBlank() && partial.text != lastText) {
                     withContext(Dispatchers.Main.immediate) {
