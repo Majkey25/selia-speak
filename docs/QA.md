@@ -6461,6 +6461,58 @@ adb -s DEVICE shell am instrument -w -e parakeetV3BilingualPause true -e parakee
 adb -s DEVICE shell am instrument -w -e parakeetSplitOverlay true -e parakeetJunctionMs 240 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsBothLanguagesAcrossAParakeetPauseInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Comparing boundaries on the same microphone recording
+
+The offline Huawei YAL-L21 replayed the same two public phrases through
+its built-in speaker and recorded them with `AudioCapture`. The gain,
+pregap, and fixture trimming matched the short-gap sweep above. Before
+decoding, the test aligned each recorded phrase to the digital playback's
+energy envelope in 10 ms frames. It required two distinct correlation
+peaks with delays within 30 ms of each other and checked the alignment
+against delayed digital playback and silence.
+
+The final router received the fixture's opening language as its preview
+hint. The Parakeet comparisons used identical recorded samples and the
+same speech-gate span for the whole decode and for every proposed cut.
+The routing path selected its own model and span. A supplied cut is a
+diagnostic reference. It does not show that the app can locate the cut.
+
+Two runs each exercised four recordings. Each row gives the ranges across
+both runs for the same 28 reference words. The timing is from the final
+router call through recognition in the second run, excluding capture
+and editor insertion.
+
+| Speech order | Inserted gap | Routed edits | Whole Parakeet edits | Parakeet edits at the aligned boundary | Routed time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Czech then English | 0 ms | 18 | 18 | 0–1 | 6.045 s |
+| Czech then English | 240 ms | 0 | 18 | 0 | 5.413 s |
+| English then Czech | 0 ms | 11 | 18–19 | 0–1 | 3.141 s |
+| English then Czech | 240 ms | 13–14 | 18 | 0 | 3.050 s |
+
+Both orders with no inserted silence had a zero-edit cut within 80 ms
+of the aligned boundary on all four captures. Only Czech first with
+240 ms of inserted silence triggered the shipped pause split. It put
+the cut 30 ms before the aligned boundary on both captures. This isolates
+an opportunity in choosing the split on these fixtures. It does not
+generalize to spontaneous bilingual speech.
+
+VoxLingua scored three-second windows at half-second intervals across
+the second run's recordings. The first window with the second language
+as its top label was centered 45–160 ms before the aligned boundary for
+Czech first and 1,180–1,560 ms after it for English first. The scan did
+not locate the cut precisely. It took 1.283–1.383 s with
+the detector already open. The two suites ran in 120.761 and 127.454 s
+over USB. Neither run measured battery-only discharge.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetV3BilingualPause true -e parakeetV3AcousticJunction true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesParakeetV3AcrossABilingualPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Stage the pinned `files/parakeet-cs.wav` and `files/parakeet-en.wav` and
+install Parakeet v3, Zipformer English and VoxLingua. Grant microphone
+access and use the built-in speaker. The test logs alignment, language
+scores, and word-edit counts. Recordings stay in memory.
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak

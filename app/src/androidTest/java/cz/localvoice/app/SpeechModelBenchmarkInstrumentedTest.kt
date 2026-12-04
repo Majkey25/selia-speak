@@ -1,6 +1,8 @@
 package cz.localvoice.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Debug
 import android.os.PowerManager
@@ -31,7 +33,10 @@ import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ln1p
 import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlin.coroutines.coroutineContext
 
 private const val TAG = "SeliaSpeakAsrBench"
@@ -778,6 +783,10 @@ class SpeechModelBenchmarkInstrumentedTest {
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet, "en" to "zipformer-en-streaming"),
             routingFallbackModelId = parakeet)
         val recognition = DictationRecognition(context)
+        if (arguments.getString("parakeetV3AcousticJunction") == "true") {
+            compareAcousticParakeetJunctions(context, repository, recognition, config, clips, references)
+            return@runBlocking
+        }
         if (arguments.getString("parakeetV3JunctionSweep") == "true") {
             compareParakeetJunctions(context, repository, recognition, config, clips, references)
             return@runBlocking
@@ -809,6 +818,163 @@ class SpeechModelBenchmarkInstrumentedTest {
                 if (first == second) assertEquals("Preserve same-language output: $first", outputs[false], outputs[true])
             }
         }
+    }
+
+    private suspend fun compareAcousticParakeetJunctions(
+        context: Context,
+        repository: ModelRepository,
+        recognition: DictationRecognition,
+        config: SpeakConfig,
+        clips: Map<String, FloatArray>,
+        references: Map<String, List<String>>,
+    ) {
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val rate = AudioCapture.SAMPLE_RATE
+        val frame = rate / 100
+        val trim = SpeechGate(paddingMs = 20)
+        val trimmed = clips.mapValues { (_, clip) -> trim.trim(clip, rate) }
+        val gate = SpeechGate()
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        DictationModelFiles({ repository.acquireVerified(it, reuseRecent = true) }).use { files ->
+            files.verify(detector)
+            for ((first, second) in listOf("cs" to "en", "en" to "cs")) {
+                val opening = trimmed.getValue(first)
+                val ending = trimmed.getValue(second)
+                val reference = references.getValue(first) + references.getValue(second)
+                for (gapMs in listOf(0, 240)) {
+                    val gap = FloatArray(gapMs * rate / 1_000)
+                    val fixture = opening + gap + ending
+                    val playback = publicFixturePcm16(fixture).normalizedPcm16()
+                    val padding = (playback.size - fixture.size) / 2
+                    val start = padding / frame
+                    val firstEnd = (padding + opening.size) / frame
+                    val secondStart = (padding + opening.size + gap.size) / frame
+                    val end = (padding + fixture.size) / frame
+                    val envelope = junctionEnvelope(playback, frame)
+                    val firstClause = envelope.copyOfRange(start, firstEnd)
+                    val secondClause = envelope.copyOfRange(secondStart, end)
+                    val delay = frame * 17
+                    val control = junctionEnvelope(FloatArray(delay) + FloatArray(playback.size) { playback[it] * 0.6f }, frame)
+                    for ((clause, offset) in listOf(firstClause to start, secondClause to secondStart)) {
+                        val matched = bestEnvelopeLag(clause, control, offset)
+                        assertEquals(17, matched.lag)
+                        check(matched.isDistinct)
+                        val silence = bestEnvelopeLag(clause, DoubleArray(control.size), offset)
+                        check(!silence.isDistinct)
+                    }
+
+                    val captured = recordPublicFixture(context, fixture, quietHoldMs = 250)
+                    val capturedEnvelope = junctionEnvelope(captured, frame)
+                    val firstMatch = bestEnvelopeLag(firstClause, capturedEnvelope, start)
+                    val lastMatch = bestEnvelopeLag(secondClause, capturedEnvelope, secondStart)
+                    Log.i(TAG, "parakeet_acoustic_alignment order=$first-$second gap_ms=$gapMs " +
+                        "first_lag_ms=${firstMatch.lag * 10} last_lag_ms=${lastMatch.lag * 10} " +
+                        "first_correlation=${firstMatch.score} last_correlation=${lastMatch.score} " +
+                        "first_alternative=${firstMatch.alternative} last_alternative=${lastMatch.alternative}")
+                    check(firstMatch.isDistinct && lastMatch.isDistinct && abs(firstMatch.lag - lastMatch.lag) <= 3) {
+                        "The two microphone clauses could not be aligned to the playback"
+                    }
+                    val seam = (firstMatch.lag + lastMatch.lag) * frame / 2 + padding + opening.size + gap.size / 2
+                    val bounds = gate.speechRange(captured, rate)
+                    val languageWindows = acousticLanguageWindows(context, detector, captured, bounds.audio)
+                    Log.i(TAG, "parakeet_acoustic_language order=$first-$second gap_ms=$gapMs seam_sample=$seam $languageWindows")
+                    val routedAt = SystemClock.elapsedRealtime()
+                    val routed = try {
+                        recognition.finish(config.copy(routingFallbackOnLanguageChange = true), null, false, captured, bounds,
+                            verifyModel = { files.verify(it) }, previewLanguage = first, retireLiveCleanup = {})
+                    } catch (error: MissingLanguageRouteException) {
+                        Log.i(TAG, "parakeet_acoustic_rejected order=$first-$second gap_ms=$gapMs language=${error.detectedLanguage}")
+                        null
+                    }
+                    val routedMs = SystemClock.elapsedRealtime() - routedAt
+                    val routedEdits = routed?.result?.let { align(reference, it.text.normalizedWords()).total }
+                    files.verify(parakeet)
+                    LocalRecognizer(context, parakeet, null).use { engine ->
+                        val span = bounds.audio
+                        suspend fun decode(split: Int?) = transcribeRoutedAudio(span, split) { part ->
+                            engine.transcribe(captured, splitOrukeetAtPauses = true, span = part)
+                        }.text.normalizedWords()
+                        val wholeEdits = align(reference, decode(null)).total
+                        val sweepEdits = listOf(-80, -40, 0, 40, 80).map { offset ->
+                            val split = seam + offset * rate / 1_000
+                            check(split > span.first && split <= span.last)
+                            align(reference, decode(split)).total
+                        }
+                        Log.i(TAG, "parakeet_acoustic_junction order=$first-$second gap_ms=$gapMs seam_sample=$seam " +
+                            "model=${routed?.choice?.model?.id} routed_ms=$routedMs routed_edits=$routedEdits whole_edits=$wholeEdits " +
+                            "split_edits=$sweepEdits ref_words=${reference.size}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun acousticLanguageWindows(
+        context: Context, model: ModelSpec, samples: FloatArray, span: IntRange,
+    ): String {
+        val rate = AudioCapture.SAMPLE_RATE
+        val window = 3 * rate
+        check(VoxLinguaDetector.observeScoresForTest == null)
+        var odds = Float.NaN
+        VoxLinguaDetector.observeScoresForTest = { labels, scores, _ ->
+            odds = scores[labels.indexOf("cs")] - scores[labels.indexOf("en")]
+        }
+        try {
+            SpeechLanguageDetector(context, model).use { detector ->
+                detector.prepareVoxLingua()
+                val started = SystemClock.elapsedRealtime()
+                val windows = (span.first..span.last - window + 1 step rate / 2).joinToString(",") { start ->
+                    val language = detector.detect(samples.copyOfRange(start, start + window))
+                    check(odds.isFinite())
+                    "${start + window / 2}:$language:${(odds * 10).roundToInt()}"
+                }
+                return "windows_ms=${SystemClock.elapsedRealtime() - started} center:label:cs_en_log_odds_x10=$windows"
+            }
+        } finally {
+            VoxLinguaDetector.observeScoresForTest = null
+        }
+    }
+
+    private fun junctionEnvelope(audio: FloatArray, frame: Int): DoubleArray = DoubleArray(audio.size / frame) { index ->
+        val first = index * frame
+        var energy = 0.0
+        var sum = 0.0
+        for (sample in first until first + frame) {
+            val value = audio[sample].toDouble()
+            sum += value
+            energy += value * value
+        }
+        ln1p(1_000 * sqrt((energy / frame - (sum / frame).let { it * it }).coerceAtLeast(0.0)))
+    }
+
+    private data class EnvelopeMatch(val lag: Int, val score: Double, val alternative: Double) {
+        // Nearby lags share the same syllables. Compare against peaks at least 100 ms away.
+        val isDistinct: Boolean get() = score >= 0.4 && score - alternative >= 0.1
+    }
+
+    private fun bestEnvelopeLag(reference: DoubleArray, observed: DoubleArray, start: Int): EnvelopeMatch {
+        val mean = reference.average()
+        val centeredReference = DoubleArray(reference.size) { reference[it] - mean }
+        val referenceEnergy = centeredReference.sumOf { it * it }
+        val shifts = observed.size - start - reference.size + 1
+        if (referenceEnergy <= 0.0 || shifts <= 0) return EnvelopeMatch(0, -1.0, -1.0)
+        val scores = DoubleArray(shifts) { lag ->
+            var sum = 0.0
+            var energy = 0.0
+            var dot = 0.0
+            for (index in reference.indices) {
+                val sample = observed[start + lag + index]
+                sum += sample
+                energy += sample * sample
+                dot += centeredReference[index] * sample
+            }
+            val variance = energy - sum * sum / reference.size
+            if (variance > 0.0) dot / sqrt(variance * referenceEnergy) else -1.0
+        }
+        val bestLag = scores.indices.maxBy { scores[it] }
+        val alternative = scores.indices.filter { abs(it - bestLag) >= 10 }.maxOfOrNull { scores[it] } ?: -1.0
+        return EnvelopeMatch(bestLag, scores[bestLag], alternative)
     }
 
     private suspend fun compareParakeetJunctions(
