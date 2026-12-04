@@ -2,6 +2,7 @@ package cz.localvoice.app
 
 import android.content.Context
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.WorkerThread
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
@@ -237,6 +238,7 @@ class LocalRecognizer internal constructor(
         onDecodeForTest: (() -> Unit)? = null,
         verifyOrukeetPauseOpening: Boolean = true,
         onOrukeetEndingForTest: ((IntRange, OfflineRecognizerResult?) -> Unit)? = null,
+        recoverParakeetEdge: Boolean = false,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
             coroutineContext.ensureActive()
@@ -263,6 +265,7 @@ class LocalRecognizer internal constructor(
             var detectedLanguage = language
             val caller = coroutineContext
             val isOrukeet = spec.id == ModelCatalog.ORUKEET_MODEL_ID
+            val isBilingualParakeet = recoverParakeetEdge && spec.id == ModelCatalog.PARAKEET_V3_MODEL_ID
             var attemptedRecovery = false
             var recoveredText: Pair<Int, String>? = null
             val ranges = when {
@@ -356,9 +359,12 @@ class LocalRecognizer internal constructor(
                     if (text.isNotEmpty()) text.append(' ')
                     check(text.length + part.length <= MAX_TRANSCRIPT_CHARS) { "Dictation text exceeds the supported limit" }
                     text.append(part)
-                    if (isOrukeet && recoverOrukeetOmissions && !attemptedRecovery) {
-                        val missing = orukeetUntranscribedEdge(segment, result, allowPrefix = range == span)
-                        if (missing == null && range == span && recoverOrukeetInterior && splitOrukeetAtPauses) {
+                    val retryOrukeet = isOrukeet && recoverOrukeetOmissions
+                    val retryParakeet = isBilingualParakeet && range == span
+                    if ((retryOrukeet || retryParakeet) && !attemptedRecovery) {
+                        val missing = if (retryParakeet) parakeetUntranscribedEdge(segment.size, result.timestamps)
+                            else orukeetUntranscribedEdge(segment, result, allowPrefix = range == span)
+                        if (missing == null && retryOrukeet && range == span && recoverOrukeetInterior && splitOrukeetAtPauses) {
                             recoverInterior(segment, result, part)?.let { repaired ->
                                 if (BuildConfig.DEBUG) onOrukeetRecoveryForTest?.invoke("interior")
                                 return@synchronized RecognitionResult(
@@ -369,14 +375,14 @@ class LocalRecognizer internal constructor(
                         } else if (missing != null) {
                             attemptedRecovery = true
                             val recovery = try {
-                                recoverEdge(segment, missing)
+                                recoverEdge(segment, missing, strict = retryParakeet)
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (_: Exception) {
                                 // The original segment remains usable if the optional decode fails.
                                 null
                             }
-                            if (BuildConfig.DEBUG && missing.first != 0) {
+                            if (BuildConfig.DEBUG && retryOrukeet && missing.first != 0) {
                                 onOrukeetEndingForTest?.invoke((range.first + missing.first)..(range.first + missing.last), recovery)
                             }
                             val recovered = recovery?.text?.trim().orEmpty()
@@ -392,7 +398,11 @@ class LocalRecognizer internal constructor(
             recoveredText?.let { (offset, recovered) ->
                 if (recovered.length <= MAX_TRANSCRIPT_CHARS - text.length) {
                     text.insert(offset, recovered)
-                    if (BuildConfig.DEBUG) onOrukeetRecoveryForTest?.invoke(if (offset == 0) "opening" else "ending")
+                    if (BuildConfig.DEBUG) {
+                        val edge = if (offset == 0) "opening" else "ending"
+                        if (isBilingualParakeet) Log.d("SeliaSpeakRouting", "Parakeet recovered $edge")
+                        else onOrukeetRecoveryForTest?.invoke(edge)
+                    }
                 }
             }
             RecognitionResult(text.toString(), detectedLanguage)
@@ -584,6 +594,24 @@ class LocalRecognizer internal constructor(
 
 internal const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
 private const val ORUKEET_QUIET_RMS = 0.005
+
+internal fun parakeetUntranscribedEdge(sampleCount: Int, timestamps: FloatArray): IntRange? {
+    val first = timestamps.firstOrNull() ?: return null
+    val last = timestamps.last()
+    val rate = AudioCapture.SAMPLE_RATE
+    if (!first.isFinite() || !last.isFinite() || first < 0f || last < first || last >= sampleCount.toFloat() / rate) return null
+    // Keep 120 ms around emitted tokens and retry only a substantial omission on one side.
+    val margin = rate * 120 / 1_000
+    val prefixEnd = (first * rate).roundToInt() - margin
+    val suffixStart = (last * rate).roundToInt() + margin
+    val prefix = prefixEnd >= 2 * rate
+    val suffix = sampleCount - suffixStart >= 2 * rate
+    return when {
+        prefix && !suffix -> 0 until prefixEnd
+        suffix && !prefix -> suffixStart until sampleCount
+        else -> null
+    }
+}
 
 private fun orukeetUntranscribedEdge(
     samples: FloatArray,

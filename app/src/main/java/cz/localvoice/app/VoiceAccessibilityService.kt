@@ -1811,7 +1811,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (running.overflow) return null
                 }
                 dictationRecognition.finishWithOpenBatchModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
-                    verifyDetector = { verifyModel(running, it) })
+                    verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language)
             }
         } catch (error: CancellationException) {
             throw error

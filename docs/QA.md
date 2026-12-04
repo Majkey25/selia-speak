@@ -6532,6 +6532,114 @@ This was a two-capture probe with Parakeet selected directly. It leaves
 model choice, same-language controls, noise rejection and editor behavior
 open. Preview 89 does not perform this retry.
 
+#### Routed recovery of a missing clause in the editor
+
+The configured Parakeet v3 fallback now checks separate leading and trailing
+VoxLingua windows when the existing pause split is unavailable. The final
+decode can retry one missing edge only after the two configured languages
+are confirmed and Silero detects speech in that edge. An unsuccessful
+retry keeps the primary transcript. A prepared Parakeet route can confirm
+its provisional language with a longer opening window.
+
+On the offline Huawei, start and Stop used the floating mic, and both
+orders inserted at the caret and passed Undo. The baseline and candidate
+used the same two public playback clips on separate microphone captures.
+Both references contain 28 words.
+
+| Speech order | Baseline word edits | Candidate word edits | Baseline Stop to commit | Candidate Stop to commit |
+| --- | ---: | ---: | ---: | ---: |
+| Czech then English | 13 | 1 | 3.770 s | 3.887 s |
+| English then Czech | 11 | 0 | 1.065 s | 6.540 s |
+
+Both baseline captures ended on English Zipformer. The candidate selected
+Parakeet v3 and recovered the ending or opening respectively. In the first
+order it substituted `jsou` for `soudu`. A Czech-only control had seven word
+edits, and replaying its exact microphone PCM with the ordinary Parakeet
+path returned identical words. The English-only control stayed on Zipformer
+and matched all reference words. The candidate device suite passed in
+54.086 seconds. Earlier acoustic captures varied in their opening detection
+and Czech word accuracy.
+
+The candidate replayed both zero-gap inputs as PCM through the same editor
+path. It inserted both clauses and passed Undo in each order, with one
+Czech word edit per recording. In the English-first replay, the full
+window said Polish and the short ending said Slovak. A longer disjoint
+ending confirmed Czech, and the opening confirmed English. The Czech-only
+and English-only controls both matched every reference word. The run
+passed in 56.496 seconds. The existing one-second-pause replay still
+selected the pause in both orders, inserted all 28 words, and passed Undo
+in 42.449 seconds.
+
+Run the floating-mic command above with `-e parakeetJunctionMs 0` and
+`-e parakeetEdgeOverlay true`. Omit `routedPcmReplay` for the microphone path.
+These clips come from two separate speakers. Single-speaker spontaneous
+code-switching and battery-only costs remain open.
+
+#### English words inserted into the editor
+
+The offline Huawei used the saved route combination of English Zipformer,
+Czech Orukeet and VoxLingua. Both language-change fallback and semantic
+editing were off. The test read the provisional and committed editor text,
+verified the final English route, and used Undo to check text and caret
+restoration. An early window classified the traffic clip as Yiddish on
+one capture. The longer preview window and final check both selected
+English. The error in the field came from recognition on the English route.
+
+A repeat decoded the same captured PCM with the English-only Parakeet
+TDT v2 after observing each normal Zipformer commit. Parakeet used the
+ordinary speech range and a fresh model session. Its measured batch time
+includes model setup. Zipformer's time starts at Stop after live decoding.
+
+| Public fixture | Zipformer edits and Stop to commit | Parakeet v2 edits and batch time |
+| --- | ---: | ---: |
+| Country quote | 0, 1.139 s | 0, 4.370 s |
+| Traffic flow | 5, 0.948 s | 3, 5.161 s |
+| Genetic variation | 0, 0.948 s | 0, 3.714 s |
+
+Zipformer committed “studying traffic float” and “per cent circantine”
+on the repeat. Parakeet returned “studying traffic flow” and “100%
+certainty”. The three Parakeet edits count the written percentage against
+the three spoken words. Zipformer kept all three final outputs on its
+assigned English route. The country quote had an extra comma after “Ask”
+and the genetic variation sentence lacked its final period.
+
+With Parakeet v2 assigned to English, a separate microphone run inserted
+the same three Parakeet outputs into the editor and passed Undo. The model
+showed zero words before Stop on all three.
+
+| Fixture | Zipformer word edits | Parakeet v2 word edits | Zipformer Stop to commit | Parakeet v2 Stop to commit |
+| --- | ---: | ---: | ---: | ---: |
+| Public Kennedy excerpt | 0 | 0 | 1.139 s | 3.898 s |
+| Traffic | 5 | 3 | 0.948 s | 3.404 s |
+| Genetic variation | 0 | 0 | 0.948 s | 1.731 s |
+
+These editor timings came from separate captures at media volume 10/15.
+The same-PCM comparison above isolates the lexical quality difference.
+
+Stage `parakeet-en.wav` and the English FLEURS test archive members
+`test/12741024238657315067.wav` and `test/10335587906469246566.wav` as
+`files/en-traffic.wav` and `files/en-research.wav` after the same
+bitexact 16 kHz PCM16 conversion used above. The
+[pinned archive](https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/en_us/audio/test.tar.gz)
+has SHA-256 `d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356`.
+The research clip is nearly silent at source level. Playback applies 80×
+gain to that clip. An initial run at its source level made no editor
+insertion. The repeated test ran in 45.694 seconds with the phone on USB.
+
+A snapshot run captured the test editor before and after Stop. The
+keyboard displayed Czech while the text and the selected speech route
+stayed English. Four seconds of room sound with silent playback left the
+editor unchanged while listening and after Stop, with no transient text
+event. `Altano` did not appear in these captures.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e englishRoutingEditor true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsEnglishOnItsAssignedRouteInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Add `-e englishEditorModel parakeet-tdt-v2-int8` for the Parakeet editor
+route, or `-e editorScreenshots true` to capture the public fixture's test
+editor in the app cache.
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak

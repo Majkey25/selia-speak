@@ -401,6 +401,60 @@ class SpeakSettingsTest {
         assertEquals(listOf(opening, span), calls)
     }
 
+    @Test fun preparedParakeetRetriesAnEdgeOnlyWithTwoConfirmedRoutes() = runBlocking<Unit> {
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val english = "zipformer-en-streaming"
+        markModelInstalled(parakeet.id)
+        val englishMarker = markModelInstalled(english)
+        val config = SpeakConfig(activeModelId = parakeet.id, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet.id, "en" to english),
+            routingFallbackModelId = parakeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val audio = FloatArray(ROUTING_FINAL_SAMPLES) { index ->
+            val level = if (index < 6 * rate) 0.1f else 0.2f
+            if (index % 2 == 0) level else -level
+        }
+        val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
+        val recognition = DictationRecognition(context)
+
+        suspend fun prepare(settings: SpeakConfig, ending: String): SessionRecognition? =
+            recognition.prepareRoutedOrukeet(settings, null, { audio },
+                verifyModel = { error("The recognizer must stay closed until Stop") },
+                detectLanguage = { window ->
+                    when {
+                        window.contentEquals(audio) -> "cs"
+                        window.contentEquals(audio.copyOfRange(7 * rate, 10 * rate)) -> ending
+                        window.contentEquals(audio.copyOfRange(4 * rate, 10 * rate)) -> ending
+                        window.contentEquals(audio.copyOfRange(0, 3 * rate)) -> "cs"
+                        else -> error("Unexpected language window")
+                    }
+                },
+                verifyCandidate = { error("No speculative model is needed") },
+                finalAudio = { speech },
+            )
+
+        val ordinary = SessionRecognition(RecognitionChoice(parakeet, "cs"), null, ROUTING_FINAL_SAMPLES)
+        assertEquals(ordinary.copy(choice = RecognitionChoice(parakeet, null), recoverParakeetEdge = true),
+            prepare(config, "en"))
+        assertEquals(ordinary, prepare(config, "cs"))
+        assertEquals(ordinary, prepare(config, "sk"))
+        assertEquals(ordinary, prepare(config.copy(routingFallbackOnLanguageChange = false), "en"))
+        assertTrue(englishMarker.delete())
+        assertEquals(ordinary, prepare(config, "en"))
+    }
+
+    @Test fun parakeetRetriesOneLongUntranscribedEdgeBeyondTheTokenMargin() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val count = 10 * rate
+        val margin = rate * 120 / 1_000
+        assertEquals(0 until 3 * rate - margin, parakeetUntranscribedEdge(count, floatArrayOf(3f, 9.8f)))
+        assertEquals((7 * rate + margin) until count, parakeetUntranscribedEdge(count, floatArrayOf(0.1f, 7f)))
+        for (timestamps in listOf(floatArrayOf(), floatArrayOf(2f, 8f), floatArrayOf(3f, 7f),
+            floatArrayOf(Float.NaN, 7f), floatArrayOf(8f, 7f), floatArrayOf(3f, 10f))) {
+            assertNull(parakeetUntranscribedEdge(count, timestamps))
+        }
+    }
+
     @Test fun aUsableLanguageSplitKeepsBothTranscripts() = runBlocking<Unit> {
         val calls = mutableListOf<IntRange>()
         val result = transcribeRoutedAudio(10..29, 20) { range ->
