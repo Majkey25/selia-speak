@@ -618,6 +618,57 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun comparesParakeetV3TrailingAudioOnTheSameCzechSpeech() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetV3Tail") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val rate = AudioCapture.SAMPLE_RATE
+        val reference = CZECH_REFERENCE.normalizedWords()
+        val pcm = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).let { clip ->
+            val gain = 10f.pow(10f / 20f)
+            publicFixturePcm16(FloatArray(clip.size) { clip[it] * gain }).normalizedPcm16()
+        }
+        val padding = rate / 2 // publicFixturePcm16 adds this before and after the clip.
+        val prefixEnd = padding + rate * 88 / 10 // Same utterance and padding as the interruption replay.
+        val muted = pcm.copyOf().apply { fill(0f, fromIndex = prefixEnd) }
+        // The pinned clip has a brief impulse at 10.06 s, well after the speech ends.
+        val impulseStart = padding + rate * 1006 / 100
+        val impulseEnd = impulseStart + rate * 40 / 1_000
+        val removedImpulse = pcm.copyOf().apply { fill(0f, fromIndex = impulseStart, toIndex = impulseEnd) }
+        val onlyImpulse = muted.copyOf().also { pcm.copyInto(it, impulseStart, impulseStart, impulseEnd) }
+        val gate = SpeechGate()
+        val full = gate.speechRange(pcm, rate).audio
+        val prefix = checkNotNull(gate.findSpeechRange(muted, rate, endExclusive = prefixEnd + padding)).audio
+        val withoutImpulse = gate.speechRange(removedImpulse, rate).audio
+        check(full.first == prefix.first && full.last >= impulseEnd && prefix.last < prefixEnd)
+        val candidates = listOf(
+            Triple("gated_full", pcm, full),
+            Triple("gated_prefix", muted, prefix),
+            Triple("muted_keep_span", muted, full),
+            Triple("without_impulse_keep_span", removedImpulse, full),
+            Triple("only_impulse_keep_span", onlyImpulse, full),
+            Triple("without_impulse_gated", removedImpulse, withoutImpulse),
+        )
+        val repository = ModelRepository(context)
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                repeat(2) { round ->
+                    for ((mode, samples, span) in if (round == 0) candidates else candidates.asReversed()) {
+                        val start = SystemClock.elapsedRealtimeNanos()
+                        val cpu = Process.getElapsedCpuTime()
+                        val words = recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = span).text.normalizedWords()
+                        val decodeUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
+                        val cpuMs = Process.getElapsedCpuTime() - cpu
+                        Log.i(TAG, "parakeet_v3_tail round=${round + 1} mode=$mode start=${span.first} end=${span.last + 1} " +
+                            "ref_words=${reference.size} edits=${align(reference, words).total} last=${words.lastOrNull()} " +
+                            "decode_us=$decodeUs cpu_ms=$cpuMs")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesCzechEndingsWithLessPrecedingContext() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("czechEndingContext") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

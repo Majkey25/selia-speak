@@ -6289,6 +6289,42 @@ The existing prepared Orukeet cancel control also passed on the fixed build.
 Its next Czech recording selected Orukeet, retained the first and last words
 with one word edit, and restored the editor after Undo.
 
+#### Parakeet TDT v3 sensitivity to a late impulse
+
+The offline Huawei used one loaded Parakeet v3 recognizer and the pinned
+Czech clip, amplified and quantized to PCM16 as in the overlay replay. The
+test decoded each candidate twice, reversing the order on the second pass.
+The 8.8-second prefix contains the same utterance used in the interruption
+test. The full clip has a late impulse at 10.06 s. The test removes or
+restores just 40 ms around it and holds the decoder start constant.
+
+| Input | Samples decoded | Word edits in each pass (11 words) | Decode wall time |
+| --- | ---: | ---: | ---: |
+| Ordinary gate on the full clip | 128,960 | 1 | 1.503 to 1.553 s |
+| Ordinary gate on the 8.8-second prefix | 98,240 | 0 | 1.139 to 1.143 s |
+| Silence after 8.8 s, original bounds | 128,960 | 1 | 1.500 to 1.529 s |
+| Just the impulse silenced, original bounds | 128,960 | 1 | 1.505 to 1.506 s |
+| Only the impulse retained after 8.8 s, original bounds | 128,960 | 0 | 1.501 to 1.512 s |
+| Just the impulse silenced, ordinary gate | 98,240 | 0 | 1.141 to 1.158 s |
+
+All variants preserved the correct final word. The impulse extended the
+ordinary gate's endpoint by 30,720 samples (1.92 s). Silencing it and
+recalculating the endpoint removed the word error and shortened decoding.
+Keeping the original endpoint produced both transcript outcomes as the
+trailing waveform changed. An exploratory run that muted from 8.3 s also
+produced zero edits at the original bounds. The endpoint and tail content
+both matter on this clip. A production check needs separate evidence that
+it keeps quiet final words and speech resumed after a pause.
+
+Stage the pinned `files/parakeet-cs.wav` and install the Czech Parakeet v3
+model. This probe uses only the public replay and records no microphone
+audio. Its time covers the loaded decoder call and its normalization, with
+no routing, editor or battery measurement.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetV3Tail true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesParakeetV3TrailingAudioOnTheSameCzechSpeech' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak
