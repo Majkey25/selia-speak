@@ -216,7 +216,7 @@ class SpeakSettingsTest {
         val tail = FloatArray(2 * AudioCapture.SAMPLE_RATE) { if (it % 2 == 0) 0.2f else -0.2f }
         val audio = opening + tail
         val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
-        val recognition = DictationRecognition(context)
+        val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
 
         suspend fun prepare(
             settings: SpeakConfig, ending: String, expectTail: Boolean, openingLanguage: String = "en",
@@ -321,7 +321,7 @@ class SpeakSettingsTest {
         val rate = AudioCapture.SAMPLE_RATE
         val pauseStart = 14 * rate
         val pauseEnd = pauseStart + rate * 2 / 5
-        val recognition = DictationRecognition(context)
+        val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
 
         suspend fun prepare(paused: Boolean, vararg labels: String, offset: Float = 0f): Int? {
             val audio = FloatArray(pauseEnd + 6 * rate) { index ->
@@ -485,13 +485,16 @@ class SpeakSettingsTest {
         val ending = FloatArray(3 * rate) { if (it % 2 == 0) 0.2f else -0.2f }
         val audio = leading + ending
         val bounds = SpeechGate.Bounds(audio.indices, audio.size)
-        val recognition = DictationRecognition(context)
         val selected = IllegalStateException("Selected the multilingual fallback")
 
         suspend fun finish(
             endingLanguage: String, expectEndingCheck: Boolean, enabled: Boolean = true, previewLanguage: String? = "en",
-            overflow: Boolean = false, finalModel: ModelSpec = fallback,
+            overflow: Boolean = false, finalModel: ModelSpec = fallback, endingHasSpeech: Boolean = true,
         ): SessionRecognition {
+            val recognition = DictationRecognition(context, confirmTailSpeech = { samples, span ->
+                assertTrue(ending.contentEquals(samples.copyOfRange(span.first, span.last + 1)))
+                endingHasSpeech
+            })
             var calls = 0
             try {
                 val openingPreview = when {
@@ -524,6 +527,7 @@ class SpeakSettingsTest {
         assertEquals(preview, finish("sk", expectEndingCheck = true))
         assertEquals(preview, finish("cs", expectEndingCheck = false, enabled = false))
         assertEquals(recovered, finish("cs", expectEndingCheck = false, previewLanguage = null))
+        assertEquals(preview, finish("cs", expectEndingCheck = true, endingHasSpeech = false))
         val failure = assertFailsWith<IllegalStateException> { finish("cs", expectEndingCheck = true) }
         assertEquals(selected.message, failure.message)
         for ((language, finalModel) in listOf("cs" to fallback, "en" to english)) {

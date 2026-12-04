@@ -14,6 +14,7 @@ private const val QUIET_GAIN = 16f
 private const val VAD_WINDOW = 512
 private const val VAD_CONFIDENCE = 0.90f
 private const val VAD_SPEECH_WINDOWS = 6
+private val sustainedSpeechScores = VAD_CONFIDENCE.toRawBits()..1f.toRawBits()
 private const val VAD_CONTEXT_SAMPLES = AudioCapture.SAMPLE_RATE / 2
 private const val SHORT_QUIET_CAPTURE_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 internal const val QUIET_SPEECH_RMS = SpeechGate.DEFAULT_MINIMUM_RMS / QUIET_GAIN
@@ -41,14 +42,16 @@ internal fun openSpeechVad(assets: AssetManager): Vad = Vad(assets, VadModelConf
     sampleRate = AudioCapture.SAMPLE_RATE,
 ))
 
-internal fun supportsOrukeetSpeechRetry(
+internal fun supportsSpeechRetry(
     assets: AssetManager, samples: FloatArray, range: IntRange, requireValidScore: Boolean = false,
+    requireSustainedSpeech: Boolean = false,
     checkpoint: () -> Unit,
 ): Boolean {
     checkpoint()
     val vad = openSpeechVad(assets)
     val window = FloatArray(VAD_WINDOW)
     val end = range.last + 1
+    val speechWindows = if (requireSustainedSpeech) VAD_SPEECH_WINDOWS else ORUKEET_RETRY_SPEECH_WINDOWS
     try {
         // Give quiet speech a second chance without carrying recurrent state between gains.
         for (gain in listOf(1f, QUIET_GAIN)) {
@@ -62,8 +65,12 @@ internal fun supportsOrukeetSpeechRetry(
                 }
                 val confidence = vad.compute(window)
                 if (!confidence.isFinite()) return !requireValidScore
-                consecutive = if (confidence >= ORUKEET_RETRY_CONFIDENCE) consecutive + 1 else 0
-                if (consecutive >= ORUKEET_RETRY_SPEECH_WINDOWS) return true
+                val speech = if (requireSustainedSpeech) {
+                    // Compare encodings directly because Huawei logged a subthreshold score on acceptance.
+                    confidence.toRawBits() in sustainedSpeechScores
+                } else confidence >= ORUKEET_RETRY_CONFIDENCE
+                consecutive = if (speech) consecutive + 1 else 0
+                if (consecutive >= speechWindows) return true
             }
         }
         return false

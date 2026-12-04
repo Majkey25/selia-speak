@@ -126,7 +126,7 @@ class ExternalSpeakerInstrumentedTest {
                 for (input in inputs) {
                     val energy = gate.findSpeechRange(input.pcm, rate)
                     val started = SystemClock.elapsedRealtimeNanos()
-                    val confirmed = supportsOrukeetSpeechRetry(context.assets, input.pcm, input.pcm.indices,
+                    val confirmed = supportsSpeechRetry(context.assets, input.pcm, input.pcm.indices,
                         requireValidScore = true, checkpoint = caller::ensureActive)
                     val vadUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
                     val speech = try {

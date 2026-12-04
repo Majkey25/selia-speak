@@ -272,7 +272,7 @@ class LocalRecognizer internal constructor(
                 isOrukeet && splitOrukeetAtPauses -> orukeetRanges(samples, tolerateOrukeetClicks, span,
                     checkLeadingSpeech = if (verifyOrukeetPauseOpening) { opening ->
                         try {
-                            supportsOrukeetSpeechRetry(assets, samples, opening, checkpoint = caller::ensureActive)
+                            supportsSpeechRetry(assets, samples, opening, checkpoint = caller::ensureActive)
                         } catch (error: CancellationException) {
                             throw error
                         } catch (_: Exception) {
@@ -302,7 +302,7 @@ class LocalRecognizer internal constructor(
             }
             fun recoverEdge(segment: FloatArray, missing: IntRange, strict: Boolean = false): OfflineRecognizerResult? {
                 val hasSpeech = try {
-                    supportsOrukeetSpeechRetry(
+                    supportsSpeechRetry(
                         assets, segment, missing, requireValidScore = strict, checkpoint = caller::ensureActive,
                     )
                 } catch (error: CancellationException) {
@@ -316,7 +316,7 @@ class LocalRecognizer internal constructor(
                 if (segment.first() != 0f || segment.last() != 0f) return null
                 val gap = orukeetInteriorGap(segment, result.timestamps) ?: return null
                 return try {
-                    val hasSpeech = supportsOrukeetSpeechRetry(
+                    val hasSpeech = supportsSpeechRetry(
                         assets, segment, gap, requireValidScore = true, checkpoint = caller::ensureActive,
                     )
                     if (!hasSpeech) return null

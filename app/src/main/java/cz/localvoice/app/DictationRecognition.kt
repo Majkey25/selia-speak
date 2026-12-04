@@ -153,6 +153,11 @@ internal fun orukeetDecodeSpan(speech: CapturedSpeech, checkpoint: (() -> Unit)?
 
 internal class DictationRecognition(
     private val context: Context,
+    private val confirmTailSpeech: suspend (FloatArray, IntRange) -> Boolean = { audio, range ->
+        val caller = coroutineContext
+        supportsSpeechRetry(context.assets, audio, range, requireValidScore = true,
+            requireSustainedSpeech = true, checkpoint = caller::ensureActive)
+    },
     private val openRecognizer: (ModelSpec, String?) -> LocalRecognizer = { model, language ->
         LocalRecognizer(context, model, language)
     },
@@ -654,6 +659,19 @@ internal class DictationRecognition(
             return unchanged
         }
         if (lateChoice.language != null) return unchanged
+        val tailHasSpeech = try {
+            confirmTailSpeech(samples, tail.audio)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: RuntimeException) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+        if (!tailHasSpeech) {
+            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "late route rejected: no confirmed speech")
+            return unchanged
+        }
         val split = if (lateChoice.model.family == ModelFamily.NEMOTRON) {
             confirmedLanguageSplit(speech, openingRange.last + 1, tail.audio.first, language, detected, detectLanguage)
         } else null

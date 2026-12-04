@@ -1413,7 +1413,11 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue(arguments.getString("englishRoutingEditor") == "true")
         val englishModel = arguments.getString("englishEditorModel", "zipformer-en-streaming")
         require(englishModel in setOf("zipformer-en-streaming", "parakeet-tdt-v2-int8"))
-        checkConfiguredOverlay(routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to englishModel))
+        val routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to englishModel)
+        val extraRoutes = if (arguments.getString("englishTailAudit") == "configured") {
+            mapOf("cy" to "whisper-base-int8", "nn" to "whisper-base-int8")
+        } else emptyMap()
+        checkConfiguredOverlay(routes = routes + extraRoutes)
     }
 
     @Test
@@ -2286,7 +2290,12 @@ class FloatingDictationPowerInstrumentedTest {
                             InstrumentationRegistry.getArguments().getString("handoffDetector", "whisper-base-lid")
                         } else InstrumentationRegistry.getArguments().getString("routedDetector", ModelCatalog.VOXLINGUA_MODEL_ID)
                         val parakeetSplit = InstrumentationRegistry.getArguments().getString("parakeetSplitOverlay") == "true"
-                        val languageChangeFallback = parakeetSplit || (reverseRouteChange || finalRouteChange) &&
+                        val englishTailFallback = when (InstrumentationRegistry.getArguments().getString("englishTailAudit")) {
+                            "fallback" -> ModelCatalog.PARAKEET_V3_MODEL_ID
+                            "configured" -> "whisper-base-int8"
+                            else -> null
+                        }
+                        val languageChangeFallback = parakeetSplit || englishTailFallback != null || (reverseRouteChange || finalRouteChange) &&
                             InstrumentationRegistry.getArguments().getString("handoffLanguageChangeFallback") == "true"
                         val retryUnmatched = InstrumentationRegistry.getArguments().getString("unmatchedOverlayRecovery") != null
                         val cleanupModelId = if (finalRouteChange) {
@@ -2301,6 +2310,7 @@ class FloatingDictationPowerInstrumentedTest {
                             routingAutomaticFallback = fallbackModelId != null,
                             routingFallbackModelId = when {
                                 parakeetSplit -> ModelCatalog.PARAKEET_V3_MODEL_ID
+                                englishTailFallback != null -> englishTailFallback
                                 reverseRouteChange || languageChangeFallback || retryUnmatched -> ModelCatalog.ORUKEET_MODEL_ID
                                 else -> fallbackModelId.takeUnless { implicitFallback }
                             },
@@ -3012,6 +3022,37 @@ class FloatingDictationPowerInstrumentedTest {
         suspend fun recordEnglishRouting() {
             check(!replayRoutingAudio) { "The English audit compares the same microphone samples" }
             val englishModel = config.routes.getValue("en")
+            val tailAudit = auditArguments.getString("englishTailAudit")
+            if (tailAudit != null) {
+                require(tailAudit in setOf("assigned", "fallback", "configured"))
+                require(config.routingFallbackOnLanguageChange == (tailAudit != "assigned"))
+                val rate = AudioCapture.SAMPLE_RATE
+                val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val seed = kotlin.random.Random(42)
+                val silence = FloatArray(4 * rate)
+                val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
+                val cases = listOf(
+                    Triple("english_quote_hold", quote + silence, LOOPBACK_ENGLISH_REFERENCE),
+                    Triple("english_quote_noise", quote + silence + noise, LOOPBACK_ENGLISH_REFERENCE),
+                    Triple("english_quote_repeat_noise", quote + FloatArray(rate / 2) + quote + silence + noise,
+                        "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"),
+                )
+                var rejectedNoiseRoute = false
+                for ((name, audio, reference) in cases) {
+                    val since = System.currentTimeMillis()
+                    record(name, audio, stopLabel, matches = { " country can do for you " in it },
+                        matchesFinal = { it.trim() == reference.wordsOnly() },
+                        routedReference = reference.wordsOnly(), diagnosePreview = true,
+                        routingLogAfterEnd = "final model=$englishModel language=en")
+                    if (tailAudit == "configured" && !rejectedNoiseRoute) {
+                        rejectedNoiseRoute = automation.awaitRoutingLog(since, "late route rejected: no confirmed speech",
+                            required = false, timeoutMs = 800)
+                    }
+                }
+                check(routedMismatches.isEmpty()) { "Unexpected English tail results: $routedMismatches" }
+                check(tailAudit != "configured" || rejectedNoiseRoute) { "Noise never produced a competing route to reject" }
+                return
+            }
             val insertedDuringSilence = java.util.concurrent.atomic.AtomicBoolean()
             automation.setOnAccessibilityEventListener { event ->
                 if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && event.packageName == context.packageName &&

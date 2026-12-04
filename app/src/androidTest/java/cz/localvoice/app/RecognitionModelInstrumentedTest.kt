@@ -2413,7 +2413,7 @@ class RecognitionModelInstrumentedTest {
             LocalRecognizer(context, model, null).use { recognizer ->
                 suspend fun compare(name: String, audio: FloatArray, reference: String) {
                     val ranges = orukeetRanges(audio).toList()
-                    val speech = ranges.map { supportsOrukeetSpeechRetry(context.assets, audio, it, requireValidScore = true) {} }
+                    val speech = ranges.map { supportsSpeechRetry(context.assets, audio, it, requireValidScore = true) {} }
                     val expected = reference.wordsOnly()
                     val scores = mutableMapOf<Boolean, Int>()
                     for (verify in listOf(false, true, true, false)) {
@@ -2688,7 +2688,7 @@ class RecognitionModelInstrumentedTest {
                             val contextSamples = rate / 2
                             val tokenContext = maxOf(retryRange.first, center - contextSamples)..
                                 minOf(retryRange.last, center + contextSamples - 1)
-                            supportsOrukeetSpeechRetry(context.assets, pcm, tokenContext, checkpoint = caller::ensureActive)
+                            supportsSpeechRetry(context.assets, pcm, tokenContext, checkpoint = caller::ensureActive)
                         }
                         val retained = if (lastTokenSupported == false) primary else recovered
                         Log.i("SeliaSpeakQA", "orukeet_ending_evidence case=$name retry=true " +
@@ -2709,7 +2709,7 @@ class RecognitionModelInstrumentedTest {
                     for (index in shortQuietEnding.indices) shortQuietEnding[index] /= 16f
                     scoreEnding("quiet_spoken_control", shortQuietEnding, shortQuietEnding.indices)
                     assertTrue("The attenuated control must contain speech",
-                        supportsOrukeetSpeechRetry(context.assets, shortQuietEnding, shortQuietEnding.indices, checkpoint = caller::ensureActive))
+                        supportsSpeechRetry(context.assets, shortQuietEnding, shortQuietEnding.indices, checkpoint = caller::ensureActive))
                     val speechGate = SpeechGate()
                     val czechReference = CZECH_REFERENCE.wordsOnly()
                     for ((index, capture) in captures.withIndex()) {
@@ -3509,9 +3509,9 @@ class AcousticLoopbackInstrumentedTest {
             val lateWord = fixture.copyOfRange(fixture.size - 7 * rate / 8, fixture.size)
             for (index in lateWord.indices) lateWord[index] /= 16f
             assertTrue("Retry must keep a short, attenuated spoken ending",
-                supportsOrukeetSpeechRetry(context.assets, lateWord, lateWord.indices) {})
+                supportsSpeechRetry(context.assets, lateWord, lateWord.indices) {})
             assertFalse("Continuous nonverbal noise should not request a second decode",
-                supportsOrukeetSpeechRetry(context.assets, digitalTail, digitalTail.indices) {})
+                supportsSpeechRetry(context.assets, digitalTail, digitalTail.indices) {})
         }
         LocalRecognizer(context, model, null).use { recognizer ->
             suspend fun compare(label: String, pcm: FloatArray, publicAudio: Boolean) {
@@ -3609,7 +3609,7 @@ class AcousticLoopbackInstrumentedTest {
         fun reportSpeechAdmission(name: String, pcm: FloatArray, bounds: SpeechGate.Bounds?) {
             if (!probeSpeechAdmission || bounds == null) return
             val started = SystemClock.elapsedRealtime()
-            val supported = supportsOrukeetSpeechRetry(context.assets, pcm, bounds.audio, checkpoint = coroutineContext::ensureActive)
+            val supported = supportsSpeechRetry(context.assets, pcm, bounds.audio, checkpoint = coroutineContext::ensureActive)
             Log.i("SeliaQuietAcoustic", "admission input=$name speech_supported=$supported " +
                 "speech_ms=${bounds.audio.count() * 1_000L / rate} ms=${SystemClock.elapsedRealtime() - started}")
         }

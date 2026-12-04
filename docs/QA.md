@@ -6640,6 +6640,76 @@ Add `-e englishEditorModel parakeet-tdt-v2-int8` for the Parakeet editor
 route, or `-e editorScreenshots true` to capture the public fixture's test
 editor in the app cache.
 
+##### English quote followed by silence or noise
+
+The Huawei replayed only the pinned English quote through its built-in
+speaker into the real microphone. The three inputs were the quote followed
+by four seconds of silence, the same input followed by three seconds of
+seeded noise, and the quote repeated before the same silence and noise.
+Each run read the visible text before Stop and after commit, checked the
+final route and all recognized words, and verified Undo.
+
+| English input | Final word edits, assigned / fallback | Stop to commit, assigned / fallback |
+| --- | ---: | ---: |
+| Quote, then silence | 0/17 / 0/17 | 1.099 / 0.746 s |
+| Quote, silence, then noise | 0/17 / 0/17 | 1.196 / 1.666 s |
+| Repeated quote, silence, then noise | 0/34 / 0/34 | 1.183 / 1.601 s |
+
+With the saved VoxLingua route pair, English Zipformer produced the live
+and final text in both modes. The captured text matched before and after
+Stop in all six takes, including Zipformer's extra comma after `Ask`.
+With fallback on, VoxLingua labeled the late noise windows `nn` and `cy`.
+Neither was assigned, so Stop retained English. The reported `Altano`
+tail did not occur. Wi-Fi was off, the media stream was 10/15, and USB
+supplied power. Each mode used fresh microphone captures.
+
+Use the English editor command above with `-e englishTailAudit assigned`.
+This needs only the pinned `files/parakeet-en.wav` WAV. Use
+`-e englishTailAudit fallback` to enable confirmed language-change fallback
+with installed Parakeet v3 for the same three inputs.
+
+With Welsh and Norwegian Nynorsk assigned and Whisper Base set as the
+language-change fallback, Preview 90 switched to Whisper after classifying
+the noise as Welsh. The editor kept all 17 English words, but Stop to Ready
+took 4.928 s. The regression failed its route assertion.
+
+The late fallback now needs sustained speech in the same tail range that
+produced the candidate language. Silero must return six consecutive 512-sample
+windows in the inclusive confidence interval 0.90 to 1.0, using the original
+gain or an independent amplified pass. The comparison uses the positive
+probability encodings. During the pilot, the Huawei logged an accepted
+score of 0.037314862 with the floating-point threshold, despite that
+threshold being 0.90 in the compiled code. The cause of that discrepancy
+is unverified. In the next run both noisy tails still received `cy` from
+VoxLingua. Both kept Zipformer and committed the full English reference
+in 1.519 and 1.374 s. The same test passed again on the final debug build,
+with 1.448 and 1.386 s to Ready. Undo passed. The baseline and candidate
+used fresh microphone captures. This check covers the late fallback branch
+after an established opening route.
+
+On the same final debug build, the existing English-to-Czech editor replay
+still confirmed Czech at the end and switched to automatic Orukeet.
+The field contained all 62 reference words with zero edits and Undo
+restored the original text and caret. This control used pinned PCM.
+
+Add `-e englishTailAudit configured` with installed Whisper Base to reproduce
+the regression. The test requires an actual noise-triggered route rejection
+and exact final words before checking Undo.
+
+##### Native English decoder comparison
+
+On the offline Huawei, 12 of 24 pinned English FLEURS recordings passed
+the ordinary energy gate at source volume. Each decoder saw the same
+trimmed samples from those 12 cases (243 reference words). Greedy Zipformer
+made 96 edits. Its two- and four-path search variants made 94 and 92 with
+longer decode time, and both kept the `traffic float` error. Nemotron with
+an explicit English hint made 43 edits and recognized `traffic flow`.
+Two Nemotron threads produced identical text to one in both runs.
+Total decode wall time fell from 61.34 and 63.23 s to 39.50 and 39.61 s.
+Accumulated process CPU rose from 61.34 and 63.26 s to 92.13 and 92.47 s.
+These are paired file decodes with models loaded, on USB power. The
+search and thread candidates were left out of the app.
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak
