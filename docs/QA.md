@@ -9990,6 +9990,59 @@ The app and test APK SHA-256 values were respectively
 `f4a7284b8c404d2d3a8dc586b4220305d56c30d788a15f58ebd40e7771fbc027`
 and `20970da2bcbc4ff7cfc9040ff6fba8fc104643a9c2094fcfbf3111920ebb4695`.
 
+#### Preview 91 offline routing and keyboard CPU on Huawei
+
+The Preview 91 source at `bea5da408d12e217ab236aa4fb5a2bcbfe4d6f04`
+completed all 14 stages on Huawei YAL-L21 in 285.207 s. Gboard was open,
+live preview was enabled, and cloud profiles and cleanup were off.
+The phone played the pinned English and Czech clips through its speaker
+at media volume 10/15 and captured them with its microphone. The phone had
+no default network. Android recorded zero sent and received bytes for
+the app UID during the run.
+
+VoxLingua selected Zipformer for both routed English recordings and
+Orukeet for both routed Czech recordings. All four English recordings
+matched 17 normalized words each and both Czech recordings matched 11
+each. Undo restored the text and caret after each of the six insertions.
+
+| Workload, 20 s per stage | Process CPU, rounds 1 / 2 | Stop to confirmed editor insertion, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Paused with the keyboard open | 177 / 90 ms | |
+| Ready with the keyboard open | 132 / 119 ms | |
+| English speaker control | 158 / 114 ms | |
+| Direct English, Zipformer | 3,917 / 3,661 ms | 598 / 537 ms |
+| Routed English, Zipformer | 3,922 / 3,809 ms | 1,087 / 851 ms |
+| Czech speaker control | 161 / 135 ms | |
+| Routed Czech, Orukeet | 8,694 / 8,708 ms | 1,829 / 1,903 ms |
+
+Process CPU includes instrumentation. Recent file verification ran before
+the measured stages. The test confirmed reuse of that verification during
+each dictation. The English clip was shorter than the Czech clip.
+
+Use the [paired bilingual command](#measuring-two-different-language-routes-in-the-same-keyboard-run)
+with `-e powerOverlayRecentVerification true` and
+`-e powerOverlayAssertLocalTraffic true`. The report is
+`cache/floating-dictation-bilingual-recent-local-power.txt`.
+The report checker accepted run `89ce547e-a50d-4b47-875d-39bb193f0eb3`
+with `--usb-diagnostic` and rejected it in battery mode. All stages
+reported USB power. Current coverage ranged from 19,598 to 19,625 ms per
+stage. The current integral summed to +7.692 µAh and the charge counter
+fell by 9,000 µAh. The energy property was unsupported. Unplugged
+consumption remains unmeasured.
+
+The debug app and test APK SHA-256 values were respectively
+`f24e231cc899fa7f9c803cec0d1f2fa2e20eb351b6cfabd8ccf5e737d554fd26`
+and `29894c247ab0168a3863993c0bba744c47d3bfeb16873b480a56ced8c0b91f10`.
+
+The same APKs passed the [manual model selection test](#selecting-models-and-dictating-in-a-separate-app)
+with `-e manualModelsAfterWord true` and `-e manualModelsMicrophone true`
+in 22.531 s. It selected Orukeet, then Zipformer, then Orukeet in Models.
+Each recording used the hardware microphone with the same public English
+clip and no default network. Each verified only the selected model,
+inserted all 17 normalized words after `Before`, and restored the field
+and caret with Undo. The original APKs, preference file hashes,
+accessibility settings, Wi-Fi and media volume matched after restoration.
+
 ### Automatic fallback for an unmatched language
 
 On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech
