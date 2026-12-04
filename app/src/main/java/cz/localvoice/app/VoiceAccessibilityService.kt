@@ -102,6 +102,8 @@ class VoiceAccessibilityService : AccessibilityService() {
     private var copyHideJob: Job? = null
     private var processingJob: Job? = null
     private var rollbackJob: Job? = null
+    private var cancelledRecordingRefresh: Job? = null
+    private var refreshAfterCancellation = false
     private var cleanupDrain: Job? = null
     private var placementObserver: Job? = null
     private var subscribedEditorEvents: Int? = null
@@ -185,6 +187,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         dismissCopy()
+        refreshAfterCancellation = false
         cancelSession()
         hideCancel()
         hideUndo(clearSnapshot = true)
@@ -469,6 +472,9 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun stopAndProcess() {
         if (state != State.LISTENING) return
         val running = session ?: return
+        if (BuildConfig.DEBUG && running.phrasePreview) {
+            parakeetPhraseEventForTest.get()?.invoke("stop", SystemClock.elapsedRealtimeNanos())
+        }
         val cancelledPreview = running.cleanup.stopPreviews()
         val measure = BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()
         if (measure) {
@@ -871,8 +877,22 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun cancelRecording() {
         if (state != State.LISTENING && state != State.PROCESSING) return
+        if (BuildConfig.DEBUG && session?.phrasePreview == true) {
+            parakeetPhraseEventForTest.get()?.invoke("cancel", SystemClock.elapsedRealtimeNanos())
+        }
         cancelSession()
         toast(getString(R.string.recording_cancelled))
+        val rollback = rollbackJob
+        if (rollback?.isActive == true) {
+            cancelledRecordingRefresh = scope.launch {
+                rollback.join()
+                cancelledRecordingRefresh = null
+                if (refreshAfterCancellation) {
+                    refreshAfterCancellation = false
+                    refreshTarget()
+                }
+            }
+        }
         resetTargetState()
     }
 
@@ -1328,7 +1348,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                 audio = speech.trim(audio)
                 audio.amplifyQuietAudio()
             }
-            val result = previewBatchPhrase(recognizer, audio) ?: return false
+            val probe = if (BuildConfig.DEBUG && firstOnly) parakeetPhraseEventForTest.get() else null
+            val result = try {
+                probe?.invoke("decode", SystemClock.elapsedRealtimeNanos())
+                previewBatchPhrase(recognizer, audio)
+            } finally {
+                probe?.invoke("decoded", SystemClock.elapsedRealtimeNanos())
+            } ?: return false
             val part = result.text
             detectedLanguage = detectedLanguage ?: result.language
             if (part.isEmpty()) {
@@ -2087,6 +2113,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         if (state == State.PLACING) setState(State.HIDDEN)
+        if (cancelledRecordingRefresh != null) {
+            refreshAfterCancellation = true
+            detachOverlay()
+            return
+        }
         val running = session
         val recoveryTarget = undo?.after?.takeIf { undoHideJob != null }
         if (!hasKeyboard && running == null && recoveryTarget == null) {
@@ -2650,6 +2681,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val nextFormatterInputForTest = AtomicReference<((String, Boolean) -> String)?>(null)
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val parakeetPhraseProbeForTest = AtomicBoolean(false)
+        internal val parakeetPhraseEventForTest = AtomicReference<((String, Long) -> Unit)?>(null)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)
         internal val shortenedFinalCleanupForTest = AtomicReference<String?>(null)

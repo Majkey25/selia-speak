@@ -6241,11 +6241,9 @@ be captured before the tap. Both runs passed and restored the device state.
 
 All six normalized Czech transcripts had the same hash and retained the last
 word. The four English controls matched all 17 words independently. The editor
-check verified Undo each time. This test observes the Czech preview at the end
-of playback and does not measure when the first words appear. CPU includes the
-instrumentation and rose 17.7% across the three Czech replays. The phone was
-on USB. Early Stop during native preview decode, Cancel, and battery discharge
-remain unmeasured for the pilot.
+check verified Undo each time. This comparison observed the Czech preview at
+the end of playback. CPU includes the instrumentation and rose 17.7% across
+the three Czech replays. The phone was on USB.
 
 A separate prototype also tried saving up to six seconds of preview audio
 for exact-input reuse. It recorded no reuse in three Czech replays and used
@@ -6259,6 +6257,37 @@ with `-e parakeetPhraseProbe candidate` for the preview arm.
 ```powershell
 adb -s DEVICE shell am instrument -w -e routedOverlay true -e routedPcmReplay true -e routedCzechModel parakeet-tdt-v3-int8 -e parakeetPhraseProbe baseline -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+In the follow-up on the same offline Huawei, the first matching Czech editor
+text was observed 10.786, 10.432, and 10.465 s after requesting Start. The
+test polled the editor during playback. All three final transcripts matched
+the normalized full-clip transcript from the first comparison. Stop-to-insertion
+took 2.417 to 2.477 s. Both English controls matched all 17 words and Undo
+restored the editor each time.
+
+Run separately with `-e parakeetPhraseProbe interrupt` to tap Cancel and Stop
+while the preview is decoding. The test replays the first 8.8 s of the pinned
+Czech clip, including the complete utterance and padding, then taps the
+floating control. It asserts that the service handled the tap between entry
+to and return from phrase decoding. Cancel must preserve the text and caret.
+The test observes Start after decoding finishes and immediately starts the
+next Czech session. Stop must commit a Czech result including the last spoken
+word, select Parakeet v3, and offer Undo.
+
+On the original service a restart tap was lost after Cancel. The strengthened
+test reproduced the underlying race: Start was already visible while the
+cancelled preview still ran. The fix waits for recorder, recognizer, and
+editor rollback to finish before showing Start. On the fixed build, Cancel
+was handled with 562 ms left in phrase decoding. Start and the restored
+editor were observed 792 ms after the tap and the next Czech recording
+started. Stop was handled with 175 ms left in phrase decoding. It inserted
+all 11 reference words in 2.119 s, and Undo restored the text and caret.
+Both English controls matched all 17 words. These timings and word counts
+cover the shortened replay on the USB-connected device. Battery discharge
+and transient accessibility interruption during this race remain unmeasured.
+The existing prepared Orukeet cancel control also passed on the fixed build.
+Its next Czech recording selected Orukeet, retained the first and last words
+with one word edit, and restored the editor after Undo.
 
 #### A middle window after a refused route
 

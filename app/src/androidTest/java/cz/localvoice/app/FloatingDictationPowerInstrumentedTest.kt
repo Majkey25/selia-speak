@@ -1364,15 +1364,19 @@ class FloatingDictationPowerInstrumentedTest {
         val defaultModelId = "moonshine-tiny-en-quantized"
         require(!unavailableDefault || defaultModelId !in setOf(czechId, englishId))
         val phraseProbe = arguments.getString("parakeetPhraseProbe")
-        require(phraseProbe == null || phraseProbe in setOf("baseline", "candidate") &&
+        require(phraseProbe == null || phraseProbe in setOf("baseline", "candidate", "interrupt") &&
             arguments.getString("routedPcmReplay") == "true" && czechId == ModelCatalog.PARAKEET_V3_MODEL_ID)
-        if (phraseProbe == "candidate") check(VoiceAccessibilityService.parakeetPhraseProbeForTest.compareAndSet(false, true))
+        val enablePhrase = phraseProbe == "candidate" || phraseProbe == "interrupt"
+        if (enablePhrase) check(VoiceAccessibilityService.parakeetPhraseProbeForTest.compareAndSet(false, true))
         try {
             checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId),
                 fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback },
                 unavailableModelId = defaultModelId.takeIf { unavailableDefault })
         } finally {
-            if (phraseProbe == "candidate") VoiceAccessibilityService.parakeetPhraseProbeForTest.set(false)
+            if (enablePhrase) {
+                VoiceAccessibilityService.parakeetPhraseEventForTest.set(null)
+                VoiceAccessibilityService.parakeetPhraseProbeForTest.set(false)
+            }
         }
     }
 
@@ -2501,6 +2505,21 @@ class FloatingDictationPowerInstrumentedTest {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
             val measureCpu = routedCorpus || phraseProbe != null
+            val interruptPhrase = phraseProbe == "interrupt" && language == "cs"
+            val decoding = if (interruptPhrase) CompletableDeferred<Long>() else null
+            val decoded = if (interruptPhrase) CompletableDeferred<Long>() else null
+            val actionAt = if (interruptPhrase) CompletableDeferred<Long>() else null
+            val phraseAction = if (endLabel == stopLabel) "stop" else "cancel"
+            if (interruptPhrase) {
+                check(VoiceAccessibilityService.parakeetPhraseEventForTest.compareAndSet(null) { event, time ->
+                    when (event) {
+                        "decode" -> checkNotNull(decoding).complete(time)
+                        "decoded" -> checkNotNull(decoded).complete(time)
+                        phraseAction -> checkNotNull(actionAt).complete(time)
+                        else -> Unit
+                    }
+                })
+            }
             val initialCpu = if (fallbackPreviewProbe != null || measureCpu) Process.getElapsedCpuTime() else 0L
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
                 routed && keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) System.currentTimeMillis() else 0
@@ -2533,12 +2552,17 @@ class FloatingDictationPowerInstrumentedTest {
                 if (replayChunk != null) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replayChunk, null)
             }
             Log.i("SeliaSpeakOverlayPreview", "public_fixture=$language stage=listening")
+            val interruptControl = if (interruptPhrase) automation.awaitControl(endLabel, editorMatches = ::restored) else null
             val playback = async {
                 withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
                     if (replayChunk == null) playPublicFixture(samples) else replayFinished.await()
                 }
             }
             val hasPreview: (AccessibilityNodeInfo) -> Boolean = { !previewExpected || matches(insertedWords(it)) }
+            val firstPhraseMs = if (phraseProbe == "candidate" && language == "cs") async {
+                automation.awaitControl(stopLabel, editorMatches = hasPreview)
+                SystemClock.elapsedRealtime() - started
+            } else null
             val diagnoseAcousticPreview = diagnosePreview && !replayRoutingAudio
             // A long playback can evict the opening route from the device's log ring before Stop.
             val acousticRoute = if (diagnoseAcousticPreview && routingLogBeforeEnd != null) async {
@@ -2568,11 +2592,14 @@ class FloatingDictationPowerInstrumentedTest {
                     alternative = alternativeRoutingLogBeforeEnd)
             }
             playback.await()
+            if (firstPhraseMs != null) {
+                Log.i("SeliaSpeakQA", "parakeet_phrase first_matching_preview_ms=${firstPhraseMs.await()}")
+            }
             val checkBeforeFallbackStop = language == "cs_short_fallback" || competingFallbackRoute && language == "cs"
             if (!previewExpected && routingLogBeforeEnd != null) automation.awaitRoutingLog(logStart, routingLogBeforeEnd,
                 alternative = alternativeRoutingLogBeforeEnd, matchPrefix = checkBeforeFallbackStop)
             // Observe matching editor text again while the service still exposes Stop.
-            val stop = automation.awaitControl(stopLabel,
+            val stop = interruptControl ?: automation.awaitControl(stopLabel,
                 editorMatches = when {
                     diagnosePreview -> { _ -> true }
                     rejectLivePreview || previewAfterStop || delayFinalWrite || batchRouteOnly ||
@@ -2604,7 +2631,9 @@ class FloatingDictationPowerInstrumentedTest {
                 Log.i("SeliaSpeakQA", "routed_overlay stage=handoff_preview english_opening=$opening")
                 opening
             } else false
-            val end = if (endLabel == stopLabel) stop else automation.awaitControl(endLabel, editorMatches = hasPreview)
+            val end = if (interruptPhrase || endLabel == stopLabel) stop
+            else automation.awaitControl(endLabel, editorMatches = hasPreview)
+            val decodeStarted = decoding?.let { withTimeout(12_000) { it.await() } }
             val ending = SystemClock.elapsedRealtime()
             val stopCpu = if (measureCpu) Process.getElapsedCpuTime() else 0L
             if (delayPreviewWrite || delayFinalWrite) {
@@ -2651,6 +2680,21 @@ class FloatingDictationPowerInstrumentedTest {
                 }, { announcement(OverlayPowerEditorActivity.REJECT_WRITE, it) }, 5_000).recycle()
                 automation.executeAndWaitForEvent({ end.click() },
                     { announcement(OverlayPowerEditorActivity.WRITE_REJECTED, it) }, 30_000).recycle()
+            } else if (decodeStarted != null) {
+                automation.tap(end)
+                val readyAt = if (endLabel == cancelLabel) {
+                    automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
+                    SystemClock.elapsedRealtimeNanos()
+                } else null
+                val (handled, decodeEnded) = withTimeout(5_000) {
+                    checkNotNull(actionAt).await() to checkNotNull(decoded).await()
+                }
+                VoiceAccessibilityService.parakeetPhraseEventForTest.set(null)
+                Log.i("SeliaSpeakQA", "parakeet_phrase action=$phraseAction " +
+                    "decode_ms=${(decodeEnded - decodeStarted) / 1_000_000} " +
+                    "decode_remaining_ms=${(decodeEnded - handled) / 1_000_000}")
+                check(handled in decodeStarted until decodeEnded) { "The $phraseAction tap missed the preview decode" }
+                check(readyAt == null || readyAt >= decodeEnded) { "Start dictation appeared during cancelled preview decoding" }
             } else end.click()
             if (language == "cs_short_fallback") Log.i("SeliaSpeakQA", "short fallback Stop requested")
             if (keyboardDuringCleanup != null) {
@@ -2869,6 +2913,8 @@ class FloatingDictationPowerInstrumentedTest {
                 } else undo.click()
             }
             automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
+            if (interruptPhrase) Log.i("SeliaSpeakQA", "parakeet_phrase action=$phraseAction editor_restored=true " +
+                "action_to_restored_ms=${SystemClock.elapsedRealtime() - ending}")
             if (routingLogAfterEnd != null) {
                 val alternate = if (routedCorpus && config.routingAutomaticFallback) {
                     "final model=${config.routingFallbackModelId} language=null"
@@ -3692,13 +3738,18 @@ class FloatingDictationPowerInstrumentedTest {
                                     routingLogAfterEnd = "final model=${config.routes.getValue("cs")} language=cs",
                                     routedReference = reference, onCommittedWords = observe)
                             }
-                            if (phraseProbe != null) {
+                            if (phraseProbe == "interrupt") {
+                                // The pinned utterance ends by 8.2 s. Keep 600 ms of context before the later noise.
+                                val phraseAudio = czechPlayback.copyOf(AudioCapture.SAMPLE_RATE * 88 / 10)
+                                record("cs", phraseAudio, cancelLabel, czechMatches, previewExpected = false)
+                                record("cs", phraseAudio, stopLabel, czechMatches,
+                                    matchesFinal = { " kácení " in it && " soudu " in it && wordEdits(czechReference, it.trim()) <= 2 },
+                                    previewExpected = false, routedReference = czechReference,
+                                    routingLogAfterEnd = "final model=${config.routes.getValue("cs")} language=cs",
+                                    onCommittedWords = { words -> logParakeetPhraseDigest("mode=interrupt", words) })
+                            } else if (phraseProbe != null) {
                                 repeat(3) { index ->
-                                    recordCzech { words ->
-                                        val digest = MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
-                                            .joinToString("") { "%02x".format(it) }
-                                        Log.i("SeliaSpeakQA", "parakeet_phrase mode=$phraseProbe pass=${index + 1} final_sha256=$digest")
-                                    }
+                                    recordCzech { words -> logParakeetPhraseDigest("mode=$phraseProbe pass=${index + 1}", words) }
                                 }
                             } else if (routedSoak) {
                                 recordSoak(::recordEnglish) { recordCzech() }
@@ -3963,6 +4014,12 @@ class FloatingDictationPowerInstrumentedTest {
                 delay(100)
             }
         }) { "The overlay did not become hidden. Last state: $observed" }
+    }
+
+    private fun logParakeetPhraseDigest(label: String, words: String) {
+        val digest = MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        Log.i("SeliaSpeakQA", "parakeet_phrase $label final_sha256=$digest")
     }
 
     private fun AccessibilityNodeInfo.click() {
