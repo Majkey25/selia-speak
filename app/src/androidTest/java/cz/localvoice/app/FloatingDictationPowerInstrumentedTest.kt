@@ -3627,14 +3627,13 @@ class FloatingDictationPowerInstrumentedTest {
                     val reference = if (czechFirst) "$czechReference $LOOPBACK_ENGLISH_REFERENCE"
                         else "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
                     val before = System.currentTimeMillis()
-                    val routedLanguage = if (czechFirst) "cs" else "null"
                     record("parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}", samples, stopLabel,
                         matches = { false }, matchesFinal = { it.trim() == reference }, previewExpected = false,
                         routedReference = reference,
-                        routingLogAfterEnd = "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID} language=$routedLanguage",
                     )
                     if (routedMismatches.isEmpty()) {
                         automation.awaitRoutingLog(before, "Parakeet language pause", matchPrefix = true)
+                        automation.awaitRoutingLog(before, "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID}", matchPrefix = true)
                     }
                 }
                 check(routedMismatches.isEmpty()) { "Bilingual Parakeet transcript mismatches: $routedMismatches" }

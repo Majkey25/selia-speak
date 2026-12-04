@@ -6400,16 +6400,26 @@ The English-first comparison includes switching the ASR model. These
 are replays of fixed phrases with a pause on a USB-powered phone.
 
 The floating microphone replay inserted all 28 words in each order.
-Undo restored the text and caret after both insertions. The English-first
-case took 6.975 s from Stop to insertion, including the switch from the
-live Zipformer route to Parakeet. This test injects published fixture PCM
-into the capture callback. It leaves continuous human speech and battery
-discharge unmeasured.
+Undo restored the text and caret. The English-first PCM replay took
+6.975 s from Stop to insertion, including the switch from Zipformer to
+Parakeet.
+
+A check through the Huawei speaker and microphone reproduced a separate
+route error. VoxLingua labeled the Czech opening Slovak at Stop, then
+identified English in the suffix. That path skipped pause confirmation
+and needed 18 word edits. After applying pause confirmation to the
+resolved fallback route, both spoken orders inserted all 28 words and
+Undo restored the editor. Stop to insert took 3.658 s for Czech first
+and 6.684 s for English first. The repeated captures used the same
+playback fixtures at media volume 10 of 15, with separate microphone
+recordings. Spontaneous speech and battery discharge remain unmeasured.
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e parakeetV3BilingualPause true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesParakeetV3AcrossABilingualPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 adb -s DEVICE shell am instrument -w -e parakeetSplitOverlay true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsBothLanguagesAcrossAParakeetPauseInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+Omit `-e routedPcmReplay true` for the speaker and microphone test.
 
 #### A middle window after a refused route
 

@@ -486,7 +486,9 @@ internal class DictationRecognition(
                         Log.d("SeliaSpeakRouting", "unmatched route retry language=$retry opening=$detected $source")
                     }
                     if (retry in config.routes) {
-                        return FinalRoute(selectModel(config, retry, previewLanguage = previewLanguage))
+                        val choice = selectModel(config, retry, previewLanguage = previewLanguage)
+                        return splitParakeetRoute(config, choice, speech, previewLanguage ?: retry, detectLanguage)
+                            ?: FinalRoute(choice)
                     }
                 }
             }
