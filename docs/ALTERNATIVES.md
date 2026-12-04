@@ -328,6 +328,41 @@ also need to identify the word, preserve correct text, and handle punctuation
 and spoken corrections. The measured ranking errors rule out shipping this
 checkpoint as the live editor. Phone latency and battery use were unmeasured.
 
+### Checking Czech wording against the recorded speech
+
+The [pinned Czech FastConformer CTC export](https://huggingface.co/comodoro/stt_cs_fastconformer_ctc_small/tree/48972df9209ab874a6d885cf4845f6c2c8c07dae)
+has a 21,056,872-byte INT8 graph, licensed CC BY 4.0, with SHA-256
+`0fa9951a751e7938dba293de3c1cd6064a639f30a5b19ae720b24c59babea9fa`.
+The probe used 16 kHz PCM and the [NeMo FastConformer log-mel settings](https://github.com/NVIDIA/NeMo/blob/v2.4.0/examples/asr/conf/fastconformer/fast-conformer_ctc_bpe.yaml#L81-L94):
+80 bins, 25 ms windows, 10 ms stride and per-bin normalization. On Windows,
+ONNX Runtime 1.32.0 decoded each recording and summed CTC path probabilities
+for two supplied spellings of its transcript.
+
+| Audio | Score difference favoring the spoken verb, natural log units | Greedy decode |
+| --- | ---: | --- |
+| Pinned synthetic sentence saying `napalované` | +53.607 | Kept `napalované`, emitted `na úterý` |
+| Same voice saying `naplánováno` | +46.772 | All five normalized words correct |
+| Same voice describing a burned CD | +33.062 | Garbled `CD` and doubled a consonant in `napalované` |
+| Pinned public Czech clip saying `naplánováno` | +42.661 | All 11 normalized words correct |
+
+Huawei YAL-L21 ran the app's bundled ARM64 ONNX Runtime 1.27.1 in a standalone
+process, with two CPU threads and USB power. The pinned synthetic and public
+recordings used 312 and 1,057 precomputed feature frames. Both hypotheses
+matched the corresponding Windows decode in all six runs per input. The first
+inferences took 49.14 and 157.08 ms. Medians of the next five were 42.62 and
+149.82 ms wall time and 64.09 and 233.36 ms process CPU. Session initialization
+took 1.076 and 1.086 s in separate processes. The mobile timings exclude
+feature extraction, model file verification and editor insertion.
+
+In the [Czech editor regression](QA.md#czech-contextual-editing-with-identical-pcm),
+Preview 91 used the identical pinned synthetic recording with cleanup off and
+on. Both results already had the correct weekday and both kept `napalované`.
+The field committed 0.488 and 29.629 s after Stop, respectively. The cleanup
+run spent 13.283 s initializing Qwen3 1.7B and 15.027 s applying the edit.
+The full Czech repair assertion failed after Undo restored the field and caret.
+The CTC results support testing acoustic recognition alternatives on a larger
+corpus. The semantic repair and catalog integration remain open.
+
 ### A single output token for local editing on Huawei
 
 The opt-in test supplies the same 17 Czech sentences for each comparison. Eight
