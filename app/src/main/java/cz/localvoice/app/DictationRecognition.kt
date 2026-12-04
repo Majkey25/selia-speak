@@ -208,10 +208,12 @@ internal class DictationRecognition(
         overflow: () -> Boolean,
         verifyModel: suspend (ModelSpec) -> Unit,
         config: SpeakConfig? = null,
+        requiresFinalLanguageCheck: Boolean = false,
+        finishDeferred: (suspend (LocalRecognizer, SessionRecognition) -> SessionRecognition)? = null,
         publish: suspend (RecognitionResult) -> Unit,
     ): SessionRecognition {
         val contextSamples = routedPrefix?.let { it.previewAudio.size - it.languageOffset } ?: 0
-        val incomplete = SessionRecognition(choice, null, contextSamples)
+        val incomplete = SessionRecognition(choice, null, contextSamples, requiresFinalLanguageCheck)
         suspend fun <T : Any> tryPreview(operation: suspend () -> T): T? = try {
             operation()
         } catch (error: CancellationException) {
@@ -247,7 +249,8 @@ internal class DictationRecognition(
         val deferred = incomplete.copy(requiresFinalLanguageCheck = true)
         val result = recognizer.use { activeRecognizer ->
             val stream = tryPreview { activeRecognizer.openStream() } ?: return incomplete
-            stream.use streamUse@{
+            var needsFinalDecode = false
+            val streamed = stream.use streamUse@{
                 if (BuildConfig.DEBUG && routedPrefix != null) {
                     Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
                 }
@@ -314,13 +317,19 @@ internal class DictationRecognition(
                     val caller = coroutineContext
                     // The stream received all samples. Reuse it only if its unchecked tail is noise.
                     if (tryPreview { isConfidentlyNonSpeech(context.assets, audio, audio.indices, caller::ensureActive) } != true) {
-                        return deferred
+                        needsFinalDecode = true
+                        return@streamUse null
                     }
                 }
                 if (quiet || overflow()) null else tryPreview { stream.finish() }
             }
+            if (needsFinalDecode) {
+                // Close the live stream before final routing can decode the trimmed recording.
+                return finishDeferred?.let { finalize -> tryPreview { finalize(activeRecognizer, deferred) } } ?: deferred
+            }
+            streamed
         }
-        return SessionRecognition(choice, result, contextSamples)
+        return incomplete.copy(result = result)
     }
 
     // The preview worker owns nativeWork so detection and preparation share one native slot.
@@ -475,7 +484,7 @@ internal class DictationRecognition(
     }
 
     // The preview worker holds nativeWork and closes the prepared model before any switch.
-    suspend fun finishWithOpenBatchModel(
+    suspend fun finishWithOpenModel(
         config: SpeakConfig,
         recognizer: LocalRecognizer,
         speech: CapturedSpeech,
@@ -483,13 +492,17 @@ internal class DictationRecognition(
         checkedOpening: Pair<FloatArray, String?>? = null,
         verifyDetector: (suspend (ModelSpec) -> Unit)? = null,
         preparedParakeetLanguage: String? = null,
+        streamingPreview: SessionRecognition? = null,
         detectLanguage: (suspend (FloatArray) -> String?)? = null,
     ): SessionRecognition {
         val spec = requireNotNull(ModelCatalog.byId(config.detectorModelId))
         val range = speech.routingRange(spec)
+        val measure = BuildConfig.DEBUG && streamingPreview != null && observeFinalTailForTest != null
+        val started = if (measure) SystemClock.elapsedRealtime() else 0L
         suspend fun resolve(opening: Pair<FloatArray, String?>? = null, detect: suspend (FloatArray) -> String?) =
             chooseFinalRoute(config, speech, range, previewLanguage, detect,
                 propagateDetectorFailure = true, checkedOpening = opening,
+                streamingPreview = streamingPreview,
                 preparedParakeetLanguage = preparedParakeetLanguage.takeIf { recognizer.spec.id == ModelCatalog.PARAKEET_V3_MODEL_ID })
         val route = if (detectLanguage != null) resolve(detect = detectLanguage) else {
             val verify = requireNotNull(verifyDetector)
@@ -515,11 +528,18 @@ internal class DictationRecognition(
             }
         }
         val choice = route.choice
+        val contextSamples = minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES)
+        // A route change needs the ordinary final path, including streaming-to-batch padding.
+        if (streamingPreview != null && streamingPreview.choice != choice) return streamingPreview
         if (choice.model != recognizer.spec) {
-            return SessionRecognition(choice, null, minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES),
+            return SessionRecognition(choice, null, contextSamples,
                 splitAt = route.splitAt, recoverParakeetEdge = route.recoverParakeetEdge)
         }
-        return transcribe(route, recognizer, speech)
+        val routed = if (measure) SystemClock.elapsedRealtime() else 0L
+        val result = transcribe(route, recognizer, speech)
+        if (measure) Log.d("SeliaSpeakRouting", "final open model timing model=${choice.model.id} " +
+            "route_ms=${routed - started} decode_ms=${SystemClock.elapsedRealtime() - routed}")
+        return if (streamingPreview == null) result else result.copy(languageContextSamples = contextSamples)
     }
 
     private suspend fun chooseFinalRoute(

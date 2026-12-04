@@ -1083,6 +1083,88 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun finishesAnUncertainPreviewWithTheOpenStreamingRecognizer() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("uncertainStreamingFinish") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val parakeet = requireNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val choice = RecognitionChoice(english, "en")
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, detectorModelId = detector.id,
+            routes = mapOf("en" to english.id, "cs" to parakeet.id), routingFallbackModelId = parakeet.id,
+            routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val pcm = publicFixturePcm16(quote + FloatArray(rate) + quote.copyOf(rate * 3 / 2))
+        val samples = pcm.normalizedPcm16()
+        val bounds = SpeechGate().speechRange(samples, rate)
+        val captured = CapturedSpeech(samples, bounds)
+        val prefix = SpeechGate.RoutedPrefix(samples.copyOf(3 * rate), 0)
+        DictationModelFiles(repository::acquireVerified).use { files ->
+            files.verify(english)
+            files.verify(detector)
+            suspend fun compare(pair: Int, keepOpen: Boolean): RecognitionResult = coroutineScope {
+                var opens = 0
+                val recognition = DictationRecognition(context) { spec, language ->
+                    opens++
+                    LocalRecognizer(context, spec, language)
+                }
+                val input = Channel<ShortArray>()
+                val finalAudio = CompletableDeferred<CapturedSpeech>()
+                val finalize: (suspend (LocalRecognizer, SessionRecognition) -> SessionRecognition)? = if (keepOpen) {
+                    { recognizer, deferred ->
+                        recognition.finishWithOpenModel(config, recognizer, finalAudio.await(), "en",
+                            verifyDetector = files::verify, streamingPreview = deferred)
+                    }
+                } else null
+                val preview = async {
+                    recognition.nativeWork.withLock {
+                        recognition.recognizeStreamingPreview(choice, prefix, input, { false }, files::verify,
+                            config, requiresFinalLanguageCheck = true, finishDeferred = finalize) {}
+                    }
+                }
+                for (offset in prefix.previewAudio.size until pcm.size step 4_096) {
+                    val chunk = pcm.copyOfRange(offset, minOf(offset + 4_096, pcm.size))
+                    select<Unit> {
+                        input.onSend(chunk) {}
+                        preview.onAwait { error("The preview exited before Stop") }
+                    }
+                }
+                val wall = SystemClock.elapsedRealtime()
+                val cpu = Process.getElapsedCpuTime()
+                input.close()
+                finalAudio.complete(captured)
+                val provisional = preview.await()
+                val final = recognition.finish(config, provisional, false, samples, bounds, files::verify,
+                    previewLanguage = "en", retireLiveCleanup = {})
+                Log.i("SeliaSpeakQA", "uncertain_finish_timing pair=$pair keep_open=$keepOpen model_opens=$opens " +
+                    "stop_ms=${SystemClock.elapsedRealtime() - wall} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+                assertEquals(keepOpen, provisional.result != null)
+                assertEquals(!keepOpen, provisional.requiresFinalLanguageCheck)
+                assertEquals(if (keepOpen) 1 else 2, opens)
+                assertEquals(choice, final.choice)
+                val result = checkNotNull(final.result)
+                assertTrue("The short continuation must survive Stop", result.text.wordsOnly().startsWith("${ENGLISH_REFERENCE.wordsOnly()} "))
+                result
+            }
+            repeat(3) { pair ->
+                val keepFirst = pair % 2 != 0
+                assertEquals(compare(pair, keepFirst), compare(pair, !keepFirst))
+            }
+            val recognition = DictationRecognition(context)
+            val deferred = SessionRecognition(choice, null, prefix.previewAudio.size, requiresFinalLanguageCheck = true)
+            recognition.nativeWork.withLock {
+                recognition.openSpeechModel(choice).use { open ->
+                    val alternate = recognition.finishWithOpenModel(config, open, captured, "en",
+                        streamingPreview = deferred, detectLanguage = { "cs" })
+                    assertEquals("A changed route must retain the opening preview for ordinary finalization", deferred, alternate)
+                }
+            }
+        }
+    }
+
+    @Test
     fun finalLanguageChangeReplacesTheEnglishPreviewAfterReleasingLiveCleanup() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("finalRouteChange") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -1410,14 +1492,14 @@ class RecognitionModelInstrumentedTest {
                             if (ending == "en") {
                                 val unavailable = LanguageDetectorException(IllegalStateException("Test detector unavailable"))
                                 val failure = runCatching {
-                                    recognition.finishWithOpenBatchModel(config, recognizer, speech) { audio ->
+                                    recognition.finishWithOpenModel(config, recognizer, speech) { audio ->
                                         if (audio.contentEquals(window)) "en" else throw unavailable
                                     }
                                 }.exceptionOrNull()
                                 assertTrue("The open recognizer must yield on a tail detector failure", failure === unavailable)
                             }
                             if (!compareReuse) {
-                                recognition.finishWithOpenBatchModel(config, recognizer, speech) { audio ->
+                                recognition.finishWithOpenModel(config, recognizer, speech) { audio ->
                                     recognizer.checkLanguageWithVoxLingua(detector, audio).also(labels::add)
                                 }
                             } else {
@@ -1443,9 +1525,9 @@ class RecognitionModelInstrumentedTest {
                                     val cpu = Process.getElapsedCpuTime()
                                     val started = SystemClock.elapsedRealtime()
                                     val result = try {
-                                        if (reuse) recognition.finishWithOpenBatchModel(config, recognizer, speech,
+                                        if (reuse) recognition.finishWithOpenModel(config, recognizer, speech,
                                             verifyDetector = { files.verify(it) })
-                                        else recognition.finishWithOpenBatchModel(config, recognizer, speech) { audio ->
+                                        else recognition.finishWithOpenModel(config, recognizer, speech) { audio ->
                                             check(recognition.canCheckVoxLinguaWithBatchModel())
                                             files.verify(detector)
                                             recognizer.checkLanguageWithVoxLingua(detector, audio)
@@ -1694,10 +1776,10 @@ class RecognitionModelInstrumentedTest {
             models.verify(detector)
             recognition.nativeWork.withLock {
                 LocalRecognizer(context, orukeet, null).use { open ->
-                    assertEquals(freshCzech, recognition.finishWithOpenBatchModel(config, open, czechSpeech) {
+                    assertEquals(freshCzech, recognition.finishWithOpenModel(config, open, czechSpeech) {
                         open.checkLanguageWithVoxLingua(detector, it)
                     })
-                    recognition.finishWithOpenBatchModel(config, open, englishSpeech) {
+                    recognition.finishWithOpenModel(config, open, englishSpeech) {
                         open.checkLanguageWithVoxLingua(detector, it)
                     }.also { finalRoute ->
                         assertEquals(freshEnglish.choice, finalRoute.choice)
@@ -1847,8 +1929,8 @@ class RecognitionModelInstrumentedTest {
             suspend fun compare(start: CapturedSpeech, initial: SessionRecognition, end: CapturedSpeech, expected: SessionRecognition) {
                 val changed = recognition.nativeWork.withLock {
                     recognition.openSpeechModel(initial.choice).use { prepared ->
-                        assertEquals(initial, recognition.finishWithOpenBatchModel(config, prepared, start, verifyDetector = models::verify))
-                        recognition.finishWithOpenBatchModel(config, prepared, end, verifyDetector = models::verify)
+                        assertEquals(initial, recognition.finishWithOpenModel(config, prepared, start, verifyDetector = models::verify))
+                        recognition.finishWithOpenModel(config, prepared, end, verifyDetector = models::verify)
                     }
                 }
                 assertEquals(expected.choice, changed.choice)
@@ -1886,7 +1968,7 @@ class RecognitionModelInstrumentedTest {
             models.verify(parakeet)
             val result = recognition.nativeWork.withLock {
                 recognition.openSpeechModel(RecognitionChoice(parakeet, "cs")).use { prepared ->
-                    recognition.finishWithOpenBatchModel(config, prepared, speech, preparedParakeetLanguage = "cs") {
+                    recognition.finishWithOpenModel(config, prepared, speech, preparedParakeetLanguage = "cs") {
                         detections.next()
                     }
                 }
@@ -1937,7 +2019,7 @@ class RecognitionModelInstrumentedTest {
                     val result = if (reuse) {
                         recognition.nativeWork.withLock {
                             open.use {
-                                recognition.finishWithOpenBatchModel(config, it, speech) { audio ->
+                                recognition.finishWithOpenModel(config, it, speech) { audio ->
                                     it.checkLanguageWithVoxLingua(detector, audio)
                                 }
                             }

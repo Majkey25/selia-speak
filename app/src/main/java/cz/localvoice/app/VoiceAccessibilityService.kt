@@ -1696,10 +1696,23 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             val liveCleanup = running.cleanup.worker != null && dictationRecognition.allowsLiveCleanup(running.config, choice.model)
             var lastText = ""
+            val finishDeferred: (suspend (LocalRecognizer, SessionRecognition) -> SessionRecognition)? =
+                running.batchAudio?.takeIf { choice.model.id == "zipformer-en-streaming" }?.let { finalAudio ->
+                    { recognizer, deferred ->
+                        dictationRecognition.finishWithOpenModel(
+                            running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
+                            checkedOpening = running.checkedUnmatchedOpening,
+                            verifyDetector = { verifyModel(running, it) }, streamingPreview = deferred,
+                        )
+                    }
+                }
             return dictationRecognition.recognizeStreamingPreview(
                 choice, routedPrefix, running.input, { running.overflow },
                 { verifyModel(running, it, invalidateOnMismatch = routedPrefix == null) },
                 config = running.config,
+                // An alternate opening window is provisional until Stop checks the whole recording.
+                requiresFinalLanguageCheck = checkedLongerWindow || shortChoice != null,
+                finishDeferred = finishDeferred,
             ) { partial ->
                 if (partial.text.isNotBlank() && partial.text != lastText) {
                     withContext(Dispatchers.Main.immediate) {
@@ -1711,10 +1724,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                     lastText = partial.text
                 }
-            }.takeUnless { routedPrefix?.quiet == true }?.let {
-                // Stop must still check the final audio after taking an alternate opening window.
-                if (checkedLongerWindow || shortChoice != null) it.copy(requiresFinalLanguageCheck = true) else it
-            }
+            }.takeUnless { routedPrefix?.quiet == true }
         } finally {
             try {
                 try {
@@ -1738,7 +1748,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (!stopping) return null
         val speech = running.batchAudio?.await() ?: return null
         return try {
-            dictationRecognition.finishWithOpenBatchModel(
+            dictationRecognition.finishWithOpenModel(
                 running.config, recognizer, speech, running.previewRouteLanguage, checkedOpening,
                 verifyDetector = { verifyModel(running, it) },
             )
@@ -1811,7 +1821,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     running.stopPreviewInput()
                     if (running.overflow) return null
                 }
-                dictationRecognition.finishWithOpenBatchModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
+                dictationRecognition.finishWithOpenModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
                     verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language)
             }
         } catch (error: CancellationException) {
