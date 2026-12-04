@@ -2438,6 +2438,10 @@ class FloatingDictationPowerInstrumentedTest {
         val editorIntent = Intent(context, OverlayPowerEditorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val atSnapshotLimit = maxFieldLength == MAX_ACCESSIBILITY_TEXT_CHARS
+        if (auditArguments.getString("auditEditorUpdates") == "true" &&
+            (parakeetSplit || englishRoutingEditor && auditArguments.getString("englishTailAudit") != null)) {
+            editorIntent.putExtra(OverlayPowerEditorActivity.AUDIT_TEXT, true)
+        }
         if (atSnapshotLimit) editorIntent.putExtra(OverlayPowerEditorActivity.MULTILINE, true)
         maxFieldLength?.takeUnless { atSnapshotLimit }
             ?.let { editorIntent.putExtra(OverlayPowerEditorActivity.MAX_TEXT_LENGTH, it) }
@@ -3046,16 +3050,22 @@ class FloatingDictationPowerInstrumentedTest {
                         "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"),
                 )
                 var rejectedNoiseRoute = false
-                for ((name, audio, reference) in cases) {
-                    val since = System.currentTimeMillis()
-                    record(name, audio, stopLabel, matches = { " country can do for you " in it },
-                        matchesFinal = { it.trim() == reference.wordsOnly() },
-                        routedReference = reference.wordsOnly(), diagnosePreview = true,
-                        routingLogAfterEnd = "final model=$englishModel language=en")
-                    if (tailAudit == "configured" && !rejectedNoiseRoute) {
-                        rejectedNoiseRoute = automation.awaitRoutingLog(since, "late route rejected: no confirmed speech",
-                            required = false, timeoutMs = 800)
+                check(DictationRecognition.observeFinalTailForTest == null)
+                DictationRecognition.observeFinalTailForTest = { _, _ -> }
+                try {
+                    for ((name, audio, reference) in cases) {
+                        val since = System.currentTimeMillis()
+                        record(name, audio, stopLabel, matches = { " country can do for you " in it },
+                            matchesFinal = { it.trim() == reference.wordsOnly() },
+                            routedReference = reference.wordsOnly(), diagnosePreview = true,
+                            routingLogAfterEnd = "final model=$englishModel language=en")
+                        if (tailAudit == "configured" && !rejectedNoiseRoute) {
+                            rejectedNoiseRoute = automation.awaitRoutingLog(since, "late route rejected: no confirmed speech",
+                                required = false, timeoutMs = 800)
+                        }
                     }
+                } finally {
+                    DictationRecognition.observeFinalTailForTest = null
                 }
                 check(routedMismatches.isEmpty()) { "Unexpected English tail results: $routedMismatches" }
                 check(tailAudit != "configured" || rejectedNoiseRoute) { "Noise never produced a competing route to reject" }

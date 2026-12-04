@@ -5,12 +5,14 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import androidx.core.widget.doAfterTextChanged
 
 class OverlayPowerEditorActivity : Activity() {
     private lateinit var editor: EditText
@@ -38,6 +40,9 @@ class OverlayPowerEditorActivity : Activity() {
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled = false
+            if (intent.getBooleanExtra(AUDIT_TEXT, false)) {
+                doAfterTextChanged { text -> Log.i("SeliaSpeakQA", "editor_update text=$text") }
+            }
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
                     if (rejectWrite && action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
@@ -106,6 +111,7 @@ class OverlayPowerEditorActivity : Activity() {
     }
 
     companion object {
+        const val AUDIT_TEXT = "audit_power_editor_text"
         const val CLOSE = "close_power_editor"
         const val KEYBOARD_VISIBLE = "power_editor_keyboard_visible"
         const val MULTILINE = "power_editor_multiline"
