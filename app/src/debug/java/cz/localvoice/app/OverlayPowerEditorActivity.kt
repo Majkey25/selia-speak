@@ -3,6 +3,7 @@ package cz.localvoice.app
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -41,7 +42,9 @@ class OverlayPowerEditorActivity : Activity() {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled = false
             if (intent.getBooleanExtra(AUDIT_TEXT, false)) {
-                doAfterTextChanged { text -> Log.i("SeliaSpeakQA", "editor_update text=$text") }
+                doAfterTextChanged { text ->
+                    Log.i("SeliaSpeakQA", "editor_update elapsed_ms=${SystemClock.elapsedRealtime()} text=$text")
+                }
             }
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
