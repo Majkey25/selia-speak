@@ -6513,6 +6513,25 @@ install Parakeet v3, Zipformer English and VoxLingua. Grant microphone
 access and use the built-in speaker. The test logs alignment, language
 scores, and word-edit counts. Recordings stay in memory.
 
+#### Recovering a missing clause from Parakeet token timing
+
+A temporary debug build made two more speaker-to-microphone recordings
+on the offline Huawei with no inserted gap. Parakeet v3's first pass
+returned only the 11-word Czech clause in both orders. The English audio
+had no decoded tokens. The probe retried a leading or trailing interval
+with at least two seconds outside the emitted token timestamps and a
+120 ms margin. It kept the first pass and attached the retry in spoken
+order. It did not pass the known language boundary to the retry.
+
+| Speech order | Retried interval | First pass | After retry | Extra decode time |
+| --- | --- | ---: | ---: | ---: |
+| Czech then English | Trailing | 18 edits / 28 | 1 edit / 28 | 718 ms |
+| English then Czech | Leading | 18 edits / 28 | 1 edit / 28 | 710 ms |
+
+This was a two-capture probe with Parakeet selected directly. It leaves
+model choice, same-language controls, noise rejection and editor behavior
+open. Preview 89 does not perform this retry.
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak
