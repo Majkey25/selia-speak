@@ -8363,6 +8363,17 @@ Across three successful cleanup passes, Stop to insertion took 28.562 to
 156 and 243 ms after the tap was sent. App preferences matched their original
 hashes after the run. These timings cover one pinned English fixture.
 
+On the Preview 91 debug APKs listed in the [Huawei routing check](#preview-91-offline-routing-and-keyboard-cpu-on-huawei),
+the same offline microphone test passed in 125.265 s. The control passed the
+raw-transcript check and committed 1.011 s after Stop. With Qwen3 1.7B
+enabled, the field contained only the normalized words `cancel the appointment`
+after 29.635, 28.915 and 28.471 s in recording order. The test confirmed
+original-transcript recovery and Undo of the original selection, the Copy
+offer and Undo after an editor rejection, and preservation of the cleaned text
+when the caret moved. All recordings ran in one instrumentation process
+with the existing disk caches. These are first and subsequent dictations,
+with no controlled empty-cache comparison.
+
 Stage the 16 kHz mono PCM WAV as `files/raw-english-restart.wav`. Generate
 `Write exactly the words cancel the appointment.` with Microsoft David
 Desktop at rate −1 using Windows `System.Speech`. The reference clip is
@@ -10677,6 +10688,21 @@ command. This mode supplies the pinned PCM to the running recorder callback.
 The format parity check is an opt-in regression probe for the current failure.
 Add `-e continuousBilingualProbeEdges true` to the second command to compare
 the same quantized audio with neither edge, one edge, and both edges cut.
+
+On the Preview 91 debug APKs listed in the [Huawei routing check](#preview-91-offline-routing-and-keyboard-cpu-on-huawei),
+both orders passed through the physical microphone and editor in one
+54.838 s test run. The two captures matched both expected clause openings,
+and the editor matched a native replay of the exact captured samples and
+decode span. Undo restored the text and caret in both takes.
+
+| Language order | Editor word edits out of 28 | Same capture with omission recovery off | Stop to Ready |
+| --- | ---: | ---: | ---: |
+| English, then Czech | 1 | 11 | 2.047 s |
+| Czech, then English | 2 | 11 | 1.940 s |
+
+This run used the same pinned clips, no default network and USB power.
+The original APKs, app preferences, accessibility state, Wi-Fi and media
+volume matched after the cleanup and bilingual tests.
 
 #### Recovering a voiced gap in the final Orukeet transcript
 
