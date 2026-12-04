@@ -22,7 +22,9 @@ import android.os.SystemClock
 import android.text.Annotation
 import android.text.InputType
 import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.text.style.CharacterStyle
+import android.text.style.ForegroundColorSpan
 import android.text.style.ParagraphStyle
 import android.text.style.SuggestionSpan
 import android.util.Log
@@ -2059,13 +2061,21 @@ class VoiceAccessibilityService : AccessibilityService() {
             text = value.toString(),
             selectionStart = minOf(anchor, focus),
             selectionEnd = maxOf(anchor, focus),
-            copyOnly = metadata.copyOnly || mayBeClipped || value is Spanned && value.hasDocumentSpans(),
+            copyOnly = metadata.copyOnly || mayBeClipped || value is Spanned && value.hasDocumentSpans(
+                metadata.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+                    extras.containsKey("AccessibilityNodeInfo.chromeRole"),
+            ),
         )
     }
 
-    private fun Spanned.hasDocumentSpans(): Boolean = getSpans(0, length, Any::class.java).any { span ->
+    private fun Spanned.hasDocumentSpans(typedChromiumInput: Boolean): Boolean = getSpans(0, length, Any::class.java).any { span ->
+        val start = getSpanStart(span)
+        val end = getSpanEnd(span)
+        // Chromium exposes an HTML input's CSS colors as spans over its entire plain value.
+        if (typedChromiumInput && start == 0 && end == length &&
+            (span is ForegroundColorSpan || span is BackgroundColorSpan)) return@any false
         // A whole-field plain-text write erases document spans, including those outside the dictation.
-        getSpanStart(span) < getSpanEnd(span) && getSpanFlags(span) and Spanned.SPAN_COMPOSING == 0 &&
+        start < end && getSpanFlags(span) and Spanned.SPAN_COMPOSING == 0 &&
             (span is Annotation || span is ParagraphStyle || span is CharacterStyle && span !is SuggestionSpan)
     }
 
