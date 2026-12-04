@@ -361,7 +361,8 @@ class FloatingDictationPowerInstrumentedTest {
             // Read the retry event while the long fixture is still playing, before logcat rotates it out.
             val retryLog = if (retryReplay) async {
                 try {
-                    automation.awaitRoutingLog(logSince, "preview retry language=$language", timeoutMs = 12_000)
+                    automation.awaitRoutingLog(logSince, "preview retry language=$language", timeoutMs = 12_000,
+                        matchPrefix = true)
                     true
                 } catch (_: IllegalStateException) {
                     false
