@@ -760,7 +760,8 @@ class SpeechModelBenchmarkInstrumentedTest {
 
     @Test
     fun comparesParakeetV3AcrossABilingualPause() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetV3BilingualPause") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("parakeetV3BilingualPause") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val rate = AudioCapture.SAMPLE_RATE
@@ -777,6 +778,10 @@ class SpeechModelBenchmarkInstrumentedTest {
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet, "en" to "zipformer-en-streaming"),
             routingFallbackModelId = parakeet)
         val recognition = DictationRecognition(context)
+        if (arguments.getString("parakeetV3JunctionSweep") == "true") {
+            compareParakeetJunctions(context, repository, recognition, config, clips, references)
+            return@runBlocking
+        }
         for ((first, second) in listOf("cs" to "en", "en" to "cs", "cs" to "cs", "en" to "en")) {
             val samples = publicFixturePcm16(clips.getValue(first) + FloatArray(rate) + clips.getValue(second)).normalizedPcm16()
             val bounds = gate.speechRange(samples, rate)
@@ -802,6 +807,71 @@ class SpeechModelBenchmarkInstrumentedTest {
                     }
                 }
                 if (first == second) assertEquals("Preserve same-language output: $first", outputs[false], outputs[true])
+            }
+        }
+    }
+
+    private suspend fun compareParakeetJunctions(
+        context: Context,
+        repository: ModelRepository,
+        recognition: DictationRecognition,
+        config: SpeakConfig,
+        clips: Map<String, FloatArray>,
+        references: Map<String, List<String>>,
+    ) {
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val trim = SpeechGate(paddingMs = 20)
+        val trimmed = clips.mapValues { (_, clip) -> trim.trim(clip, rate) }
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val enabled = config.copy(routingFallbackOnLanguageChange = true)
+        val modelFiles = DictationModelFiles({ repository.acquireVerified(it, reuseRecent = true) })
+        modelFiles.use { files ->
+            for ((first, second) in listOf("cs" to "en", "en" to "cs", "cs" to "cs", "en" to "en")) {
+                val opening = trimmed.getValue(first)
+                val ending = trimmed.getValue(second)
+                val reference = references.getValue(first) + references.getValue(second)
+                val gaps = if (first == second) listOf(120) else listOf(0, 120, 240, 1_000)
+                for (gapMs in gaps) {
+                    val gap = FloatArray(gapMs * rate / 1_000)
+                    val speech = opening + gap + ending
+                    val samples = publicFixturePcm16(speech).normalizedPcm16()
+                    val bounds = gate.speechRange(samples, rate)
+                    val seam = (samples.size - speech.size) / 2 + opening.size + gap.size / 2
+                    val time = SystemClock.elapsedRealtime()
+                    var rejectedLanguage: String? = null
+                    val selected = try {
+                        recognition.finish(enabled, null, false, samples, bounds,
+                            verifyModel = { files.verify(it) }, previewLanguage = first, retireLiveCleanup = {})
+                    } catch (error: MissingLanguageRouteException) {
+                        rejectedLanguage = error.detectedLanguage
+                        null
+                    }
+                    val words = selected?.result?.text?.normalizedWords()
+                    val stopMs = SystemClock.elapsedRealtime() - time
+                    if (first == second) {
+                        val baselineStart = SystemClock.elapsedRealtime()
+                        val baseline = recognition.finish(config, null, false, samples, bounds,
+                            verifyModel = { files.verify(it) }, previewLanguage = first, retireLiveCleanup = {})
+                        val baselineMs = SystemClock.elapsedRealtime() - baselineStart
+                        assertEquals(baseline.choice, selected?.choice)
+                        assertEquals(baseline.result, selected?.result)
+                        Log.i(TAG, "parakeet_v3_junction_control language=$first edits=${align(reference, checkNotNull(words)).total} " +
+                            "ref_words=${reference.size} baseline_ms=$baselineMs candidate_ms=$stopMs")
+                        continue
+                    }
+                    files.verify(model)
+                    val oracle = LocalRecognizer(context, model, null).use { engine ->
+                        transcribeRoutedAudio(bounds.audio, seam) {
+                            engine.transcribe(samples, splitOrukeetAtPauses = true, span = it)
+                        }.text.normalizedWords()
+                    }
+                    Log.i(TAG, "parakeet_v3_junction first=$first second=$second gap_ms=$gapMs " +
+                        "seam_sample=$seam " +
+                        "model=${selected?.choice?.model?.id} rejected_language=$rejectedLanguage " +
+                        "edits=${words?.let { align(reference, it).total }} " +
+                        "oracle_edits=${align(reference, oracle).total} ref_words=${reference.size} stop_ms=$stopMs")
+                }
             }
         }
     }

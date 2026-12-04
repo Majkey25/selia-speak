@@ -6421,6 +6421,46 @@ adb -s DEVICE shell am instrument -w -e parakeetSplitOverlay true -e routedPcmRe
 
 Omit `-e routedPcmReplay true` for the speaker and microphone test.
 
+#### Short gaps in routed Czech and English
+
+An offline Huawei YAL-L21 sweep joined the same two public phrases after
+trimming their edges with 20 ms of padding. It supplied the expected preview
+language to the normal final router. Zero denotes no inserted silence, with
+natural quiet still possible at the junction. Preview 89 produced the
+following results for each 28-word reference.
+
+| Inserted gap | Czech then English | English then Czech |
+| ---: | --- | --- |
+| 0 ms | 18 word edits | Refused after the full window returned Polish |
+| 120 ms | 18 word edits | Refused after the full window returned Polish |
+| 240 ms | 18 word edits | 11 word edits with Zipformer |
+| 1,000 ms | 0 word edits | 0 word edits |
+
+Parakeet produced all 28 words for all eight digital inputs when the test
+supplied the known junction, including the capture's leading padding. The
+router has to infer that boundary and the test supplies it only to the
+comparison decode.
+
+A shorter-pause candidate found both clauses on the digital inputs with
+120 and 240 ms gaps. On the built-in speaker and microphone at volume 10
+of 15, one 20 ms candidate selected an internal pause in the English-first
+fixture with no inserted gap. It needed six word edits. A tighter context
+did not resolve this reliably, yielding six edits in both acoustic orders
+in one run. A 120 ms candidate with 240 ms inserted silence needed three
+word edits for Czech first and zero for English first in a repeat. The
+ends of both transcripts matched and Undo restored text and caret. A
+separate Preview 89 playback run with the same 240 ms files needed 13 and
+18 edits. The microphone recordings differed between builds. In particular,
+the Preview 89 Czech-first opening needed a preview detection retry. The
+strict exact-transcript test still failed with the candidate. The shipped
+routing stays at Preview 89 behavior while short-gap boundary confirmation
+is investigated.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e parakeetV3BilingualPause true -e parakeetV3JunctionSweep true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesParakeetV3AcrossABilingualPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e parakeetSplitOverlay true -e parakeetJunctionMs 240 -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsBothLanguagesAcrossAParakeetPauseInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### A middle window after a refused route
 
 The offline Huawei YAL-L21 ran the pinned 48-clip Czech, English, Slovak

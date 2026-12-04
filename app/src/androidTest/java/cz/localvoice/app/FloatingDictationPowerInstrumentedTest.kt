@@ -3619,9 +3619,14 @@ class FloatingDictationPowerInstrumentedTest {
                 val rate = AudioCapture.SAMPLE_RATE
                 val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
                 val gain = 10f.pow(10f / 20f)
-                val czech = FloatArray(rate * 88 / 10) { source[it] * gain }
-                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-                val gap = FloatArray(rate)
+                val gapMs = auditArguments.getString("parakeetJunctionMs")?.toInt()
+                require(gapMs == null || gapMs in 0..1_000)
+                val originalCzech = FloatArray(rate * 88 / 10) { source[it] * gain }
+                val originalEnglish = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val trim = SpeechGate(paddingMs = 20)
+                val czech = if (gapMs == null) originalCzech else trim.trim(originalCzech, rate)
+                val english = if (gapMs == null) originalEnglish else trim.trim(originalEnglish, rate)
+                val gap = FloatArray(rate * (gapMs ?: 1_000) / 1_000)
                 for (czechFirst in listOf(true, false)) {
                     val samples = if (czechFirst) czech + gap + english else english + gap + czech
                     val reference = if (czechFirst) "$czechReference $LOOPBACK_ENGLISH_REFERENCE"
