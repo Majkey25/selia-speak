@@ -515,6 +515,43 @@ class SpeakSettingsTest {
         assertEquals(fallback, choose("cs", streamed = true))
     }
 
+    @Test fun recoversTheLanguageAfterAPauseWhenTailTrimmingDropsItsOnset() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, fallback.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, livePreview = false,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        fun phrase(samples: Int, level: Float) = FloatArray(samples) { if (it % 2 == 0) level else -level }
+        val audio = phrase(8 * rate, 0.1f) + FloatArray(rate) +
+            phrase(11 * rate / 10, 0.2f) + FloatArray(rate / 2) + phrase(8 * rate / 5, 0.2f) + FloatArray(rate / 2)
+        val gate = SpeechGate()
+        val bounds = gate.speechRange(audio, rate)
+        val end = bounds.routingStart + bounds.routingSamples
+        val tail = checkNotNull(gate.findSpeechRange(audio, rate, startInclusive = ROUTING_FINAL_SAMPLES, endExclusive = end))
+        assertTrue(end - ROUTING_FINAL_SAMPLES >= 2 * rate)
+        assertTrue(tail.routingSamples < 2 * rate)
+        class Selected(val model: ModelSpec) : RuntimeException()
+
+        suspend fun choose(streaming: Boolean, ending: String, previewLanguage: String?): ModelSpec {
+            val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate).takeIf { streaming }
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
+            return assertFailsWith<Selected> {
+                recognition.finish(config.copy(livePreview = streaming), preview, false, audio, bounds,
+                    verifyModel = { throw Selected(it) },
+                    detectLanguage = { window -> if (window.any { it == 0.1f }) "en" else ending },
+                    previewLanguage = previewLanguage, retireLiveCleanup = {})
+            }.model
+        }
+
+        assertEquals(fallback, choose(streaming = false, "cs", "en"))
+        assertEquals(fallback, choose(streaming = true, "cs", "en"))
+        assertEquals(english, choose(streaming = true, "sk", "en"))
+        assertEquals(english, choose(streaming = false, "cs", null))
+    }
+
     @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID
         val nemotron = requireNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))

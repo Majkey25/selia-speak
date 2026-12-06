@@ -2885,6 +2885,53 @@ with `-e reverseRouteHandoffOverlay true -e handoffLanguageChangeFallback true`,
 `-e completeShortEndingUnity true`, and the same manifest digest. Set
 `handoffPreviewDisabled` to `true` for the preview-off arm.
 
+#### Recovering a short ending after local speech trimming
+
+The final language check can have two seconds of audio available after
+the opening window even when a fresh speech gate makes that ending
+shorter. If the opening language was confirmed, Selia Speak uses the
+existing pause check in this case. Both sides still need enough speech
+and distinct configured languages before the fallback can take over.
+
+An offline USB-powered Huawei YAL-L21 replayed two English clips and the
+full eight-word Czech FLEURS utterance `cs-6672510053332439564.wav`
+through the recorder into the same editor flow. The Czech clip was
+attenuated by 3 dB. The input kept 32,320 samples after the opening, but
+the local gate shortened that window to 31,680 samples. Both runs showed
+English while dictation was active. Both live workers detected Czech and
+suspended English preview when the language changed.
+
+| Build | Final model | Word edits out of 42 | Stop to editor ready |
+| --- | --- | ---: | ---: |
+| Preview 105 source | Zipformer English | 8 | 3.783 s |
+| Candidate | Orukeet automatic | 3 | 6.248 s |
+
+Both runs retained all 34 English words. The candidate kept the Czech
+ending `za čtyři roky` and matched a fresh decode of its exact captured
+PCM and bounds. Undo restored the text and caret on both builds. A JVM
+regression exercises the short gated window with preview on and off,
+an unassigned language, and an unconfirmed opening. The PCM replay
+bypasses the acoustic path.
+
+The two builds also ran the same 54-case native route probe. They used
+the same detector labels and selected the same models for all 54
+variants, including all 36 English, Slovak and Slovenian controls.
+Both selected Orukeet for 9 of the 12 complete Czech endings in that
+probe. It measures the routing decision before transcription.
+
+Separate speaker-to-microphone takes at volume 10 of 15 each made eight
+edits. The baseline's narrow ending was labeled Czech, then failed
+speech confirmation. The candidate detected Czech and English across
+the pause but still kept Zipformer. That acoustic check failed the
+expected Orukeet assertion. The logged labels alone cannot identify
+which speech confirmation rejected that take. Both original APKs and
+the phone settings were restored.
+
+Use the [short complete ending setup](#complete-short-czech-endings-after-english).
+Set `completeShortEndingEditor` to `cs-6672510053332439564.wav` and add
+`-e completeShortEndingTrimmedTail true`. Keep `routedPcmReplay` enabled
+for matching PCM. Add `-e completeShortEndingBaseline true` on Preview 105.
+
 #### Keeping quiet context after a language pause
 
 On the same fixtures, the three-second Czech clip

@@ -860,17 +860,19 @@ internal class DictationRecognition(
             // A confirmed streaming opening lets a short ending overlap the final check, after the preview window.
             start = maxOf(bounds.routingStart + streamedContext, end - VOX_OVERLAPPING_TAIL_SAMPLES)
         }
-        if (end - start < minimumTailSamples) {
-            return if (previewLanguage == language) {
-                checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
-                    checkedOpening = language) ?: unchanged
-            } else unchanged
-        }
         val caller = coroutineContext
         val gate = SpeechGate()
-        val tail = gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
-            startInclusive = start, checkpoint = { caller.ensureActive() }) ?: return unchanged
-        if (tail.routingSamples < minimumTailSamples) return unchanged
+        val tail = if (end - start >= minimumTailSamples) {
+            gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
+                startInclusive = start, checkpoint = caller::ensureActive)
+        } else null
+        if (tail == null || tail.routingSamples < minimumTailSamples) {
+            return if (previewLanguage == language) {
+                // A fresh onset check can omit the beginning of a phrase that crosses the opening window.
+                checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
+                    checkedOpening = language, streamedOpening = streamedContext != null) ?: unchanged
+            } else unchanged
+        }
         val liveParakeet = config.livePreview &&
             (opening.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID || fallback.id == ModelCatalog.PARAKEET_V3_MODEL_ID)
         val canRetry = vox && start > openingRange.last && !liveParakeet

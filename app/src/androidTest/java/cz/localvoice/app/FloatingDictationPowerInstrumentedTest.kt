@@ -3324,12 +3324,19 @@ class FloatingDictationPowerInstrumentedTest {
                 val ending = loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 })
                     .single { it.name == completeEnding && it.language == "cs" }
                 val baseline = auditArguments.getString("completeShortEndingBaseline") == "true"
+                val trimmedTail = auditArguments.getString("completeShortEndingTrimmedTail") == "true"
+                require(!trimmedTail || completeEnding == "cs-6672510053332439564.wav")
                 val boost = minOf(CZECH_LOOPBACK_GAIN, 0.75f / ending.samples.maxOf(::abs))
-                val gain = if (auditArguments.getString("completeShortEndingUnity") == "true") 1f else boost
+                val gain = when {
+                    trimmedTail -> 10f.pow(-3f / 20f)
+                    auditArguments.getString("completeShortEndingUnity") == "true" -> 1f
+                    else -> boost
+                }
                 val separation = FloatArray(rate / 2)
-                val opening = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
-                val playback = english + separation + english + separation + english + separation +
-                    FloatArray(ending.samples.size) { ending.samples[it] * gain }
+                val opening = List(if (trimmedTail) 2 else 3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
+                val openingAudio = english + separation + english +
+                    if (trimmedTail) FloatArray(rate * 690 / 1_000) else separation + english + separation
+                val playback = openingAudio + FloatArray(ending.samples.size) { ending.samples[it] * gain }
                 val reference = "$opening ${ending.reference.joinToString(" ")}"
                 val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
                 val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
@@ -3355,6 +3362,15 @@ class FloatingDictationPowerInstrumentedTest {
                 check(routedMismatches.isEmpty()) { "Short complete ending did not reach the editor" }
                 if (!baseline) {
                     val (choice, speech) = withTimeout(5_000) { captured.await() }
+                    if (trimmedTail && replayRoutingAudio) {
+                        val start = speech.bounds.routingStart + ROUTING_FINAL_SAMPLES
+                        val end = minOf(speech.bounds.routingStart + speech.bounds.routingSamples,
+                            speech.bounds.routingEndLimit, speech.bounds.audio.last + 1)
+                        check(end - start >= 2 * rate)
+                        val tail = SpeechGate().findSpeechRange(speech.samples, rate, startInclusive = start, endExclusive = end)
+                        check(tail != null && tail.routingSamples < 2 * rate)
+                        Log.i("SeliaSpeakQA", "trimmed_handoff raw_samples=${end - start} gated_samples=${tail.routingSamples}")
+                    }
                     DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
                         val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { speech }
                         check(checkNotNull(replay.result).text.wordsOnly() == inserted)
