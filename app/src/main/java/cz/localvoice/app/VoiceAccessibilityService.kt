@@ -1771,9 +1771,13 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (!work.tryLock()) return null
         try {
             if (running.overflow || !stillListening()) return null
+            val fallbackLanguages = if (!running.config.livePreview && running.config.routingFallbackOnLanguageChange) {
+                SpeakSettings.automaticFallbackModel(running.config)?.languages.orEmpty()
+            } else emptySet()
             val choice = try {
                 val detected = detectLanguage(running, prefix, provisional = true)
-                if (!ModelCatalog.supportsRoutedBatchPreparation(running.config.routes[detected])) return null
+                if (detected !in fallbackLanguages &&
+                    !ModelCatalog.supportsRoutedBatchPreparation(running.config.routes[detected])) return null
                 dictationRecognition.selectModel(running.config, detected, allowAutomaticFallback = false)
             } catch (_: LanguageDetectorException) {
                 return null
@@ -1782,10 +1786,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             } catch (_: MissingLanguageRouteException) {
                 return null
             }
-            if (!running.config.livePreview && running.config.routingFallbackOnLanguageChange) {
-                // Use the prepared opening for language-change fallback even with live preview off.
+            if (choice.language in fallbackLanguages) {
+                // A matched streaming route can supply the opening language without a preview worker.
                 running.previewRouteLanguage = choice.language
             }
+            if (!ModelCatalog.supportsRoutedBatchPreparation(choice.model.id)) return null
             return prepareRoutedBatch(running, choice, stillListening)
         } finally {
             work.unlock()
@@ -1921,6 +1926,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
             },
             verifyCandidate = { verifyModel(running, it, invalidateOnMismatch = false) },
+            previewLanguage = running.previewRouteLanguage.takeUnless { config.livePreview },
             previewPrepared = if (previewPrepared) { recognizer, window ->
                 val listening = withContext(Dispatchers.Main.immediate) {
                     session === running && state == State.LISTENING

@@ -357,6 +357,7 @@ internal class DictationRecognition(
         verifyModel: suspend (ModelSpec) -> Unit,
         detectLanguage: suspend (FloatArray) -> String?,
         verifyCandidate: suspend (ModelSpec) -> Unit,
+        previewLanguage: String? = null,
         previewPrepared: (suspend (LocalRecognizer, FloatArray) -> Unit)? = null,
         finalAudio: suspend () -> CapturedSpeech,
     ): SessionRecognition? {
@@ -378,14 +379,14 @@ internal class DictationRecognition(
             // Stop can retry an unmatched opening if the completed recording has more speech.
             if (config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
                 window.size == ROUTING_FINAL_SAMPLES && detected !in config.routes) return null
-            val choice = selectModel(config, detected)
+            val choice = selectModel(config, detected, previewLanguage = previewLanguage)
             val checkEnding = window.size == ROUTING_FINAL_SAMPLES && laterLanguageFallback(config, choice) != null
             // A detector may need the same native slot as Orukeet to resolve the final route.
             if (choice.model.id != ModelCatalog.ORUKEET_MODEL_ID || checkEnding && previewPrepared == null) {
                 val speech = finalAudio().takeIf { it.matches(window) } ?: return null
                 val finalRoute = if (checkEnding || choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID) {
                     val start = speech.bounds.routingStart
-                    checkLaterLanguage(config, choice, null, speech, start until start + window.size, detectLanguage)
+                    checkLaterLanguage(config, choice, previewLanguage, speech, start until start + window.size, detectLanguage)
                 } else FinalRoute(choice)
                 return SessionRecognition(finalRoute.choice, null, window.size, splitAt = finalRoute.splitAt,
                     recoverParakeetEdge = finalRoute.recoverParakeetEdge)

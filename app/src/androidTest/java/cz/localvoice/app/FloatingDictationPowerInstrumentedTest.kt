@@ -1403,6 +1403,9 @@ class FloatingDictationPowerInstrumentedTest {
         require(livePreview || czechModel == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
         checkConfiguredOverlay(
             routes = mapOf("cs" to czechModel, "en" to "zipformer-en-streaming"),
+            fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf {
+                arguments.getString("handoffUnmatchedFallback") == "true"
+            },
             reverseRouteChange = true,
             livePreview = livePreview,
         )
@@ -3294,7 +3297,7 @@ class FloatingDictationPowerInstrumentedTest {
             check(routedMismatches.isEmpty()) { "Routed corpus missed assignments or insertions: $routedMismatches" }
         }
 
-        suspend fun recordUnpreviewedLateHandoffs() {
+        suspend fun recordUnpreviewedHandoffs() {
             check(!config.livePreview && config.routingFallbackOnLanguageChange)
             check(config.routes["cs"] == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
             val rate = AudioCapture.SAMPLE_RATE
@@ -3303,6 +3306,38 @@ class FloatingDictationPowerInstrumentedTest {
             val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
                 val gain = 10f.pow(10f / 20f)
                 for (index in indices) this[index] *= gain
+            }
+            if (auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
+                // Cut in the pause between sentences, then leave time for the English prefix check.
+                val input = english.copyOf(rate * 2) + FloatArray(rate * 12 / 10) + czech
+                val since = System.currentTimeMillis()
+                val englishOpening = "ask not what your country can do for you"
+                val reference = "$englishOpening $czechReference"
+                val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                var committed: String? = null
+                check(DictationRecognition.observeBatchAudioForTest == null)
+                DictationRecognition.observeBatchAudioForTest = { choice, captured -> batch.complete(choice to captured) }
+                try {
+                    record("early_en_to_cs_without_preview", input, stopLabel, matches = {
+                        it.trim().startsWith(englishOpening) && it.trim().endsWith("rozhodnutí soudu") &&
+                            wordEdits(reference, it.trim()) <= 3
+                    }, previewExpected = false, expectedPreviewWords = "", routedReference = reference,
+                        onCommittedWords = { committed = it },
+                        routingLogBeforeEnd = "prepared model=${ModelCatalog.ORUKEET_MODEL_ID} language=null"
+                            .takeIf { config.routingAutomaticFallback },
+                        routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                } finally {
+                    DictationRecognition.observeBatchAudioForTest = null
+                }
+                if (!config.routingAutomaticFallback) automation.awaitRoutingLog(since, "final detector language=cs")
+                check(routedMismatches.isEmpty()) { "Early language change mismatches: $routedMismatches" }
+                val (choice, captured) = withTimeout(5_000) { batch.await() }
+                check(choice.model.id == ModelCatalog.ORUKEET_MODEL_ID && choice.language == null)
+                DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
+                    val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { captured }
+                    check(checkNotNull(replay.result).text.wordsOnly() == committed)
+                }
+                return
             }
             val englishOpening = english + gap + english + gap + english
             val englishReference = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
@@ -3331,8 +3366,9 @@ class FloatingDictationPowerInstrumentedTest {
         }
 
         suspend fun recordReverseHandoff() {
-            if (auditArguments.getString("lateHandoffWithoutPreview") == "true") {
-                recordUnpreviewedLateHandoffs()
+            if (auditArguments.getString("lateHandoffWithoutPreview") == "true" ||
+                auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
+                recordUnpreviewedHandoffs()
                 return
             }
             val rate = AudioCapture.SAMPLE_RATE
