@@ -95,6 +95,31 @@ class PowerReportTest(unittest.TestCase):
         self.assertTrue(summary.startswith("USB diagnostic only."))
         self.assertNotIn("battery draw", summary)
 
+    def test_battery_comparison_requires_current_across_the_stage(self) -> None:
+        baseline = report()
+        stage = next(line for line in baseline.splitlines() if "stage_index=4 " in line)
+        cases = {
+            "stage duration": stage.replace("wall_ms=20000", "wall_ms=19600"),
+            "current coverage": stage.replace(
+                "samples=40 coverage_ms=19600", "samples=2 coverage_ms=500"
+            ).replace("current_integral_nah=-3375556", "current_integral_nah=-86111"),
+        }
+        for expected, shortened in cases.items():
+            with (
+                self.subTest(expected=expected),
+                self.assertRaisesRegex(ValueError, expected),
+            ):
+                check_report(
+                    baseline.replace(stage, shortened, 1), usb_diagnostic=False
+                )
+
+        longer = stage.replace(
+            "wall_ms=20000 samples=40 coverage_ms=19600",
+            "wall_ms=40000 samples=80 coverage_ms=39600",
+        ).replace("current_integral_nah=-3375556", "current_integral_nah=-6820000")
+        with self.assertRaisesRegex(ValueError, "stage duration"):
+            check_report(baseline.replace(stage, longer, 1), usb_diagnostic=False)
+
     def test_report_rejects_lost_coverage_and_partial_stage_evidence(self) -> None:
         baseline = report()
         truncated = "\n".join(

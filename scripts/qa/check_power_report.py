@@ -5,6 +5,9 @@ from pathlib import Path
 from uuid import UUID
 
 Record = dict[str, str]
+STAGE_WINDOW_MS = 20_000
+# Allow one 500 ms sampling interval at each stage boundary.
+STAGE_TIMING_TOLERANCE_MS = 2 * 500
 
 
 def require(condition: bool, message: str) -> None:
@@ -125,6 +128,16 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
             int(row["samples"]) >= 2 and 0 < coverage <= wall,
             f"Stage {index} has no usable current coverage",
         )
+        if not usb_diagnostic:
+            require(
+                STAGE_WINDOW_MS <= wall <= STAGE_WINDOW_MS + STAGE_TIMING_TOLERANCE_MS,
+                f"Invalid stage duration at index {index}: {wall} ms",
+            )
+            require(
+                wall - coverage <= STAGE_TIMING_TOLERANCE_MS,
+                f"Stage {index} current coverage is {coverage} of {wall} ms. "
+                f"Battery comparisons require all but {STAGE_TIMING_TOLERANCE_MS} ms of each stage.",
+            )
         require(
             row["mean_ua"] != "unsupported"
             and row["current_integral_nah"] != "unsupported",
