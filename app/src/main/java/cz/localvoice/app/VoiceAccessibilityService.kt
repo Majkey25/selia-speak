@@ -1782,6 +1782,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             } catch (_: MissingLanguageRouteException) {
                 return null
             }
+            if (!running.config.livePreview && running.config.routingFallbackOnLanguageChange) {
+                // Use the prepared opening for language-change fallback even with live preview off.
+                running.previewRouteLanguage = choice.language
+            }
             return prepareRoutedBatch(running, choice, stillListening)
         } finally {
             work.unlock()

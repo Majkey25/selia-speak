@@ -84,10 +84,12 @@ Advanced settings are collapsed by default:
   With live preview available and VoxLingua, an enabled Orukeet fallback can
   show phrases when both opening checks find no route. Stop still checks the
   final recording and uses the configured model when its route matches.
-  **Use fallback when language checks disagree** is a separate option. With live
-  preview on and a streaming route, it can use the fallback for the whole
-  recording when checks pick different assigned languages that the fallback
-  supports. Longer recordings can also check for a switch near the end.
+  **Use fallback when language checks disagree** is a separate option. With a
+  streaming route, the fallback can transcribe the whole recording when the
+  check during recording and the check at Stop pick different assigned
+  languages it supports. Selia can check the language early while preparing a
+  model with live preview off. With live preview on, longer recordings can
+  also check for a switch near the end.
   With VoxLingua and a compatible fallback installed, Selia can hold new
   preview text after a pause while it verifies the resumed language. When
   the streaming model cannot handle the new language, the complete transcript

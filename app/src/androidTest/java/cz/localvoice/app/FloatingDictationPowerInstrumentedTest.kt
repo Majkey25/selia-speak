@@ -1399,9 +1399,12 @@ class FloatingDictationPowerInstrumentedTest {
         assumeTrue(arguments.getString("reverseRouteHandoffOverlay") == "true")
         val czechModel = arguments.getString("routedCzechModel", ModelCatalog.ORUKEET_MODEL_ID)
         require(czechModel == ModelCatalog.ORUKEET_MODEL_ID || czechModel == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
+        val livePreview = arguments.getString("handoffPreviewDisabled") != "true"
+        require(livePreview || czechModel == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
         checkConfiguredOverlay(
             routes = mapOf("cs" to czechModel, "en" to "zipformer-en-streaming"),
             reverseRouteChange = true,
+            livePreview = livePreview,
         )
     }
 
@@ -3904,6 +3907,11 @@ class FloatingDictationPowerInstrumentedTest {
                 val finalLanguage = if (useFallback) null else "en"
                 val czechModel = config.routes.getValue("cs")
                 val expectsPreview = czechModel == ModelCatalog.ORUKEET_MODEL_ID
+                if (!config.livePreview) {
+                    record("en", english, stopLabel, matches = { it.trim() == LOOPBACK_ENGLISH_REFERENCE },
+                        previewExpected = false, routedReference = LOOPBACK_ENGLISH_REFERENCE,
+                        routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+                }
                 val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 val observe: (RecognitionChoice, CapturedSpeech) -> Unit = { choice, captured ->
                     batch.complete(choice to captured)
@@ -3918,6 +3926,7 @@ class FloatingDictationPowerInstrumentedTest {
                         matchesFinal = { it.endsWith(" $reference ") && (!useFallback || it.trimStart().startsWith(czechOpening)) },
                         routedReference = reference, onCommittedWords = { committed = it },
                         previewExpected = expectsPreview,
+                        expectedPreviewWords = "".takeUnless { config.livePreview },
                         routingLogBeforeEnd = "${if (expectsPreview) "preview" else "prepared"} model=$czechModel language=cs",
                         routingLogAfterEnd = "final model=$finalModel language=$finalLanguage",
                     )
