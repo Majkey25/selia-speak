@@ -843,12 +843,12 @@ internal class DictationRecognition(
             if (BuildConfig.DEBUG && liveEnding != null) {
                 Log.d("SeliaSpeakRouting", "confirmed late route from matching live samples language=$after")
             }
-            val confirmedEnding = liveEnding?.span ?: ending.audio
-            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, confirmedEnding)
-            // A matching streaming opening and a confirmed Czech clause allow a narrow retry.
+            // Live evidence confirms the language. Retry only the complete empty clause.
             val retry = ModelCatalog.byId(config.routes[after])
                 ?.takeIf { streamedOpening && it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID }
-                ?.let { RecognitionChoice(it, after) to confirmedEnding }
+                ?.takeIf { liveEnding == null || liveEnding.span.first in ending.audio && liveEnding.span.last in ending.audio }
+                ?.let { RecognitionChoice(it, after) to ending.audio }
+            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second)
             FinalRoute(choice, retryEnding = retry)
         } catch (error: LanguageDetectorException) {
             if (propagateDetectorFailure) throw error
@@ -1082,6 +1082,6 @@ internal class DictationRecognition(
         private val recognitionWork = Mutex()
         @Volatile internal var observeBatchAudioForTest: ((RecognitionChoice, CapturedSpeech) -> Unit)? = null
         @Volatile internal var observeFinalTailForTest: ((Int, Int) -> Unit)? = null
-        @Volatile internal var observeConfirmedPauseForTest: ((Int, IntRange) -> Unit)? = null
+        @Volatile internal var observeConfirmedPauseForTest: ((Int, IntRange?) -> Unit)? = null
     }
 }

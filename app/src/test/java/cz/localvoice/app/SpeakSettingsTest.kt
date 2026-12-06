@@ -572,21 +572,36 @@ class SpeakSettingsTest {
 
         suspend fun choose(
             evidence: ConfirmedLiveEnding? = live, ending: String = "cs", stale: Boolean = false,
-            overflow: Boolean = false, leading: Boolean = true,
+            overflow: Boolean = false, leading: Boolean = true, expectRetry: Boolean = true,
         ): ModelSpec {
             val captured = if (stale) audio.copyOf().apply { this[czechStart + 7] = 0f } else audio
             val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
                 confirmedLiveEnding = evidence)
             val recognition = DictationRecognition(context, confirmTailSpeech = { _, span ->
                 // The clipped final window lost what the live speech check recognized.
-                span == live.span || leading && span.last < czechStart
+                span == evidence?.span || leading && span.last < czechStart
             })
-            return assertFailsWith<Selected> {
-                recognition.finish(config, preview, overflow, captured, bounds,
-                    verifyModel = { throw Selected(it) },
-                    detectLanguage = { window -> if (window.any { it == 0.1f }) "en" else ending },
-                    previewLanguage = "en", retireLiveCleanup = {})
-            }.model
+            var confirmed: Pair<Int, IntRange?>? = null
+            DictationRecognition.observeConfirmedPauseForTest = { pause, range -> confirmed = pause to range }
+            val selected = try {
+                assertFailsWith<Selected> {
+                    recognition.finish(config, preview, overflow, captured, bounds,
+                        verifyModel = { throw Selected(it) },
+                        detectLanguage = { window -> if (window.any { it == 0.1f }) "en" else ending },
+                        previewLanguage = "en", retireLiveCleanup = {})
+                }.model
+            } finally {
+                DictationRecognition.observeConfirmedPauseForTest = null
+            }
+            if (selected == fallback) {
+                val (pause, range) = checkNotNull(confirmed)
+                if (expectRetry) {
+                    val completeEnding = checkNotNull(SpeechGate().findSpeechRange(captured, rate, startInclusive = pause))
+                    assertEquals(completeEnding.audio, range)
+                    assertTrue(completeEnding.audio.last > checkNotNull(evidence).span.last)
+                } else assertNull(range)
+            } else assertNull(confirmed)
+            return selected
         }
 
         assertEquals(fallback, choose())
@@ -601,6 +616,9 @@ class SpeakSettingsTest {
         val wrongSide = 8 * rate until ROUTING_FINAL_SAMPLES + rate / 5
         assertEquals(english, choose(evidence = live.copy(span = wrongSide,
             samples = audio.copyOfRange(wrongSide.first, wrongSide.last + 1))))
+        val crossesEndingStart = czechStart - rate / 5 until czechStart - rate / 5 + live.samples.size
+        assertEquals(fallback, choose(evidence = live.copy(span = crossesEndingStart,
+            samples = audio.copyOfRange(crossesEndingStart.first, crossesEndingStart.last + 1)), expectRetry = false))
     }
 
     @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {

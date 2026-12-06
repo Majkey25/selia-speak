@@ -3032,6 +3032,28 @@ omit PCM replay and add `-e completeShortEndingAuditPause true` and
 live confirmation branch and an improvement over recognition of the
 same PCM without that evidence.
 
+#### Keeping the complete ending eligible for a retry
+
+The two-second live window confirms the language. When it lies entirely
+inside the final post-pause range, FastConformer can retry the full range
+if it exactly matches a blank final Orukeet segment. A window that
+crosses the range boundary can still confirm the route under the existing
+checks, but it does not qualify the segment for a retry.
+
+The JVM regression used a `152000..183999` live window. The previous
+implementation offered that short range to the retry. The corrected
+implementation offers the complete `149920..215999` ending. The
+boundary-crossing control still selects Orukeet with no retry.
+
+The same microphone test on the offline Huawei supplied matching live
+Czech evidence and offered `152960..201919`, exactly the native last
+segment. The editor kept all 34 English words and had five edits in the
+42-word reference. Recognition of the same captured PCM without the
+live evidence had eight edits. Undo restored the text and caret. The
+English control with seeded trailing noise stayed on Zipformer with zero
+edits. Orukeet returned words for the Czech segment on this take, so
+FastConformer did not run. The phone was powered by USB.
+
 #### Keeping quiet context after a language pause
 
 On the same fixtures, the three-second Czech clip

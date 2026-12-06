@@ -3357,7 +3357,7 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 val recordingStart = System.currentTimeMillis()
                 val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
-                val paused = AtomicReference<Pair<Int, IntRange>?>()
+                val paused = AtomicReference<Pair<Int, IntRange?>?>()
                 val nativeClauses = ConcurrentLinkedQueue<Pair<IntRange, Boolean>>()
                 var inserted: String? = null
                 check(DictationRecognition.observeBatchAudioForTest == null)
