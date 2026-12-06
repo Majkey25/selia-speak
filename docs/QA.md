@@ -3148,6 +3148,53 @@ used media volume 10/15.
 adb -s DEVICE shell am instrument -w -e bilingualEndingAcousticSha256 289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesRecognizersOnCapturedBilingualEndings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Finding the pause before an unassigned ending
+
+The final language window can start inside a Czech phrase. Its label may
+be unassigned even when the phrase from the preceding pause is Czech.
+The longer retry can still include enough English to return English.
+Selia Speak keeps the pause search inside the trimmed ending as the
+first choice. If that search finds no pause and the first label had no
+configured route, it also searches the preceding part of the final six
+seconds. The route still requires two distinct configured languages and
+confirmed speech on both sides.
+
+On the offline USB-powered Huawei YAL-L21, the paired native route probe
+used PCM with two English phrases, a 690 ms gap and a complete ending.
+Six Czech endings were tested at three gains. Orukeet
+was selected for 12/18 variants before the fix and 15/18 afterward. The
+three changes came from the same utterance, `cs-17601571562489382698.wav`.
+The original tail read Slovak. The longer retry read English or Polish.
+The isolated post-pause range read Czech at all three gains. The other
+75 routes stayed the same, including all 54 English, Slovak and
+Slovenian controls and six truncated Czech inputs. The median paired
+routing time grew by 12.5 ms on the 54 language controls and by 340 ms on
+the three recovered variants. These timings stop at model selection.
+All 54 variants with the three-phrase opening also retained their routes.
+
+In the floating mic editor on the same Huawei, both builds replayed
+the attenuated two-phrase input. Zipformer inserted all 34 English words
+followed by a garbled ending, with nine edits in the 40-word reference.
+The candidate committed Orukeet's bilingual decode with three edits.
+It kept the English opening and three of the six Czech words exactly.
+Undo restored the text and caret on both builds. A fresh decode of
+the candidate's captured PCM matched the editor. Stop to editor ready
+took 4.044 s on the baseline and 6.710 s on the candidate. These are
+single PCM replay runs.
+
+With the same fixture played through the Huawei speaker at media volume
+10/15, the final check again changed from an unassigned Slovak label to
+Czech and selected Orukeet. The editor kept the English opening and
+ended in `ortodoxní křesťanství`. The output had four edits in 40 words,
+so the microphone run exceeded the editor probe's three-edit limit.
+Stop to editor ready took 6.533 s. The digital and microphone runs
+used different PCM.
+
+Use the [complete short ending probe](#complete-short-czech-endings-after-english)
+with `-e completeShortEndingShortOpening true` for the two-phrase input.
+The editor replay accepts the same flag with
+`-e completeShortEndingEditor cs-17601571562489382698.wav`.
+
 #### CPU work during mixed-language Stop
 
 [Sherpa's CPU provider options](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/session.cc)

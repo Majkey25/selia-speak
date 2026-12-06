@@ -801,6 +801,7 @@ internal class DictationRecognition(
         checkedOpening: String? = null,
         checkedEnding: Pair<IntRange, String>? = null,
         pauseAfter: Int = 0,
+        searchBeforeTail: Boolean = false,
         streamedOpening: Boolean = false,
         liveEnding: ConfirmedLiveEnding? = null,
     ): FinalRoute? {
@@ -813,9 +814,13 @@ internal class DictationRecognition(
         val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, start + bounds.routingSamples)
         val caller = coroutineContext
         val gate = SpeechGate()
-        val pause = gate.languagePauseMidpoint(samples, AudioCapture.SAMPLE_RATE,
-            maxOf(start + MIN_ROUTING_TAIL_SAMPLES, end - ROUTING_TAIL_SAMPLES, pauseAfter) until (end - VOX_MIN_ROUTING_TAIL_SAMPLES),
-            caller::ensureActive) ?: return null
+        val searchStart = maxOf(start + MIN_ROUTING_TAIL_SAMPLES, end - ROUTING_TAIL_SAMPLES)
+        val searchEnd = end - VOX_MIN_ROUTING_TAIL_SAMPLES
+        fun pauseFrom(first: Int) = gate.languagePauseMidpoint(samples, AudioCapture.SAMPLE_RATE,
+            first until searchEnd, caller::ensureActive)
+        val pause = pauseFrom(maxOf(searchStart, pauseAfter))
+            ?: (if (searchBeforeTail && pauseAfter > searchStart) pauseFrom(searchStart) else null)
+            ?: return null
         fun utterance(first: Int, endExclusive: Int): SpeechGate.Bounds? =
             gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, startInclusive = first, endExclusive = endExclusive,
                 checkpoint = caller::ensureActive)?.takeIf { it.routingSamples >= VOX_MIN_ROUTING_TAIL_SAMPLES }
@@ -906,11 +911,11 @@ internal class DictationRecognition(
         val liveParakeet = config.livePreview &&
             (opening.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID || fallback.id == ModelCatalog.PARAKEET_V3_MODEL_ID)
         val canRetry = vox && start > openingRange.last && !liveParakeet
-        val detected = try {
+        val (tailLanguage, detected) = try {
             val audio = tail.trim(samples)
             if (BuildConfig.DEBUG) observeFinalTailForTest?.invoke(tail.routingSamples, audio.size)
             val label = detectLanguage(audio)
-            if (canRetry && label !in config.routes) {
+            val finalLanguage = if (canRetry && label !in config.routes) {
                 // Keep the first three seconds out of the expanded ending window.
                 val retryStart = maxOf(openingRange.first + MIN_ROUTING_TAIL_SAMPLES, end - VOX_TAIL_RETRY_SAMPLES)
                 val retry = if (retryStart < tail.audio.first) {
@@ -923,6 +928,7 @@ internal class DictationRecognition(
                     }
                 } else label
             } else label
+            label to finalLanguage
         } catch (error: LanguageDetectorException) {
             if (propagateDetectorFailure) throw error
             return unchanged
@@ -933,9 +939,10 @@ internal class DictationRecognition(
         if (detected == null || detected == language || detected !in config.routes || detected !in fallback.languages ||
             !opening.model.manualLanguage && detected in opening.model.languages) {
             if (!canRetry || detected != language && detected in config.routes) return unchanged
-            // A tail that mixes the opening language with a short ending after a pause may not confirm the change.
+            // An unassigned tail can start inside the second phrase, after the language pause.
             return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
-                checkedOpening = language, pauseAfter = tail.audio.first, streamedOpening = streamedContext != null) ?: unchanged
+                checkedOpening = language, pauseAfter = tail.audio.first,
+                searchBeforeTail = tailLanguage !in config.routes, streamedOpening = streamedContext != null) ?: unchanged
         }
         val lateChoice = try {
             selectModel(config, detected, previewLanguage = language)

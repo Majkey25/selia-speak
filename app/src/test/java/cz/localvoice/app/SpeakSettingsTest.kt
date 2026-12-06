@@ -552,6 +552,49 @@ class SpeakSettingsTest {
         assertEquals(english, choose(streaming = false, "cs", null))
     }
 
+    @Test fun anUnassignedTailCanOmitTheStartOfASecondLanguage() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, fallback.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, livePreview = false, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
+        val rate = AudioCapture.SAMPLE_RATE
+        fun phrase(samples: Int, level: Float) = FloatArray(samples) { if (it % 2 == 0) level else -level }
+        val englishAudio = phrase(9 * rate, 0.1f)
+        val czechAudio = phrase(rate / 4, 0.25f) + phrase(15 * rate / 4, 0.2f)
+        class Selected(val model: ModelSpec) : RuntimeException()
+
+        suspend fun choose(
+            ending: String, prefix: FloatArray = englishAudio + FloatArray(rate / 2), speechConfirmed: Boolean = true,
+        ): ModelSpec {
+            val audio = prefix + czechAudio
+            val bounds = SpeechGate().speechRange(audio, rate)
+            val recognition = DictationRecognition(context, confirmTailSpeech = { samples, span ->
+                speechConfirmed || span.any { samples[it] == 0.1f }
+            })
+            return assertFailsWith<Selected> {
+                recognition.finish(config, null, false, audio, bounds, verifyModel = { throw Selected(it) },
+                    detectLanguage = { window ->
+                        when {
+                            window.any { it == 0.1f } -> "en"
+                            window.any { it == 0.3f } -> "sk"
+                            window.any { it == 0.25f } -> ending
+                            else -> "sk"
+                        }
+                    }, previewLanguage = "en", retireLiveCleanup = {})
+            }.model
+        }
+
+        assertEquals(fallback, choose("cs"))
+        assertEquals(english, choose("sk"))
+        assertEquals(english, choose("cs", prefix = englishAudio))
+        assertEquals(english, choose("cs", speechConfirmed = false))
+        val twoPauses = englishAudio + FloatArray(3 * rate / 4) + phrase(rate, 0.3f) + FloatArray(2 * rate / 5)
+        assertEquals(fallback, choose("cs", prefix = twoPauses))
+    }
+
     @Test fun exactLiveSpeechCanRescueAClippedFinalConfirmation() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID

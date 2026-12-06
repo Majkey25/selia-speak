@@ -3327,6 +3327,7 @@ class FloatingDictationPowerInstrumentedTest {
                     .single { it.name == completeEnding && it.language == "cs" }
                 val baseline = auditArguments.getString("completeShortEndingBaseline") == "true"
                 val trimmedTail = auditArguments.getString("completeShortEndingTrimmedTail") == "true"
+                val shortOpening = trimmedTail || auditArguments.getString("completeShortEndingShortOpening") == "true"
                 val auditPause = auditArguments.getString("completeShortEndingAuditPause") == "true"
                 val requireRescue = auditArguments.getString("completeShortEndingRescue") == "true"
                 val compareLiveProof = auditArguments.getString("completeShortEndingCompareLiveProof") == "true"
@@ -3336,14 +3337,14 @@ class FloatingDictationPowerInstrumentedTest {
                 require(!trimmedTail || completeEnding == "cs-6672510053332439564.wav")
                 val boost = minOf(CZECH_LOOPBACK_GAIN, 0.75f / ending.samples.maxOf(::abs))
                 val gain = when {
-                    trimmedTail -> 10f.pow(-3f / 20f)
+                    shortOpening -> 10f.pow(-3f / 20f)
                     auditArguments.getString("completeShortEndingUnity") == "true" -> 1f
                     else -> boost
                 }
                 val separation = FloatArray(rate / 2)
-                val opening = List(if (trimmedTail) 2 else 3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
+                val opening = List(if (shortOpening) 2 else 3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
                 val openingAudio = english + separation + english +
-                    if (trimmedTail) FloatArray(rate * 690 / 1_000) else separation + english + separation
+                    if (shortOpening) FloatArray(rate * 690 / 1_000) else separation + english + separation
                 val playback = openingAudio + FloatArray(ending.samples.size) { ending.samples[it] * gain }
                 val reference = "$opening ${ending.reference.joinToString(" ")}"
                 val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"

@@ -454,7 +454,9 @@ class SpeechModelBenchmarkInstrumentedTest {
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
         val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
         val gap = FloatArray(rate / 2)
-        val opening = english + gap + english + gap + english + gap
+        val shortOpening = arguments.getString("completeShortEndingShortOpening") == "true"
+        val opening = english + gap + english +
+            if (shortOpening) FloatArray(rate * 690 / 1_000) else gap + english + gap
         val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
         val settings = SpeakConfig(activeModelId = "zipformer-en-streaming", livePreview = false, routingEnabled = true,
             detectorModelId = spec.id, routes = mapOf("en" to "zipformer-en-streaming",
@@ -493,7 +495,7 @@ class SpeechModelBenchmarkInstrumentedTest {
                     }
                     val routingMs = SystemClock.elapsedRealtime() - started
                     val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
-                    val searchStart = maxOf(bounds.routingStart + 10 * rate, end - 6 * rate)
+                    val searchStart = maxOf(bounds.routingStart + (if (shortOpening) 3 else 10) * rate, end - 6 * rate)
                     val pause = gate.languagePauseMidpoint(pcm, rate, searchStart until end - 2 * rate) { ensureActive() }
                     val range = pause?.let { gate.findSpeechRange(pcm, rate, startInclusive = it, endExclusive = end) }
                         ?.takeIf { it.routingSamples >= 2 * rate }
@@ -509,7 +511,8 @@ class SpeechModelBenchmarkInstrumentedTest {
                 for (clip in cases) {
                     require(clip.samples.size in 2 * rate..9 * rate / 2)
                     val boosted = minOf(CZECH_LOOPBACK_GAIN, 0.75f / clip.samples.maxOf(::abs))
-                    for (gain in listOf(1f, boosted)) measure(clip.name, clip.language, clip.samples, gain)
+                    val gains = if (shortOpening) listOf(10f.pow(-3f / 20f), 1f, boosted) else listOf(1f, boosted)
+                    for (gain in gains) measure(clip.name, clip.language, clip.samples, gain)
                 }
                 for (seconds in 2..4) {
                     for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) measure("truncated_${seconds}s", "cs", czech.copyOf(seconds * rate), gain)
