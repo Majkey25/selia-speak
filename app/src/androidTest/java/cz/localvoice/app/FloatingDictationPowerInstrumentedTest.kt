@@ -3310,6 +3310,51 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val retryTail = auditArguments.getString("tailRetryWithoutPreview") == "true"
             val retryShort = auditArguments.getString("shortUnassignedHandoff") == "true"
+            val reverseCases = auditArguments.getString("shortReverseHandoff")
+            if (reverseCases != null) {
+                check(reverseCases in setOf("baseline", "candidate"))
+                val baseline = reverseCases == "baseline"
+                for ((name, hash, czechWords) in listOf(
+                    Triple("cs-7207726747038356745.wav", "08c685ed7c9c175938542f81febf1f8659dfe44919b37741183c03646e2dbba9",
+                        "naturalisté a filozofové se zaměřili na klasické texty a především bibli psanou latinsky"),
+                    Triple("cs-9897117587737804294.wav", "46ee6e89176f067051ea5609fe309fdc282176492b56b391428423e669155547",
+                        "původní populace se vůbec nezměnila stále potřebují stejné adaptace jako předtím"),
+                )) {
+                    val opening = pinnedFixture(context, "short-czech-endings/$name", hash).apply {
+                        val gain = minOf(CZECH_LOOPBACK_GAIN, 0.75f / maxOf(::abs))
+                        for (index in indices) this[index] *= gain
+                    }
+                    val playback = opening + FloatArray(rate / 2) + english
+                    val expected = "$czechWords $LOOPBACK_ENGLISH_REFERENCE"
+                    val model = if (baseline) {
+                        if (name.startsWith("cs-720")) "zipformer-en-streaming language=en"
+                        else "${ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID} language=cs"
+                    } else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
+                    val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                    lateinit var inserted: String
+                    check(DictationRecognition.observeBatchAudioForTest == null)
+                    DictationRecognition.observeBatchAudioForTest = { choice, audio -> captured.complete(choice to audio) }
+                    try {
+                        record("reverse_$name", playback, stopLabel, matches = { words ->
+                            if (baseline) words.isNotBlank() else words.trim().endsWith(LOOPBACK_ENGLISH_REFERENCE) &&
+                                wordEdits(expected, words.trim()) <= 3
+                        }, previewExpected = false, expectedPreviewWords = "", routedReference = expected,
+                            routingLogAfterEnd = "final model=$model", onCommittedWords = { inserted = it })
+                    } finally {
+                        DictationRecognition.observeBatchAudioForTest = null
+                    }
+                    Log.i("SeliaSpeakQA", "reverse_short fixture=$name mode=$reverseCases text=$inserted")
+                    if (!baseline) {
+                        val (choice, speech) = withTimeout(5_000) { captured.await() }
+                        DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
+                            val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { speech }
+                            check(checkNotNull(replay.result).text.wordsOnly() == inserted)
+                        }
+                    }
+                }
+                check(routedMismatches.isEmpty()) { "Short reverse routes lost speech: $routedMismatches" }
+                return
+            }
             if (retryTail || retryShort || auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
                 val ending = if (retryShort) {
                     pinnedFixture(context, "short-czech-endings/cs-7782946467346578194.wav",
@@ -3399,7 +3444,8 @@ class FloatingDictationPowerInstrumentedTest {
             if (auditArguments.getString("lateHandoffWithoutPreview") == "true" ||
                 auditArguments.getString("earlyHandoffWithoutPreview") == "true" ||
                 auditArguments.getString("tailRetryWithoutPreview") == "true" ||
-                auditArguments.getString("shortUnassignedHandoff") == "true") {
+                auditArguments.getString("shortUnassignedHandoff") == "true" ||
+                auditArguments.getString("shortReverseHandoff") != null) {
                 recordUnpreviewedHandoffs()
                 return
             }

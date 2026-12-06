@@ -2612,6 +2612,51 @@ Silero. It stops before opening the selected speech recognizer for each row.
 adb -s DEVICE shell am instrument -w -e endingRetryLanguageChanges true -e lateTailRetryProbe true -e lateTailCzechManifestSha256 ca372ee5c90282f963e5615ef9cb0d501038e76eb646137e777bfcbe13f67dc6 -e finalRouteAudit true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesEndingRetriesOnLanguageChanges' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Preserving Czech and English on either side of the final window
+
+Two full Czech holdout clips followed by the pinned English phrase reached
+the editor with one clause transcribed by the wrong model. The first
+three seconds of `cs-7207726747038356745.wav` were labeled Croatian. The
+ten-second check was unassigned, and the English suffix sent the whole
+recording to Zipformer. For `cs-9897117587737804294.wav`, Czech was
+identified, but only 1.94 seconds of speech-routing audio remained after
+the ten-second window. FastConformer transcribed the entire recording.
+
+With live preview off and Orukeet language-change fallback enabled, Selia
+can now check the speech on both sides of a pause. This applies when a suffix
+retry resolves an unassigned opening without a known prefix, or when the
+confirmed opening has too little audio for a disjoint ending check. Both
+configured languages and speech must be confirmed. A cached suffix must
+lie entirely after the pause, and Silero checks the samples that supplied
+its label.
+
+The paired Huawei PCM editor run cut the two recordings from 14 and 17
+word edits to 1 and 2. Both contained the English phrase and the Czech
+clause in order. The editor matched a fresh decode of its captured PCM,
+and Undo restored the text and caret. Stop to editor ready was 5,994 ms
+and 5,025 ms with Orukeet, up from 3,745 ms and 1,124 ms.
+
+In the native route audit, Orukeet was selected for 35 of 41 mixed inputs,
+up from 33. All 110 controls kept their prior route or refusal. The controls
+include 24 Slovak or Slovenian openings followed by English and 12 Czech
+only recordings in addition to the earlier 74 controls. The six remaining
+single-model choices used intentionally truncated Czech endings. The route
+audit stops before ASR on each corpus input.
+
+On the same Huawei with speaker playback through the microphone, the two
+editor results had 1 and 3 word edits. The first run already recognized the
+Czech prefix. The second exercised the pause check with FastConformer open.
+Stop to editor ready was 5,566 ms and 5,192 ms. Both recordings supported
+Undo. The phone was on USB.
+
+Use the fixtures and settings above with the following commands. Omit
+`routedPcmReplay` to play the same clips into the microphone.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e reverseRouteHandoffOverlay true -e handoffPreviewDisabled true -e handoffLanguageChangeFallback true -e routedCzechModel fastconformer-cs-ctc-int8 -e shortReverseHandoff candidate -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalEnglishRouteReplacesTheOrukeetPreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e endingRetryLanguageChanges true -e lateTailRetryProbe true -e lateTailCzechManifestSha256 ca372ee5c90282f963e5615ef9cb0d501038e76eb646137e777bfcbe13f67dc6 -e finalRouteAudit true -e reverseHandoffControls true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesEndingRetriesOnLanguageChanges' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Reporting an unavailable automatic fallback
 
 The offline Huawei used an English-only Zipformer route and a separate

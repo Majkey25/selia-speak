@@ -244,6 +244,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         val pauseProbe = arguments.getString("endingRetryAfterPause") == "true"
         val lateTailProbe = arguments.getString("lateTailRetryProbe") == "true"
         val finalRouteAudit = arguments.getString("finalRouteAudit") == "true"
+        val reverseHandoffControls = finalRouteAudit && arguments.getString("reverseHandoffControls") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val controls = File(context.filesDir, "routing-unconfigured")
         assertEquals("Pinned Slovak and Slovenian controls",
@@ -382,6 +383,7 @@ class SpeechModelBenchmarkInstrumentedTest {
                     measure(clip.name, ending, "cs", null)
                     measure("en_${clip.name}", englishOpening + ending, "cs", null)
                     if (lateTailProbe) measure("en_once_${clip.name}", english + gap + ending, "cs", null)
+                    if (reverseHandoffControls) measure("${clip.name}_en", ending + gap + english, "en", null)
                     if (pauseProbe) {
                         for (seconds in listOf(3, 4)) {
                             measure("en_${clip.name}_${seconds}s", englishOpening + ending.copyOf(seconds * rate), "cs", null)
@@ -397,6 +399,7 @@ class SpeechModelBenchmarkInstrumentedTest {
                         val ending = FloatArray(clip.samples.size) { clip.samples[it] * gain }
                         measure("en_once_${clip.name}", english + gap + ending, "cs", "cs")
                         measure("${clip.name}_en", ending + gap + english, "en", "en")
+                        if (reverseHandoffControls) measure("only_${clip.name}", ending, "cs", null)
                     }
                 }
                 if (pauseProbe) {
@@ -412,21 +415,25 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
         if (finalRouteAudit) {
             val czechModel = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
-            val audio = FloatArray(9 * rate) { index ->
-                if (index in 4 * rate until 5 * rate) 0f else if (index % 2 == 0) 0.1f else -0.1f
-            }
-            val speech = CapturedSpeech(audio, gate.speechRange(audio, rate))
             val recognition = DictationRecognition(context)
             checkNotNull(repository.acquireVerified(czechModel, reuseRecent = false)).use {
                 recognition.openSpeechModel(RecognitionChoice(czechModel, "cs")).use { model ->
-                    var calls = 0
-                    try {
-                        recognition.finishWithOpenModel(settings, model, speech, "cs", detectLanguage = {
-                            if (++calls == 1) "pl" else throw LanguageDetectorException(IllegalStateException())
-                        })
-                        error("A detector failure must release the prepared model before retrying")
-                    } catch (_: LanguageDetectorException) {
-                        assertEquals(2, calls)
+                    val cases = if (reverseHandoffControls) listOf(9 to "pl", 11 to "cs") else listOf(9 to "pl")
+                    for ((seconds, firstLabel) in cases) {
+                        val pause = (seconds - 4) * rate until (seconds - 4) * rate + rate / 2
+                        val audio = FloatArray(seconds * rate) { index ->
+                            if (index in pause) 0f else if (index % 2 == 0) 0.1f else -0.1f
+                        }
+                        val speech = CapturedSpeech(audio, gate.speechRange(audio, rate))
+                        var calls = 0
+                        try {
+                            recognition.finishWithOpenModel(settings, model, speech, "cs", detectLanguage = {
+                                if (++calls == 1) firstLabel else throw LanguageDetectorException(IllegalStateException())
+                            })
+                            error("A detector failure must release the prepared model before retrying")
+                        } catch (_: LanguageDetectorException) {
+                            assertEquals(2, calls)
+                        }
                     }
                 }
             }

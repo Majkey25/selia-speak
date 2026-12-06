@@ -258,6 +258,69 @@ class SpeakSettingsTest {
         assertNull(choose("cs", missingModel = czech.id))
     }
 
+    @Test fun preservesBothLanguagesWhenTheCombinedWindowCannotConfirmTheSwitch() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english, czech, fallback).forEach { markModelInstalled(it.id) }
+        val config = SpeakConfig(activeModelId = english.id, livePreview = false, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech.id),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
+        val rate = AudioCapture.SAMPLE_RATE
+        val gap = 7 * rate until 15 * rate / 2
+        val shortAudio = FloatArray(11 * rate) { index ->
+            val level = when {
+                index in gap -> 0f
+                index < gap.first -> 0.1f
+                else -> 0.2f
+            }
+            if (index % 2 == 0) level else -level
+        }
+        suspend fun choose(
+            combined: String, prefix: String?, head: String = "cs", tail: String = "en",
+            changeFallback: Boolean = true, rejectReusedSuffix: Boolean = false,
+        ): RecognitionChoice {
+            val audio = if (rejectReusedSuffix) shortAudio + FloatArray(rate / 2) else shortAudio
+            val bounds = SpeechGate.Bounds(audio.indices, audio.size)
+            val suffix = audio.size - 4 * rate until audio.size
+            val selected = IllegalStateException("Selected model")
+            lateinit var result: RecognitionChoice
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, span ->
+                !rejectReusedSuffix || span != suffix
+            }) { model, language ->
+                result = RecognitionChoice(model, language)
+                throw selected
+            }
+            try {
+                recognition.finish(config.copy(routingFallbackOnLanguageChange = changeFallback), null, false,
+                    audio, bounds, verifyModel = {}, detectLanguage = { window ->
+                        when {
+                            window.size == ROUTING_FINAL_SAMPLES -> combined
+                            window.size == 4 * rate && combined == "pl" -> "en"
+                            window.any { kotlin.math.abs(it) == 0.2f } -> {
+                                assertTrue(window.none { kotlin.math.abs(it) == 0.1f },
+                                    "The pause-based ending must exclude the first phrase")
+                                tail
+                            }
+                            else -> head
+                        }
+                    }, previewLanguage = prefix, retireLiveCleanup = {})
+                error("Expected model selection")
+            } catch (error: IllegalStateException) {
+                if (error.message != selected.message) throw error
+            }
+            return result
+        }
+
+        assertEquals(RecognitionChoice(fallback, null), choose("pl", null))
+        assertEquals(RecognitionChoice(fallback, null), choose("cs", "cs"))
+        assertEquals(english.id, choose("pl", null, head = "sk").model.id)
+        assertEquals(english.id, choose("pl", null, changeFallback = false).model.id)
+        assertEquals(english.id, choose("pl", null, rejectReusedSuffix = true).model.id)
+        assertEquals(czech.id, choose("cs", "cs", tail = "sl").model.id)
+        assertEquals(czech.id, choose("cs", "cs", head = "sk").model.id)
+    }
+
     @Test fun checksTheEndingWhenTheFinalOpeningRecoversAMissedPreviewRoute() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
