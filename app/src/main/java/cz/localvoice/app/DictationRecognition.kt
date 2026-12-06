@@ -649,6 +649,9 @@ internal class DictationRecognition(
             val leadingSamples = if (previewLanguage == null) PARAKEET_PREPARED_OPENING_SAMPLES else MIN_ROUTING_TAIL_SAMPLES
             return checkParakeetBilingualRoute(config, knownOpening, speech, knownLanguage, detectLanguage,
                 allowPause = false, leadingSamples = leadingSamples)
+                ?: previewLanguage?.let {
+                    recoverShortLanguageChange(config, knownOpening, speech, detectLanguage, propagateDetectorFailure)
+                }
                 ?: throw error
         }
         if (previewLanguage == null && preparedParakeetLanguage != null && preparedParakeetLanguage != opening.language) {
@@ -718,6 +721,44 @@ internal class DictationRecognition(
         } catch (_: ModelIntegrityException) {
             null
         } catch (_: MissingLanguageRouteException) {
+            null
+        }
+    }
+
+    private suspend fun recoverShortLanguageChange(
+        config: SpeakConfig,
+        opening: RecognitionChoice,
+        speech: CapturedSpeech,
+        detectLanguage: suspend (FloatArray) -> String?,
+        propagateDetectorFailure: Boolean,
+    ): FinalRoute? {
+        val (samples, bounds) = speech
+        if (bounds.routingSamples > ROUTING_FINAL_SAMPLES) return null
+        val fallback = laterLanguageFallback(config, opening)?.takeIf { it.id == ModelCatalog.ORUKEET_MODEL_ID } ?: return null
+        if (!ModelRepository(context).isInstalled(fallback)) return null
+        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+        val caller = coroutineContext
+        val gate = SpeechGate()
+        val start = bounds.routingStart
+        val pause = gate.languagePauseMidpoint(samples, AudioCapture.SAMPLE_RATE,
+            (start + MIN_ROUTING_TAIL_SAMPLES) until minOf(start + ROUTING_TAIL_SAMPLES, end - VOX_MIN_ROUTING_TAIL_SAMPLES),
+            caller::ensureActive) ?: return null
+        val tail = gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, startInclusive = pause, endExclusive = end,
+            checkpoint = caller::ensureActive)?.takeIf { it.routingSamples >= VOX_MIN_ROUTING_TAIL_SAMPLES } ?: return null
+        // Check the start of the new utterance. A short suffix can lose the words that identify its language.
+        val ending = tail.routingStart until minOf(tail.audio.last + 1, tail.routingStart + MIN_ROUTING_TAIL_SAMPLES)
+        return try {
+            val language = detectLanguage(samples.copyOfRange(ending.first, ending.last + 1))
+            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "short route ending language=$language opening=${opening.language}")
+            if (language == opening.language || language !in config.routes || language !in fallback.languages) return null
+            if (!hasConfirmedEnding(samples, ending)) return null
+            val choice = selectModel(config, language, previewLanguage = opening.language)
+            if (choice.model != fallback || choice.language != null) return null
+            FinalRoute(choice)
+        } catch (error: LanguageDetectorException) {
+            if (propagateDetectorFailure) throw error
+            null
+        } catch (_: ModelIntegrityException) {
             null
         }
     }
@@ -803,16 +844,7 @@ internal class DictationRecognition(
             return unchanged
         }
         if (lateChoice.language != null) return unchanged
-        val tailHasSpeech = try {
-            confirmTailSpeech(samples, tail.audio)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: RuntimeException) {
-            false
-        } catch (_: LinkageError) {
-            false
-        }
-        if (!tailHasSpeech) {
+        if (!hasConfirmedEnding(samples, tail.audio)) {
             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "late route rejected: no confirmed speech")
             return unchanged
         }
@@ -820,6 +852,16 @@ internal class DictationRecognition(
             confirmedLanguageSplit(speech, openingRange.last + 1, tail.audio.first, language, detected, detectLanguage)
         } else null
         return FinalRoute(lateChoice, split)
+    }
+
+    private suspend fun hasConfirmedEnding(samples: FloatArray, ending: IntRange): Boolean = try {
+        confirmTailSpeech(samples, ending)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: RuntimeException) {
+        false
+    } catch (_: LinkageError) {
+        false
     }
 
     private suspend fun confirmedLanguageSplit(

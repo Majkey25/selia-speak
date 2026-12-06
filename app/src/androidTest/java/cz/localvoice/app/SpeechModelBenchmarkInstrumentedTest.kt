@@ -243,6 +243,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         assumeTrue(arguments.getString("endingRetryLanguageChanges") == "true")
         val pauseProbe = arguments.getString("endingRetryAfterPause") == "true"
         val lateTailProbe = arguments.getString("lateTailRetryProbe") == "true"
+        val finalRouteAudit = arguments.getString("finalRouteAudit") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val controls = File(context.filesDir, "routing-unconfigured")
         assertEquals("Pinned Slovak and Slovenian controls",
@@ -255,15 +256,56 @@ class SpeechModelBenchmarkInstrumentedTest {
         val englishOpening = english + gap + english + gap + english + gap
         val czechOpening = czech + gap + czech + gap + czech + gap
         val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val settings = SpeakConfig(activeModelId = "zipformer-en-streaming", livePreview = false, routingEnabled = true,
+            detectorModelId = spec.id, routes = mapOf("en" to "zipformer-en-streaming",
+                "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID), routingFallbackModelId = ModelCatalog.ORUKEET_MODEL_ID,
+            routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
         val gate = SpeechGate()
-        checkNotNull(ModelRepository(context).acquireVerified(spec, reuseRecent = false)).use {
+        val repository = ModelRepository(context)
+        if (finalRouteAudit) {
+            for (id in settings.routes.values + ModelCatalog.ORUKEET_MODEL_ID) {
+                check(repository.isInstalled(checkNotNull(ModelCatalog.byId(id)))) { "Missing model $id" }
+            }
+        }
+        checkNotNull(repository.acquireVerified(spec, reuseRecent = false)).use {
             SpeechLanguageDetector(context, spec).use { detector ->
                 detector.prepareVoxLingua()
-                fun measure(name: String, audio: FloatArray, configured: String, expected: String?) {
+                suspend fun measure(name: String, audio: FloatArray, configured: String, expected: String?) {
                     val pcm = publicFixturePcm16(audio + gap).normalizedPcm16()
                     val bounds = checkNotNull(gate.findSpeechRange(pcm, rate)) { "Speech gate rejected $name" }
                     val speech = CapturedSpeech(pcm, bounds)
                     val openingRange = speech.routingRange(spec)
+                    if (finalRouteAudit) {
+                        var offset = 0
+                        val prefix = gate.readLanguagePrefix(rate) {
+                            if (offset >= pcm.size) null else {
+                                val end = minOf(offset + 4096, pcm.size)
+                                pcm.copyOfRange(offset, end).also { offset = end }
+                            }
+                        }
+                        val prefixLabel = detector.detect(prefix)
+                        val checks = mutableListOf<String>()
+                        val selected = IllegalStateException("Selected model")
+                        var choice: RecognitionChoice? = null
+                        val recognition = DictationRecognition(context) { model, language ->
+                            choice = RecognitionChoice(model, language)
+                            throw selected
+                        }
+                        try {
+                            recognition.finish(settings, null, false, pcm, bounds, verifyModel = {},
+                                detectLanguage = { window ->
+                                    detector.detect(window).also { checks += "$it:${window.size}" }
+                                }, previewLanguage = prefixLabel?.takeIf { it in settings.routes }, retireLiveCleanup = {})
+                            error("Expected model selection for $name")
+                        } catch (error: MissingLanguageRouteException) {
+                            check(choice == null && error.configuredModelId == null) { "Unexpected unavailable model for $name" }
+                        } catch (error: IllegalStateException) {
+                            if (error !== selected) throw error
+                        }
+                        Log.i(TAG, "final_route_audit case=$name expected=$expected prefix=$prefixLabel:${prefix.size} " +
+                            "checks=${checks.joinToString(",")} model=${choice?.model?.id} language=${choice?.language}")
+                        return
+                    }
                     val opening = detector.detect(pcm.copyOfRange(openingRange.first, openingRange.last + 1))
                     val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, pcm.size)
                     if (lateTailProbe) {
@@ -364,6 +406,27 @@ class SpeechModelBenchmarkInstrumentedTest {
                         for (seconds in listOf(3, 4)) {
                             measure("en_${clip.name}_${seconds}s", englishOpening + clip.samples.copyOf(seconds * rate), "cs", "cs")
                         }
+                    }
+                }
+            }
+        }
+        if (finalRouteAudit) {
+            val czechModel = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+            val audio = FloatArray(9 * rate) { index ->
+                if (index in 4 * rate until 5 * rate) 0f else if (index % 2 == 0) 0.1f else -0.1f
+            }
+            val speech = CapturedSpeech(audio, gate.speechRange(audio, rate))
+            val recognition = DictationRecognition(context)
+            checkNotNull(repository.acquireVerified(czechModel, reuseRecent = false)).use {
+                recognition.openSpeechModel(RecognitionChoice(czechModel, "cs")).use { model ->
+                    var calls = 0
+                    try {
+                        recognition.finishWithOpenModel(settings, model, speech, "cs", detectLanguage = {
+                            if (++calls == 1) "pl" else throw LanguageDetectorException(IllegalStateException())
+                        })
+                        error("A detector failure must release the prepared model before retrying")
+                    } catch (_: LanguageDetectorException) {
+                        assertEquals(2, calls)
                     }
                 }
             }

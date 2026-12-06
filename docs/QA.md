@@ -2572,6 +2572,46 @@ editor and native comparison tests both passed on the same APKs.
 Add `-e missingEndingAfterPause true` to the `missingEndingOverlay` command
 to repeat the editor test with the short Czech fixture.
 
+#### Recovering a short mixed recording with an unassigned combined window
+
+Preview 101 detected English at the start of the pinned English clip followed
+by half a second of silence and the full `cs-7782946467346578194.wav` clip.
+The final window returned Polish, which had no assignment, and the recording
+was refused. Both live preview and unmatched-language fallback were off.
+English was assigned to Zipformer and Czech to FastConformer. Language-change
+fallback used Orukeet.
+
+The short recovery checks up to three seconds after a pause beyond the known
+opening. It requires a different configured language, confirmed speech, and
+an installed Orukeet fallback. A missing assigned model is reported. If
+the detector fails with a prepared model open, Stop can retry after releasing
+the prepared model.
+
+On the USB-powered Huawei YAL-L21, the paired native routing comparison
+changed one of 115 choices. Orukeet was selected for 33 of 41 mixed inputs,
+up from 32. All 74 controls kept their previous route or refusal. The
+floating microphone PCM replay inserted all 28 words of the recovered
+recording, matched a fresh decode of those samples, and restored the editor
+and caret on Undo. The English control kept Zipformer.
+
+To repeat the editor test, stage the pinned English and Czech clips and the
+`short-czech-endings` fixtures above. Install Zipformer, FastConformer Czech,
+VoxLingua, and Orukeet. Enable the service when the editor reports
+`routed_overlay stage=waiting_for_service`. The external debug trace records
+`short route ending language=cs opening=en` for the pinned PCM replay.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e reverseRouteHandoffOverlay true -e handoffPreviewDisabled true -e handoffLanguageChangeFallback true -e routedCzechModel fastconformer-cs-ctc-int8 -e shortUnassignedHandoff true -e routedPcmReplay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#finalEnglishRouteReplacesTheOrukeetPreviewInTheEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For the 115 paired inputs, stage the `routing-unconfigured` controls too.
+The audit exercises the real final route choice with native VoxLingua and
+Silero. It stops before opening the selected speech recognizer for each row.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e endingRetryLanguageChanges true -e lateTailRetryProbe true -e lateTailCzechManifestSha256 ca372ee5c90282f963e5615ef9cb0d501038e76eb646137e777bfcbe13f67dc6 -e finalRouteAudit true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesEndingRetriesOnLanguageChanges' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Reporting an unavailable automatic fallback
 
 The offline Huawei used an English-only Zipformer route and a separate

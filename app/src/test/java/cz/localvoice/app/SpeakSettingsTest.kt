@@ -204,6 +204,60 @@ class SpeakSettingsTest {
         assertEquals(RecognitionChoice(automaticFallback, null), finish(withSeparateFallback, "pl", "sk", "sl"))
     }
 
+    @Test fun preservesTwoConfiguredLanguagesWhenTheShortCombinedWindowIsUnassigned() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english, fallback).forEach { markModelInstalled(it.id) }
+        val czechMarker = markModelInstalled(czech.id)
+        val settings = SpeakConfig(activeModelId = english.id, livePreview = false, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech.id),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
+        val rate = AudioCapture.SAMPLE_RATE
+        val audio = FloatArray(9 * rate) { index ->
+            if (index in 4 * rate until 5 * rate) 0f
+            else (if (index % 2 == 0) 0.1f else -0.1f) * if (index < 4 * rate) 1f else 2f
+        }
+        val bounds = SpeechGate.Bounds(audio.indices, audio.size)
+
+        suspend fun choose(tail: String?, head: String? = "en", confirmed: Boolean = true,
+            config: SpeakConfig = settings, missingModel: String? = null,
+        ): RecognitionChoice? {
+            var selection: RecognitionChoice? = null
+            val selected = IllegalStateException("Selected model")
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> confirmed }) { model, language ->
+                selection = RecognitionChoice(model, language)
+                throw selected
+            }
+            try {
+                recognition.finish(config, null, false, audio, bounds, verifyModel = {},
+                    detectLanguage = { window ->
+                        if (window.contentEquals(audio)) "pl" else {
+                            assertTrue(window.all { it == 0f || kotlin.math.abs(it) == 0.2f },
+                                "The retry must exclude the first phrase")
+                            tail
+                        }
+                    }, previewLanguage = head, retireLiveCleanup = {})
+                error("Expected a route selection or rejection")
+            } catch (error: MissingLanguageRouteException) {
+                assertEquals(missingModel, error.configuredModelId)
+                assertNull(selection)
+            } catch (error: IllegalStateException) {
+                if (selection == null || error.message != selected.message) throw error
+            }
+            return selection
+        }
+
+        assertEquals(RecognitionChoice(fallback, null), choose("cs"))
+        assertNull(choose("sk"))
+        assertNull(choose("en"))
+        assertNull(choose("cs", head = null))
+        assertNull(choose("cs", confirmed = false))
+        assertNull(choose("cs", config = settings.copy(routingFallbackOnLanguageChange = false)))
+        assertTrue(czechMarker.delete())
+        assertNull(choose("cs", missingModel = czech.id))
+    }
+
     @Test fun checksTheEndingWhenTheFinalOpeningRecoversAMissedPreviewRoute() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))

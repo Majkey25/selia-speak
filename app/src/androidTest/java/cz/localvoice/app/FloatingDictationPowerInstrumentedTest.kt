@@ -57,6 +57,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -3308,19 +3309,35 @@ class FloatingDictationPowerInstrumentedTest {
                 for (index in indices) this[index] *= gain
             }
             val retryTail = auditArguments.getString("tailRetryWithoutPreview") == "true"
-            if (retryTail || auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
-                val input = if (retryTail) english + FloatArray(rate / 2) + czech
-                else english.copyOf(rate * 2) + FloatArray(rate * 12 / 10) + czech
+            val retryShort = auditArguments.getString("shortUnassignedHandoff") == "true"
+            if (retryTail || retryShort || auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
+                val ending = if (retryShort) {
+                    pinnedFixture(context, "short-czech-endings/cs-7782946467346578194.wav",
+                        "4c73000510f8b84592b156b7103a88e8d6ab99899fb55064950bdb5a52cdc452").apply {
+                        val gain = minOf(CZECH_LOOPBACK_GAIN, 0.75f / maxOf(::abs))
+                        for (index in indices) this[index] *= gain
+                    }
+                } else czech
+                val input = if (retryTail || retryShort) english + FloatArray(rate / 2) + ending
+                else english.copyOf(rate * 2) + FloatArray(rate * 12 / 10) + ending
                 val since = System.currentTimeMillis()
-                val englishOpening = if (retryTail) LOOPBACK_ENGLISH_REFERENCE else "ask not what your country can do for you"
-                val reference = "$englishOpening $czechReference"
+                val englishOpening = if (retryTail || retryShort) LOOPBACK_ENGLISH_REFERENCE else "ask not what your country can do for you"
+                val czechEnding = if (retryShort) "vnitrozemské vodní toky mohou být zajímavým místem kam vyrazit na dovolenou"
+                    else czechReference
+                val endingWords = if (retryShort) "vyrazit na dovolenou" else "rozhodnutí soudu"
+                val reference = "$englishOpening $czechEnding"
                 val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 var committed: String? = null
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, captured -> batch.complete(choice to captured) }
                 try {
-                    record(if (retryTail) "tail_retry_en_to_cs" else "early_en_to_cs_without_preview", input, stopLabel, matches = {
-                        it.trim().startsWith(englishOpening) && it.trim().endsWith("rozhodnutí soudu") &&
+                    val id = when {
+                        retryShort -> "short_unassigned_en_to_cs"
+                        retryTail -> "tail_retry_en_to_cs"
+                        else -> "early_en_to_cs_without_preview"
+                    }
+                    record(id, input, stopLabel, matches = {
+                        it.trim().startsWith(englishOpening) && it.trim().endsWith(endingWords) &&
                             wordEdits(reference, it.trim()) <= 3
                     }, previewExpected = false, expectedPreviewWords = "", routedReference = reference,
                         onCommittedWords = { committed = it },
@@ -3333,7 +3350,7 @@ class FloatingDictationPowerInstrumentedTest {
                 if (retryTail) {
                     automation.awaitRoutingLog(since, "final detector language=en")
                     automation.awaitRoutingLog(since, "late route retry language=cs", matchPrefix = true)
-                } else if (!config.routingAutomaticFallback) {
+                } else if (!retryShort && !config.routingAutomaticFallback) {
                     automation.awaitRoutingLog(since, "final detector language=cs")
                 }
                 check(routedMismatches.isEmpty()) { "Early language change mismatches: $routedMismatches" }
@@ -3343,9 +3360,9 @@ class FloatingDictationPowerInstrumentedTest {
                     val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { captured }
                     check(checkNotNull(replay.result).text.wordsOnly() == committed)
                 }
-                if (retryTail) {
+                if (retryTail || retryShort) {
                     val englishReference = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
-                    record("tail_retry_only_en", english + gap + english + gap + english, stopLabel,
+                    record("ending_retry_only_en", english + gap + english + gap + english, stopLabel,
                         matches = { it.trim() == englishReference }, previewExpected = false, expectedPreviewWords = "",
                         routedReference = englishReference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
                     check(routedMismatches.isEmpty()) { "English route changed: $routedMismatches" }
@@ -3381,7 +3398,8 @@ class FloatingDictationPowerInstrumentedTest {
         suspend fun recordReverseHandoff() {
             if (auditArguments.getString("lateHandoffWithoutPreview") == "true" ||
                 auditArguments.getString("earlyHandoffWithoutPreview") == "true" ||
-                auditArguments.getString("tailRetryWithoutPreview") == "true") {
+                auditArguments.getString("tailRetryWithoutPreview") == "true" ||
+                auditArguments.getString("shortUnassignedHandoff") == "true") {
                 recordUnpreviewedHandoffs()
                 return
             }
