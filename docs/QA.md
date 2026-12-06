@@ -3230,6 +3230,41 @@ without an early hint. Add `-e routedPcmReplay true` to use the digital
 inputs. For Czech-only controls, also stage `files/parakeet-cs.wav` and
 set `-e bilingualEndingCzechOnly true`.
 
+#### Recovering an empty Czech clause with live preview off
+
+When both languages and the complete ending are confirmed, Selia can
+retry an empty final Orukeet clause using the configured Czech
+FastConformer model. The range of the empty clause must exactly match
+the confirmed ending. The recognizers run in sequence. Routing
+preparation carries the retry to Stop when the captured audio and
+settings still match.
+
+In an offline Huawei YAL-L21 test with live preview off, public
+fixtures played through the speaker into the microphone. Both
+languages were confirmed and Orukeet selected. The first take inserted
+all 34 English words and omitted the eight-word Czech ending. In the
+follow-up, FastConformer recovered five of the eight words and retained
+all 34 English words. The empty clause and confirmed ending both
+covered samples `154240..202879`. A separate FastConformer decode of
+those same samples matched the actual editor text. Undo restored the
+text and caret. Stop to editor ready was 6.969 s for the follow-up.
+The English-with-noise control retained Zipformer and all 34 words.
+The phone was connected to USB.
+
+A JVM regression checks that preparation retains the complete Czech
+retry span. The digital routing probe retained all 30 earlier route
+decisions. An experimental earlier-pause recheck improved a separate
+shifted microphone take from eight to five word edits on the same
+capture. Independent speech confirmation failed in the additional
+samples, so the recheck stayed experimental.
+
+Use the [short complete ending setup](#complete-short-czech-endings-after-english).
+Set `completeShortEndingEditor` to `cs-6672510053332439564.wav` and
+enable `completeShortEndingTrimmedTail`, `completeShortEndingAuditPause`
+and `handoffPreviewDisabled`. Add `-e completeShortEndingRescue true`
+to require an empty final clause and verify the recovered text. A take
+without the empty clause fails this assertion.
+
 #### Finding the pause before an unassigned ending
 
 The final language window can start inside a Czech phrase. Its label may

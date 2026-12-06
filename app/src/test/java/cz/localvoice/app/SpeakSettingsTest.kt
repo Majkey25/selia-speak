@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.json.JSONObject
 import org.junit.Before
@@ -553,6 +554,24 @@ class SpeakSettingsTest {
         assertEquals(english, choose(streaming = false, "sk", null))
         assertEquals(english, choose(streaming = false, "en", null))
         assertEquals(english, choose(streaming = true, "cs", null))
+
+        val speech = CapturedSpeech(audio, bounds)
+        val opening = audio.copyOfRange(bounds.routingStart, bounds.routingStart + ROUTING_FINAL_SAMPLES)
+        val prepared = DictationRecognition(context, confirmTailSpeech = { _, _ -> true }).prepareRoutedOrukeet(
+            config, candidate = null, awaitWindow = { opening },
+            verifyModel = { error("Recognition opens at Stop") },
+            detectLanguage = { window -> if (window.any { it == 0.1f }) "en" else "cs" },
+            verifyCandidate = { error("There is no provisional candidate") },
+            finalAudio = { speech },
+        )
+        val handoff = checkNotNull(prepared?.confirmedSwitch)
+        assertSame(speech, handoff.speech)
+        assertEquals(RecognitionChoice(fallback, null), handoff.route.choice)
+        val (retryChoice, retrySpan) = checkNotNull(handoff.route.retryEnding)
+        assertEquals(czech, retryChoice.model.id)
+        assertEquals("cs", retryChoice.language)
+        assertTrue(retrySpan.first <= 9 * rate)
+        assertEquals(bounds.audio.last, retrySpan.last)
     }
 
     @Test fun anUnassignedTailCanOmitTheStartOfASecondLanguage() = runBlocking<Unit> {

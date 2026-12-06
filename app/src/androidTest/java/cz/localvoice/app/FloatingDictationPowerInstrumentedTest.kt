@@ -3348,11 +3348,13 @@ class FloatingDictationPowerInstrumentedTest {
                 val playback = openingAudio + FloatArray(ending.samples.size) { ending.samples[it] * gain }
                 val reference = "$opening ${ending.reference.joinToString(" ")}"
                 val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
-                if (compareLiveProof) {
+                if (compareLiveProof || requireRescue && !config.livePreview) {
                     val seed = kotlin.random.Random(42)
                     val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
-                    record("matching_live_english_noise", english + separation + english + FloatArray(4 * rate) + noise, stopLabel,
+                    val noiseCase = if (compareLiveProof) "matching_live_english_noise" else "short_ending_english_noise"
+                    record(noiseCase, english + separation + english + FloatArray(4 * rate) + noise, stopLabel,
                         matches = { " country can do for you " in it }, matchesFinal = { it.trim() == opening },
+                        previewExpected = config.livePreview,
                         routedReference = opening, routingLogAfterEnd = "final model=${config.routes.getValue("en")} language=en")
                     check(routedMismatches.isEmpty()) { "English with trailing noise changed routes or words" }
                 }

@@ -401,7 +401,10 @@ internal class DictationRecognition(
                     checkLaterLanguage(config, choice, previewLanguage, speech, start until start + window.size, detectLanguage)
                 } else FinalRoute(choice)
                 return SessionRecognition(finalRoute.choice, null, window.size, splitAt = finalRoute.splitAt,
-                    recoverParakeetEdge = finalRoute.recoverParakeetEdge)
+                    recoverParakeetEdge = finalRoute.recoverParakeetEdge,
+                    confirmedSwitch = finalRoute.takeIf { it.retryEnding != null }?.let {
+                        ConfirmedSwitch(it, speech, config, previewLanguage)
+                    })
             }
             if (choice.model == rejectedCandidate || !checkCandidate(choice.model)) return null
             return transcribe(FinalRoute(choice), verifyModel) { recognizer ->
@@ -580,6 +583,11 @@ internal class DictationRecognition(
             // Optional routing probes can fall back if the open model leaves too little memory.
             if (detectorFailed) return streamingPreview
             return streamingPreview.copy(confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
+        }
+        if (route.retryEnding != null) {
+            // Stop can retry the empty ending only after the prepared recognizer releases its native slot.
+            return SessionRecognition(choice, null, contextSamples,
+                confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
         }
         if (choice.model != recognizer.spec) {
             if (measure) Log.d("SeliaSpeakRouting", "final model switch from=${recognizer.spec.id} to=${choice.model.id} " +
@@ -848,9 +856,9 @@ internal class DictationRecognition(
             if (BuildConfig.DEBUG && liveEnding != null) {
                 Log.d("SeliaSpeakRouting", "confirmed late route from matching live samples language=$after")
             }
-            // Live evidence confirms the language. Retry only the complete empty clause.
+            // Offline retries require confirmation over the complete ending, not a reused suffix.
             val retry = ModelCatalog.byId(config.routes[after])
-                ?.takeIf { streamedOpening && it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID }
+                ?.takeIf { it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && (streamedOpening || reused == null) }
                 ?.takeIf { liveEnding == null || liveEnding.span.first in ending.audio && liveEnding.span.last in ending.audio }
                 ?.let { RecognitionChoice(it, after) to ending.audio }
             if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second)
