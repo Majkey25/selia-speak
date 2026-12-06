@@ -10240,6 +10240,69 @@ inserted all 17 normalized words after `Before`, and restored the field
 and caret with Undo. The original APKs, preference file hashes,
 accessibility settings, Wi-Fi and media volume matched after restoration.
 
+#### Preview 104 microphone routing and keyboard CPU on Huawei
+
+Two acoustic runs used the Preview 104 app source on Huawei YAL-L21 with
+USB connected, Gboard open, and no active default network. The test played
+the pinned English and Czech clips through the phone speaker at volume
+10/15 and recorded them with the hardware microphone. Recent verification
+was primed for both runs. The Czech recordings were separate microphone
+takes of the same fixture.
+
+With FastConformer assigned to Czech, run
+`b38cff09-dc44-4b3f-bc6a-700fa32aa5a0` passed all fourteen stages. The four
+English recordings matched all 17 words each. Both Czech recordings matched
+all 11 words. The four routed takes selected the assigned Zipformer or
+FastConformer model, and Undo restored the text and caret after all six
+insertions. Android recorded zero sent and received bytes for the app UID.
+
+| Workload, 20 s each | Process CPU, rounds 1 / 2 | Stop to accepted editor text, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Dictation paused, keyboard open | 169 / 100 ms | |
+| Dictation ready, keyboard open | 141 / 110 ms | |
+| English playback only | 158 / 111 ms | |
+| Direct English, Zipformer | 3,759 / 3,592 ms | 568 / 506 ms |
+| Routed English, Zipformer | 3,882 / 3,880 ms | 882 / 845 ms |
+| Czech playback only | 130 / 149 ms | |
+| Routed Czech, FastConformer | 3,763 / 3,885 ms | 1,029 / 1,127 ms |
+
+With Orukeet assigned to Czech, run
+`93f5ad8a-2d4d-4d35-a276-5e08db7f111e` recorded seven complete stages. The
+first Czech take took 8,588 ms of process CPU in its 20-second stage and
+1,946 ms from Stop to insertion, with one edit in 11 words. On the second
+take, the short preview window labeled the speech `ja`. The longer preview
+and Stop checks recovered `cs` and selected Orukeet. The insertion had two
+edits in 11 words, including the final word, above the one-edit limit. The
+run recorded `event=invalid` and has no complete second round for comparison.
+
+A separate focused audit replayed the same three new microphone captures
+through the recognizers after each editor insertion. Orukeet reproduced
+the inserted words with three, one, and one edits. Starting 20 ms earlier
+reduced the first take to one edit but changed the previously correct last
+word on both other takes. Full-recording Orukeet had one, two, and one edits.
+FastConformer made three, five, and seven edits when given Orukeet's original
+spans. The audit failed the editor criteria. These replays separate the
+decode behavior from differences between microphone takes. FastConformer's
+separate diagnostic used its normal production bounds.
+
+The checker accepted the complete FastConformer report as a USB diagnostic
+with at least 98.0% current coverage. The gauge reported a sampled current
+integral of +8.151 µAh and charge counter change of −9,000 µAh. Those
+measurements disagree while the phone is connected to USB. Process CPU
+includes the test in the app process. Physical battery discharge and gauge
+calibration remain unverified.
+
+Use the [paired bilingual command](#measuring-two-different-language-routes-in-the-same-keyboard-run)
+with `-e powerOverlayRecentVerification true` and
+`-e powerOverlayAssertLocalTraffic true`. Select
+`fastconformer-cs-ctc-int8` or `orukeet-v0-1-0-int8` with
+`powerOverlayCompareCzechModel`.
+For the focused audit, use
+`FloatingDictationPowerInstrumentedTest#routesCzechAndEnglishThroughTheFloatingMicrophone`
+with `-e routedOverlay true -e routedCzechEndingAudit true`,
+`-e routedCzechModel orukeet-v0-1-0-int8`, and
+`-e routedCzechReplayModel fastconformer-cs-ctc-int8`.
+
 ### Automatic fallback for an unmatched language
 
 On the Huawei YAL-L21 with no active network, Whisper Base labeled two Czech
