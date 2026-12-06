@@ -443,16 +443,16 @@ class SpeechModelBenchmarkInstrumentedTest {
     @Test
     fun routesCompleteShortEndingsAfterEnglish() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
-        val digest = arguments.getString("completeShortEndingsSha256")
+        val polishDigest = arguments.getString("polishEndingsSha256")
+        val digest = polishDigest ?: arguments.getString("completeShortEndingsSha256")
         assumeTrue(digest != null)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(context.filesDir, "short-full-routing")
+        val directory = File(context.filesDir, if (polishDigest == null) "short-full-routing" else "polish-routing")
         assertEquals(digest, sha256(File(directory, "cases.tsv")))
-        val counts = listOf("cs", "en", "sk", "sl").associateWith { 6 }
+        val counts = if (polishDigest == null) listOf("cs", "en", "sk", "sl").associateWith { 6 } else mapOf("pl" to 45)
         val cases = loadCases(directory, counts)
         val rate = AudioCapture.SAMPLE_RATE
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
         val gap = FloatArray(rate / 2)
         val shortOpening = arguments.getString("completeShortEndingShortOpening") == "true"
         val opening = english + gap + english +
@@ -470,6 +470,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         checkNotNull(repository.acquireVerified(spec, reuseRecent = false)).use {
             SpeechLanguageDetector(context, spec).use { detector ->
                 detector.prepareVoxLingua()
+                val wrongPolishRoutes = mutableListOf<String>()
                 suspend fun measure(name: String, expected: String, clip: FloatArray, gain: Float) {
                     val tail = FloatArray(clip.size) { clip[it] * gain }
                     val pcm = publicFixturePcm16(opening + tail + gap).normalizedPcm16()
@@ -481,6 +482,15 @@ class SpeechModelBenchmarkInstrumentedTest {
                         throw selected
                     }
                     val checks = mutableListOf<String>()
+                    val scoreChecks = mutableListOf<String>()
+                    if (polishDigest != null) {
+                        check(VoxLinguaDetector.observeScoresForTest == null)
+                        VoxLinguaDetector.observeScoresForTest = { labels, scores, _ ->
+                            val top = scores.indices.sortedByDescending { scores[it] }.take(2)
+                            val monitored = top + listOf("cs", "pl", "sk").map(labels::indexOf)
+                            scoreChecks += monitored.distinct().joinToString(",") { "${labels[it]}:${scores[it]}" }
+                        }
+                    }
                     val started = SystemClock.elapsedRealtime()
                     try {
                         recognition.finish(settings, null, false, pcm, bounds, verifyModel = {}, previewLanguage = "en",
@@ -492,6 +502,8 @@ class SpeechModelBenchmarkInstrumentedTest {
                         check(choice == null && error.configuredModelId == null) { "Unexpected unavailable model for $name" }
                     } catch (error: IllegalStateException) {
                         if (choice == null || error.message != selected.message) throw error
+                    } finally {
+                        if (polishDigest != null) VoxLinguaDetector.observeScoresForTest = null
                     }
                     val routingMs = SystemClock.elapsedRealtime() - started
                     val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
@@ -507,15 +519,28 @@ class SpeechModelBenchmarkInstrumentedTest {
                     Log.i(TAG, "complete_short_ending case=$name expected=$expected gain=$gain " +
                         "clip_samples=${clip.size} checks=${checks.joinToString(",")} model=${choice?.model?.id} " +
                         "route_ms=$routingMs pause_samples=${range?.routingSamples} pause_label=$isolated clean_label=$cleanLabel")
+                    if (polishDigest != null) {
+                        Log.i(TAG, "polish_ending_scores case=$name gain=$gain checks=${scoreChecks.joinToString("|")}")
+                        val selectedModel = choice?.model?.id
+                        if (selectedModel != null && selectedModel != settings.routes["en"]) {
+                            wrongPolishRoutes += "$name @$gain -> $selectedModel"
+                        }
+                    }
                 }
                 for (clip in cases) {
-                    require(clip.samples.size in 2 * rate..9 * rate / 2)
+                    val maximum = if (polishDigest == null) 9 * rate / 2 else 11 * rate / 2
+                    require(clip.samples.size in 2 * rate..maximum)
                     val boosted = minOf(CZECH_LOOPBACK_GAIN, 0.75f / clip.samples.maxOf(::abs))
-                    val gains = if (shortOpening) listOf(10f.pow(-3f / 20f), 1f, boosted) else listOf(1f, boosted)
+                    val gains = if (shortOpening || polishDigest != null) listOf(10f.pow(-3f / 20f), 1f, boosted) else listOf(1f, boosted)
                     for (gain in gains) measure(clip.name, clip.language, clip.samples, gain)
                 }
-                for (seconds in 2..4) {
-                    for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) measure("truncated_${seconds}s", "cs", czech.copyOf(seconds * rate), gain)
+                if (polishDigest == null) {
+                    val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+                    for (seconds in 2..4) {
+                        for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) measure("truncated_${seconds}s", "cs", czech.copyOf(seconds * rate), gain)
+                    }
+                } else {
+                    assertTrue("Unexpected Czech or bilingual model: $wrongPolishRoutes", wrongPolishRoutes.isEmpty())
                 }
             }
         }
@@ -1304,7 +1329,8 @@ class SpeechModelBenchmarkInstrumentedTest {
 
     @Test
     fun comparesRecognizersOnCapturedBilingualEndings() = runBlocking<Unit>(Dispatchers.Default) {
-        val digest = InstrumentationRegistry.getArguments().getString("bilingualEndingAcousticSha256")
+        val arguments = InstrumentationRegistry.getArguments()
+        val digest = arguments.getString("bilingualEndingAcousticSha256")
         assumeTrue("The microphone comparison is opt-in", digest != null)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.filesDir, "short-full-routing")
@@ -1321,11 +1347,17 @@ class SpeechModelBenchmarkInstrumentedTest {
         val caller = coroutineContext
         val repository = ModelRepository(context)
         val detectorModel = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
-        val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
-            .map { checkNotNull(ModelCatalog.byId(it)) }
+        val models = buildList {
+            add(ModelCatalog.ORUKEET_MODEL_ID)
+            add(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
+            if (arguments.getString("bilingualEndingAlternates") == "true") {
+                add(ModelCatalog.PARAKEET_V3_MODEL_ID)
+                add("whisper-small-int8")
+            }
+        }.map { checkNotNull(ModelCatalog.byId(it)) }
         val englishModelId = "zipformer-en-streaming"
         val routeConfig = SpeakConfig(activeModelId = englishModelId, livePreview = false, routingEnabled = true,
-            detectorModelId = detectorModel.id, routes = mapOf("en" to englishModelId, "cs" to models.last().id),
+            detectorModelId = detectorModel.id, routes = mapOf("en" to englishModelId, "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID),
             routingFallbackModelId = models.first().id, routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
         data class Input(val case: BenchmarkCase, val source: String, val speech: CapturedSpeech, val pause: Int, val tail: SpeechGate.Bounds)
 
@@ -1392,17 +1424,23 @@ class SpeechModelBenchmarkInstrumentedTest {
             for (model in models) {
                 files.verify(model)
                 val orukeet = model.id == ModelCatalog.ORUKEET_MODEL_ID
+                val openStart = SystemClock.elapsedRealtime()
                 LocalRecognizer(context, model, "cs".takeIf { model.manualLanguage }).use { recognizer ->
+                    Log.i(TAG, "bilingual_ending_model model=${model.id} open_ms=${SystemClock.elapsedRealtime() - openStart}")
                     for ((case, source, speech, pause, tail) in inputs) {
                         suspend fun score(variant: String, whole: Boolean = false, decode: suspend () -> List<String>) {
                             val started = SystemClock.elapsedRealtimeNanos()
+                            val cpuStart = android.os.Process.getElapsedCpuTime()
                             val words = decode()
+                            val cpuMs = android.os.Process.getElapsedCpuTime() - cpuStart
                             val elapsedUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
                             val reference = if (whole) openingWords + case.reference else case.reference
+                            val edits = align(reference, words)
                             Log.i(TAG, "bilingual_ending_decode fixture=${case.name} source=$source model=${model.id} " +
-                                "variant=$variant errors=${align(reference, words).total} words=${reference.size} emitted=${words.size} " +
+                                "variant=$variant errors=${edits.total} words=${reference.size} emitted=${words.size} " +
+                                "correct=${reference.size - edits.substitutions - edits.deletions} " +
                                 "opening_exact=${whole && words.take(openingWords.size) == openingWords} " +
-                                "last_exact=${words.lastOrNull() == reference.last()} decode_us=$elapsedUs")
+                                "last_exact=${words.lastOrNull() == reference.last()} decode_us=$elapsedUs cpu_ms=$cpuMs")
                         }
                         suspend fun decode(samples: FloatArray, span: IntRange): List<String> =
                             recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = span).text.normalizedWords()

@@ -3148,6 +3148,48 @@ used media volume 10/15.
 adb -s DEVICE shell am instrument -w -e bilingualEndingAcousticSha256 289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesRecognizersOnCapturedBilingualEndings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Four local decoders on matched Czech microphone audio
+
+The Preview 110 source was also measured with Parakeet TDT v3 and Whisper
+Small added to the same probe. Each model saw the same post-pause
+samples for each source and fixture. Whisper Small and FastConformer
+used a Czech hint. Orukeet and Parakeet used automatic recognition.
+
+| Model | Digital word edits out of 51 | Microphone word edits out of 51 | Median microphone decode wall time | Median microphone process CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Orukeet | 17 | 21 | 408 ms | 842 ms |
+| FastConformer Czech | 16 | 18 | 53 ms | 108 ms |
+| Parakeet TDT v3 | 18 | 26 | 759 ms | 759 ms |
+| Whisper Small | 30 | 32 | 5,553 ms | 5,553 ms |
+
+These are warmed ending decodes from one run, using fixed model order.
+The times exclude model verification, loading and editor insertion.
+Process CPU includes other threads in the app process. On the difficult
+`cs-3881166977906690356.wav` microphone capture, FastConformer and Whisper
+Small each matched one of six words. Orukeet and Parakeet matched zero.
+Whisper Small matched two words on the digital input. All four models
+still had errors on that utterance.
+
+Combining the separate Orukeet opening with FastConformer kept all
+34 English words and gave 18 edits across the 255 microphone reference
+words. Whole-recording Orukeet gave 22. Two individual Czech endings
+each gained an edit with FastConformer. The evidence supports keeping
+the current production decoder selection while measuring more speakers.
+
+With live preview off and a known English opening, the final selector
+chose Orukeet for five of six digital inputs and three of six microphone
+captures. In the new `cs-17601571562489382698.wav` microphone take, even
+the diagnostic full post-pause window read Slovak. In the
+`cs-6672510053332439564.wav` take, the narrow window was below the two-second
+minimum and failed the speech check. The same fixture can route
+differently across acoustic takes.
+
+To reproduce the comparison, stage the base fixtures and models as
+above, with Parakeet TDT v3 and Whisper Small also installed. Run the same
+command with `-e bilingualEndingAlternates true`. The app uses the same
+Whisper Small model files for ASR and language detection. The benchmark
+uses the ASR catalog entry.
+
 #### Finding the pause before an unassigned ending
 
 The final language window can start inside a Czech phrase. Its label may
@@ -3194,6 +3236,43 @@ Use the [complete short ending probe](#complete-short-czech-endings-after-englis
 with `-e completeShortEndingShortOpening true` for the two-phrase input.
 The editor replay accepts the same flag with
 `-e completeShortEndingEditor cs-17601571562489382698.wav`.
+
+#### Polish endings outside the configured routes
+
+The Preview 110 routing code retained English Zipformer in all 270
+digital variants on the offline Huawei. The set used 45 Polish test
+recordings covering 32 sentences, three playback gains, and both English
+openings from the preceding probe. Automatic fallback for unassigned
+languages was disabled. The Polish test stops when production routing
+selects the final recognizer. It records that decision and the detector
+scores for each window that contributed to it.
+
+The closest Czech score in an ending window was 4.50 score units behind
+the winning label, Slovenian. These controls check Polish readings that
+the detector clearly ranked away from Czech. Near-tie decisions and
+Polish-to-editor transcription remain unverified.
+
+The Polish corpus comes from the FLEURS Polish test split at
+`70bb2e84b976b7e960aa89f1c648e09c59f894dd`. Use the
+[test metadata](https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/pl_pl/test.tsv)
+and [audio archive](https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/pl_pl/audio/test.tar.gz).
+Their SHA-256 digests are
+`e7fe94fab2b204a863153a1ac1590606c2ee966c58e57b2778d9afe36206c521`
+and `dad5fa1600b6c283b57af9b4c80aa8ddf29ed79393bfb7e7221914224ab9b638`.
+Keep every row whose sixth field is 32,000 to 88,000 samples inclusive.
+Sort by SHA-256 of the ASCII WAV filename. Convert each source with FFmpeg
+9.0.2 using `-ar 16000 -ac 1 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact`
+and prefix the output names with `pl-`. Use the same tab-separated manifest
+format as the other corpora, with the NFC lowercase fourth metadata field
+as the reference and an LF after every row. Stage it in
+`files/polish-routing`, alongside `files/parakeet-en.wav`.
+Use the same installed models as in the preceding routing probe.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e polishEndingsSha256 d20e0c36ac3cf35aabe69eb67cb8f2003d9e68873e24db0fb6acf578a0f34ec3 -e completeShortEndingShortOpening true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#routesCompleteShortEndingsAfterEnglish' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Omit `completeShortEndingShortOpening` for the three-phrase opening.
 
 #### CPU work during mixed-language Stop
 
@@ -9664,6 +9743,8 @@ uv run --python 3.12 --no-project python scripts/qa/check_power_report.py .refer
 The checker verifies a single run, the two complete stage orders, the
 discharging state at each boundary, usable current telemetry per stage,
 and the expected transcript, model verification, route and Undo evidence.
+It rejects current coverage longer than the reported sample count can
+support under the sampler's gap limit.
 It also checks that each reported mean current and integral can come from
 the same weighted sum after both values are rounded.
 It requires exact English words and allows at most one Czech word edit.
