@@ -2927,6 +2927,33 @@ expected Orukeet assertion. The logged labels alone cannot identify
 which speech confirmation rejected that take. Both original APKs and
 the phone settings were restored.
 
+Four follow-up acoustic captures used the same speaker level and fixture
+with debug diagnostics. In one capture, the live two-second Czech window
+passed Silero, but the Czech-labeled ending checked at Stop did not.
+Zipformer committed all 34 English words and a garbled ending, with
+eight edits across 42 reference words. In the other three captures,
+Silero confirmed both sides of the pause and Stop selected Orukeet.
+The editor still had five to eight edits.
+
+Two of those Orukeet captures were decoded again from the same
+in-memory microphone samples. Each decoder received the same interval
+from the detected pause to the end of the decode bounds.
+
+| Decoder | Czech edits in capture 1 | Czech edits in capture 2 |
+| --- | ---: | ---: |
+| Orukeet | 5/8 | 8/8 (empty) |
+| FastConformer Czech | 3/8 | 3/8 |
+| Parakeet TDT v3 | 5/8 | 5/8 |
+
+Orukeet's separate English decode matched all 34 words in both captures.
+The production editor output in capture 2 contained only the English
+opening. Undo restored the text and caret. Stop to editor ready took
+6.368 s and 6.300 s in these captures. These results isolate a decoder
+failure after a successful language switch. The two captures share one
+utterance. The wider digital comparison below still favors Orukeet
+overall. Decoder selection stayed unchanged. The runs used USB power,
+and the original packages and phone settings were restored after testing.
+
 Use the [short complete ending setup](#complete-short-czech-endings-after-english).
 Set `completeShortEndingEditor` to `cs-6672510053332439564.wav` and add
 `-e completeShortEndingTrimmedTail true`. Keep `routedPcmReplay` enabled
