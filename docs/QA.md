@@ -3075,6 +3075,57 @@ Decoding the two sides independently with Orukeet gave the same total word
 edits as whole-recording Orukeet on these samples. The runtime retry remains
 experimental pending an improvement to the inserted transcript.
 
+#### Comparing decoders on the same captured Czech endings
+
+On an offline, USB-powered Huawei YAL-L21, the test played two copies of
+the 17-word English phrase followed by each of the six complete Czech
+FLEURS utterances at −3 dB. The gap between languages was 690 ms. Each
+variant used the same microphone PCM or its matching digital input.
+The test located the transition within 500 ms of its estimated midpoint.
+Recordings stayed in memory. The log contains fixture names, counts,
+language labels, selected models and timings.
+
+| Decode variant | Digital word edits | Microphone word edits |
+| --- | ---: | ---: |
+| Whole Orukeet | 16/255 | 25/255 |
+| Separate Orukeet decodes across the pause | 15/255 | 21/255 |
+| Orukeet opening, FastConformer Czech ending | 16/255 | 16/255 |
+| Orukeet ending from the pause | 17/51 | 22/51 |
+| Same Orukeet ending with up to 6 dB gain | 16/51 | 24/51 |
+| Speech-gated Orukeet ending | 20/51 | 30/51 |
+| FastConformer ending from the pause | 16/51 | 16/51 |
+| Speech-gated FastConformer ending | 19/51 | 23/51 |
+
+All three full-recording variants preserved the 34 English words on all
+12 inputs. On the six microphone captures, the two-model decode improved
+four endings and added one edit each to two endings. The digital total
+was unchanged, with two regressions. For the same microphone ranges from
+the pause, median warmed decode time was 401 ms for Orukeet and 53 ms for
+FastConformer. Model verification, opening and editor insertion are
+outside those timings. The two-model timing in the log covers the Czech
+decode only. The comparison leaves the production decoder policy unchanged.
+
+The test also called the final route selector with a known English opening
+and live preview off. It stopped before opening the selected model. Four
+of six utterances reached Orukeet in each input mode. The same two remained
+on English Zipformer. For `cs-17601571562489382698.wav`, VoxLingua labeled
+the eligible narrow ending Slovak and the full post-pause utterance Czech
+in both input modes. Silero confirmed speech in both ranges. For
+`cs-3881166977906690356.wav`, the full post-pause label remained unassigned
+in both input modes. This isolates a repeatable route miss and a separate
+ambiguous label. It does not measure live editor behavior or false switches
+on Slovak and Slovenian.
+
+Stage the same 24-case manifest and WAVs as for the
+[complete short ending probe](#complete-short-czech-endings-after-english).
+Stage `files/parakeet-en.wav`, install the four models listed there, and
+grant microphone permission. Use the built-in speaker. The recorded run
+used media volume 10/15.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e bilingualEndingAcousticSha256 289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesRecognizersOnCapturedBilingualEndings' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### CPU work during mixed-language Stop
 
 [Sherpa's CPU provider options](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/session.cc)
