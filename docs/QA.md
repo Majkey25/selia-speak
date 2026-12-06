@@ -11848,6 +11848,33 @@ adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationLanguag
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I SeliaSpeakRouting:D '*:S' | Select-String 'web_dictation|final model='
 ```
 
+#### Selecting speech models with one WebView open
+
+On the offline USB-powered Huawei YAL-L21, the Models screen selected
+Orukeet, then Zipformer English, then Orukeet again. After each selection
+the test returned to the same typed field in the external WebView. A
+counter on the page confirmed that the document survived both returns.
+The pinned English clip played through the phone speaker into the
+microphone. Each of the three dictations verified only the selected ASR
+model and inserted all 17 reference words at the caret. Undo restored
+`Before After` and selection `7..7` each time. A fresh DOM check after
+each Undo confirmed the original value and markup.
+
+The native editor control repeated the same three selections with the
+caret immediately after `Before`. All three insertions included the
+separating space and all 17 words. Undo restored the text and caret.
+On the same build, the existing English routing controls for the
+formatted editor and `textarea` each offered all 17 words for Copy,
+preserved the DOM, and hid the microphone in a password field. Stop to
+the Copy dialog took 3.104 s and 3.014 s respectively.
+
+Use the fixtures and device setup above. This variant uses direct model
+selection with automatic language routing and contextual cleanup off.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e manualModelsExternal true -e manualModelsMicrophone true -e manualModelsWebInput true -e class 'cz.localvoice.app.DashboardInstrumentedTest#manualModelSelectionsDictateIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### External speaker path calibration
 
 The Huawei was on USB with no active network and its media stream at zero.

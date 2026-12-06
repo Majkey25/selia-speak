@@ -17,6 +17,7 @@ class ExternalEditorActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
+        if (intent?.getBooleanExtra(BACKGROUND_FIXTURE, false) == true) moveTaskToBack(true)
         if (intent?.getBooleanExtra("run_idle_text_keyboard", false) == true) typingBenchmarkButton?.performClick()
     }
 
@@ -125,9 +126,13 @@ class ExternalEditorActivity : Activity() {
                         editor.setSelectionRange(7, 7);
                     }
                 }, {once: true});
+                let inspections = 0;
                 document.getElementById('inspect').addEventListener('click', () => {
+                    inspections++;
                     document.getElementById('status').textContent =
-                        originalMarkup === editor.innerHTML && originalText === value() ? 'Fixture unchanged' : 'Fixture changed';
+                        originalMarkup === editor.innerHTML && originalText === value()
+                            ? 'Fixture unchanged' + (inspections === 1 ? '' : ' ' + inspections)
+                            : 'Fixture changed';
                 });
             </script>
         """, "text/html", "UTF-8", null)
@@ -137,6 +142,7 @@ class ExternalEditorActivity : Activity() {
         const val WEB_EDITOR_KIND = "web_editor_kind"
         const val APPEND_TO_WORD = "append_to_word"
         const val CLOSE_FIXTURE = "close_fixture"
+        const val BACKGROUND_FIXTURE = "background_fixture"
         const val DEFER_CLEANED_TEXT = "defer_cleaned_text"
         const val CLEANED_TEXT_PENDING = "Cleaned text pending"
         const val CLEANED_TEXT_RELEASED = "Cleaned text released"

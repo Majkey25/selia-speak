@@ -329,28 +329,9 @@ class FloatingDictationPowerInstrumentedTest {
             info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             automation.serviceInfo = info
             context.startActivity(editor)
-            // Chromium's accessibility provider does not implement search by text.
-            fun nodes(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
-                yield(root)
-                for (index in 0 until root.childCount) root.getChild(index)?.let { yieldAll(nodes(it)) }
-            }
-            suspend fun fixtureNode(
-                label: String,
-                matches: (AccessibilityNodeInfo) -> Boolean = { it.text?.toString() == label || it.contentDescription?.toString() == label },
-            ): AccessibilityNodeInfo = checkNotNull(withTimeoutOrNull(10_000) {
-                var match: AccessibilityNodeInfo?
-                do {
-                    match = automation.windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
-                        .mapNotNull { it.root }.filter { it.packageName?.toString() == owner }
-                        .flatMap(::nodes)
-                        .firstOrNull { it.isVisibleToUser && matches(it) }
-                    if (match == null) delay(100)
-                } while (match == null)
-                match
-            }) { "The external WebView did not expose $label" }
             Log.i("SeliaSpeakQA", "web_dictation stage=waiting_for_service")
             withTimeout(120_000) { ServiceConnection.connected.first { it } }
-            automation.tap(fixtureNode("the editable field") { it.isEditable && !it.isPassword })
+            automation.tap(automation.awaitWebFixtureNode(owner, "the editable field") { it.isEditable && !it.isPassword })
             fun restored(node: AccessibilityNodeInfo) = node.text?.toString() == "Before After" &&
                 node.textSelectionStart == 7 && node.textSelectionEnd == 7
             val button = automation.awaitControl(ready, editorOwner = owner, editorId = null, editorMatches = ::restored)
@@ -432,13 +413,13 @@ class FloatingDictationPowerInstrumentedTest {
                 else -> LOOPBACK_ENGLISH_REFERENCE
             }
             val edits = wordEdits(reference, words)
-            automation.tap(fixtureNode("Check fixture"))
-            fixtureNode("Fixture unchanged")
-            automation.tap(fixtureNode("the editable field") { it.isEditable && !it.isPassword })
+            automation.tap(automation.awaitWebFixtureNode(owner, "Check fixture"))
+            automation.awaitWebFixtureNode(owner, "Fixture unchanged")
+            automation.tap(automation.awaitWebFixtureNode(owner, "the editable field") { it.isEditable && !it.isPassword })
             automation.awaitControl(ready, editorOwner = owner, editorId = null, editorMatches = {
                 !it.isPassword && it.text?.toString() == "Before After"
             })
-            automation.tap(fixtureNode("the password field") { it.isPassword })
+            automation.tap(automation.awaitWebFixtureNode(owner, "the password field") { it.isPassword })
             automation.awaitHiddenControl(owner, editorIsPassword = true, editorId = null)
             Log.i("SeliaSpeakQA", "web_dictation language=$language editor=$kind edits=$edits preview_ms=$previewMs " +
                 "stop_ms=${resultAt - stopped} copy_only=$copyOnly preserved=true password_blocked=true")
@@ -4552,6 +4533,26 @@ class FloatingDictationPowerInstrumentedTest {
         check(performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The floating control rejected the click" }
     }
 }
+
+internal suspend fun UiAutomation.awaitWebFixtureNode(
+    owner: String,
+    label: String,
+    matches: (AccessibilityNodeInfo) -> Boolean = { it.text?.toString() == label || it.contentDescription?.toString() == label },
+): AccessibilityNodeInfo = checkNotNull(withTimeoutOrNull(10_000) {
+    // Chromium's accessibility provider does not implement search by text.
+    fun nodes(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+        yield(root)
+        for (index in 0 until root.childCount) root.getChild(index)?.let { yieldAll(nodes(it)) }
+    }
+    var match: AccessibilityNodeInfo?
+    do {
+        match = windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
+            .mapNotNull { it.root }.filter { it.packageName?.toString() == owner }
+            .flatMap(::nodes).firstOrNull { it.isVisibleToUser && matches(it) }
+        if (match == null) delay(100)
+    } while (match == null)
+    match
+}) { "The external WebView did not expose $label" }
 
 internal suspend fun UiAutomation.awaitControl(
     label: String,

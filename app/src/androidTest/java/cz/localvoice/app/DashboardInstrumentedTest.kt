@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
@@ -226,10 +227,12 @@ class DashboardInstrumentedTest {
         assumeTrue(args.getString("manualModelsExternal") == "true")
         val acoustic = args.getString("manualModelsMicrophone") == "true"
         val afterWord = args.getString("manualModelsAfterWord") == "true"
+        val webInput = args.getString("manualModelsWebInput") == "true"
         val auditOrukeet = args.getString("manualModelsOrukeetAudit") == "true"
         val fromRouting = args.getString("manualModelsFromRouting") == "true"
         require(!auditOrukeet || acoustic)
         require(!fromRouting || !auditOrukeet)
+        require(!webInput || !afterWord) { "The WebView fixture inserts between two words" }
         val rounds = args.getString("manualModelsAuditRounds", "1").toInt()
         require(rounds in 1..3 && (rounds == 1 || auditOrukeet))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -250,8 +253,15 @@ class DashboardInstrumentedTest {
         val key = SpeakSettings.CONFIGURATION_KEY
         val original = prefs.getString(key, null)
         val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            .putExtra(ExternalEditorActivity.APPEND_TO_WORD, afterWord)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .apply {
+                if (webInput) putExtra(ExternalEditorActivity.WEB_EDITOR_KIND, "input")
+                else putExtra(ExternalEditorActivity.APPEND_TO_WORD, afterWord)
+            }
+        val closeEditor = Intent(editor).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true)
+        val backgroundEditor = Intent(editor).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(ExternalEditorActivity.BACKGROUND_FIXTURE, true)
         val detector = ModelCatalog.VOXLINGUA_MODEL_ID.takeIf { fromRouting }
         val routed = detector?.let {
             check(repository.isInstalled(checkNotNull(ModelCatalog.byId(it)))) { "Install VoxLingua" }
@@ -259,6 +269,7 @@ class DashboardInstrumentedTest {
             SpeakConfig(activeModelId = orukeet, enabled = true, routingEnabled = true, detectorModelId = it,
                 routes = mapOf("cs" to orukeet, "en" to orukeet), routingAutomaticFallback = true)
         }
+        var webOpened = false
         try {
             SpeakSettings.save(context, routed ?: SpeakConfig(activeModelId = models.last().id, language = "en", enabled = true))
             ui.activityRule.scenario.recreate()
@@ -284,7 +295,10 @@ class DashboardInstrumentedTest {
                     val selected = SpeakSettings.load(context)
                     check(selected.enabled && !selected.routingEnabled && !selected.semanticEnabled)
                 }
-                context.startActivity(editor)
+                context.startActivity(Intent(editor).addFlags(
+                    if (webOpened) Intent.FLAG_ACTIVITY_REORDER_TO_FRONT else Intent.FLAG_ACTIVITY_CLEAR_TASK,
+                ))
+                webOpened = webInput
                 val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
                 val info = automation.serviceInfo
                 val flags = info.flags
@@ -294,8 +308,26 @@ class DashboardInstrumentedTest {
                     automation.serviceInfo = info
                     Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service take=${take + 1} model=${model.id}")
                     runBlocking(Dispatchers.Default) {
+                        if (webInput) {
+                            if (take > 0) {
+                                automation.awaitWebFixtureNode(owner, webFixtureCheckResult(take))
+                            }
+                            automation.tap(automation.awaitWebFixtureNode(owner, "the editable field") { it.isEditable && !it.isPassword })
+                            val focused = automation.awaitWebFixtureNode(owner, "the focused editable field") {
+                                it.isEditable && !it.isPassword && it.isFocused
+                            }
+                            check(focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 7)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 7)
+                            })) { "The WebView could not place the caret between the fixture words" }
+                        }
                         exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord,
-                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID, detector.takeIf { restoreRoutes })
+                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID, detector.takeIf { restoreRoutes }, webInput)
+                        if (webInput) {
+                            automation.tap(automation.awaitWebFixtureNode(owner, "Check fixture"))
+                            automation.awaitWebFixtureNode(owner, webFixtureCheckResult(take + 1))
+                            Log.i("SeliaSpeakQA", "manual_web reuse=${take > 0} model=${model.id} dom_restored=true")
+                        }
                     }
                 } catch (failure: ComparisonFailure) {
                     if (!auditOrukeet || rounds == 1) throw failure
@@ -304,12 +336,13 @@ class DashboardInstrumentedTest {
                 } finally {
                     info.flags = flags
                     automation.serviceInfo = info
-                    context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
+                    context.startActivity(if (webInput) backgroundEditor else closeEditor)
                     ui.waitUntil(10_000) { ui.activityRule.scenario.state == Lifecycle.State.RESUMED }
                 }
             }
             MultipleFailureException.assertEmpty(mismatches)
         } finally {
+            if (webOpened) context.startActivity(closeEditor)
             val writes = ui.activity.lifecycleScope.coroutineContext.job
             ui.activityRule.scenario.close()
             runBlocking { writes.join() }
@@ -317,9 +350,12 @@ class DashboardInstrumentedTest {
         }
     }
 
+    private fun webFixtureCheckResult(inspection: Int): String =
+        if (inspection == 1) "Fixture unchanged" else "Fixture unchanged $inspection"
+
     private suspend fun exerciseExternalModel(
         automation: UiAutomation, context: Context, owner: String, model: ModelSpec, audio: FloatArray,
-        acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean, detector: String?,
+        acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean, detector: String?, webInput: Boolean,
     ) {
         val start = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
@@ -327,7 +363,8 @@ class DashboardInstrumentedTest {
         val caret = if (afterWord) original.length else original.indexOf("After")
         fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
             field.textSelectionStart == caret && field.textSelectionEnd == caret
-        val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorMatches = ::restored)
+        val editorId = if (webInput) null else "android:id/custom"
+        val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorId = editorId, editorMatches = ::restored)
         val verified = ConcurrentLinkedQueue<String>()
         val observe: (ModelSpec, Boolean) -> Unit = { spec, _ ->
             if (spec.role == ModelRole.ASR || spec.role == ModelRole.LANGUAGE_DETECTOR) verified.add(spec.id)
@@ -353,17 +390,17 @@ class DashboardInstrumentedTest {
             if (!acoustic) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
             automation.tap(ready)
             val stop = context.getString(R.string.dictation_finish)
-            automation.awaitControl(stop, editorOwner = owner)
+            automation.awaitControl(stop, editorOwner = owner, editorId = editorId)
             if (acoustic) playPublicFixture(audio)
             else withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000) { finished.await() }
-            automation.tap(automation.awaitControl(stop, editorOwner = owner))
-            val revert = automation.awaitControl(undo, editorOwner = owner)
-            val field = checkNotNull(automation.windows.focusedTestEditor(owner))
+            automation.tap(automation.awaitControl(stop, editorOwner = owner, editorId = editorId))
+            val revert = automation.awaitControl(undo, editorOwner = owner, editorId = editorId)
+            val field = checkNotNull(automation.windows.focusedTestEditor(owner, editorId))
             val actual = field.text.toString()
             val selectionStart = field.textSelectionStart
             val selectionEnd = field.textSelectionEnd
             automation.tap(revert)
-            automation.awaitControl(start, editorOwner = owner, editorMatches = ::restored)
+            automation.awaitControl(start, editorOwner = owner, editorId = editorId, editorMatches = ::restored)
             assertTrue("${model.name} must separate the preceding word from dictation: '$actual'", actual.startsWith("Before "))
             val suffix = if (afterWord) "" else " After"
             assertTrue("${model.name} must preserve the text after the caret: '$actual'", actual.endsWith(suffix))
