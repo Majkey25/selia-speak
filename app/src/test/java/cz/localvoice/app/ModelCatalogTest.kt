@@ -173,6 +173,29 @@ class ModelCatalogTest {
     }
 
     @Test
+    fun fastConformerIsFixedCzechAndOnlyAcceptsItsPinnedReleaseFiles() {
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        assertEquals(setOf("cs"), model.languages)
+        assertFalse(model.autoLanguage)
+        assertFalse(model.directLivePreview)
+        val config = SpeakConfig(activeModelId = model.id, language = "cs")
+        val installed = setOf(model.id)
+        assertEquals(RecognitionChoice(model, "cs"), SpeakSettings.selectRecognition(config, null, installed))
+        assertNull(SpeakSettings.automaticFallbackModel(config))
+        assertFailsWith<IllegalArgumentException> {
+            SpeakSettings.selectRecognition(config.copy(language = "en"), null, installed)
+        }
+
+        assertEquals(21_061_633L, model.totalBytes)
+        assertFailsWith<IllegalArgumentException> { model.copy(id = "other-ctc") }
+        val graph = model.files.first()
+        val tokens = model.files.last()
+        assertFailsWith<IllegalArgumentException> { model.copy(files = listOf(graph.copy(url = tokens.url))) }
+        val mutableUrl = graph.url.replaceBeforeLast('/', "https://github.com/Majkey25/selia-speak/releases/latest/download")
+        assertFailsWith<IllegalArgumentException> { model.copy(files = listOf(graph.copy(url = mutableUrl))) }
+    }
+
+    @Test
     fun integrityMetadataRejectsTraversalMutableRevisionsAndInvalidSuffixes() {
         val model = ModelCatalog.asrModels.first()
         assertFailsWith<IllegalArgumentException> { model.copy(id = "../outside") }

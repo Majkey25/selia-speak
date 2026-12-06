@@ -4168,7 +4168,11 @@ class FloatingDictationPowerInstrumentedTest {
         val pcm = captured.samples
         val orukeet = choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
         val ordinarySpan = captured.bounds.audio
-        val span = if (orukeet) orukeetDecodeSpan(captured) else ordinarySpan
+        val span = when {
+            orukeet -> orukeetDecodeSpan(captured)
+            choice.model.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID -> fastConformerDecodeSpan(captured)
+            else -> ordinarySpan
+        }
         val opening = reference.split(' ').take(3).joinToString(" ")
         val early = (span.first - AudioCapture.SAMPLE_RATE / 50).coerceAtLeast(0)
         val paddedTail = pcm.copyOf().apply { fill(0f, fromIndex = span.last + 1) }

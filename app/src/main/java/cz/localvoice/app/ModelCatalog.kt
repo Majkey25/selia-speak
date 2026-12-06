@@ -2,12 +2,15 @@ package cz.localvoice.app
 
 import java.util.Locale
 
-enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN, HORIZON }
+enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, NEMO_CTC, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN, HORIZON }
 
 enum class ModelRole { ASR, LANGUAGE_DETECTOR, SEMANTIC, FORMATTER }
 
 private const val FORMATTER_PACK_URL =
     "https://github.com/Majkey25/selia-speak/releases/download/v0.1.0-preview.27/tokenizer.pack"
+private const val FASTCONFORMER_RELEASE = "https://github.com/Majkey25/selia-speak/releases/download/model-fastconformer-cs-ctc-int8-v1"
+private const val FASTCONFORMER_MODEL_URL = "$FASTCONFORMER_RELEASE/fastconformer-cs-ctc-int8.onnx"
+private const val FASTCONFORMER_TOKENS_URL = "$FASTCONFORMER_RELEASE/fastconformer-cs-ctc-tokens.txt"
 
 data class ModelDecodeSpeed(val secondsPer30Seconds: Double, val device: String, val decodesPerClip: Int = 1) {
     init {
@@ -74,8 +77,14 @@ data class ModelSpec(
             require(it.size in 1..4_000_000_000L && it.sha256.matches(Regex("[a-f0-9]{64}"))) {
                 "Invalid model integrity metadata"
             }
+            val formatterAsset = role == ModelRole.FORMATTER && it.name == "tokenizer.pack" && it.url == FORMATTER_PACK_URL
+            val fastConformerAsset = role == ModelRole.ASR && family == ModelFamily.NEMO_CTC &&
+                id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && (
+                    it.name == "model.onnx" && it.url == FASTCONFORMER_MODEL_URL ||
+                        it.name == "tokens.txt" && it.url == FASTCONFORMER_TOKENS_URL
+                    )
             require(it.url.matches(Regex("https://huggingface\\.co/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/[a-f0-9]{40}/[A-Za-z0-9._/-]+")) ||
-                role == ModelRole.FORMATTER && it.name == "tokenizer.pack" && it.url == FORMATTER_PACK_URL) {
+                formatterAsset || fastConformerAsset) {
                 "Model URL must use a pinned trusted revision"
             }
         }
@@ -89,6 +98,7 @@ data class ModelSpec(
 
 object ModelCatalog {
     internal const val ORUKEET_MODEL_ID = "orukeet-v0-1-0-int8"
+    internal const val FASTCONFORMER_CZECH_MODEL_ID = "fastconformer-cs-ctc-int8"
     internal const val PARAKEET_V2_MODEL_ID = "parakeet-tdt-v2-int8"
     internal const val PARAKEET_V3_MODEL_ID = "parakeet-tdt-v3-int8"
     internal const val VOXLINGUA_MODEL_ID = "voxlingua107-ecapa-int8-lid"
@@ -501,6 +511,19 @@ object ModelCatalog {
                 ),
             ),
             manualLanguage = false,
+        ),
+        ModelSpec(
+            id = FASTCONFORMER_CZECH_MODEL_ID, name = "FastConformer Czech INT8", family = ModelFamily.NEMO_CTC,
+            role = ModelRole.ASR, languages = setOf("cs"), autoLanguage = false, languageIdentification = false,
+            streaming = false, minRamBytes = null,
+            files = listOf(
+                ModelFile("model.onnx", FASTCONFORMER_MODEL_URL, 21_056_971,
+                    "f6abe3ba09694a880d6596f61e6b9ef9424593b9a924603b6a5c616ee2c42cc3"),
+                ModelFile("tokens.txt", FASTCONFORMER_TOKENS_URL, 4_662,
+                    "cbe5c98a0f883e9f381311fcd3c024571f9185b761413330bb4fd99db0ee4bbd"),
+            ),
+            license = "CC-BY-4.0",
+            sourceUrl = "https://huggingface.co/comodoro/stt_cs_fastconformer_ctc_small/tree/48972df9209ab874a6d885cf4845f6c2c8c07dae",
         ),
         ModelSpec(
             id = "omnilingual-300m-int8", name = "Omnilingual ASR 300M INT8", family = ModelFamily.OMNILINGUAL,

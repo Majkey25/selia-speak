@@ -626,6 +626,24 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun keepsFastConformerTextWhenAnOfflineChunkHasOneSampleLeft() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("czechFastConformerChunk") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val repository = ModelRepository(context)
+        val samples = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+            .copyOf(DEFAULT_OFFLINE_CHUNK_SAMPLES + 1)
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, "cs").use { recognizer ->
+                val complete = recognizer.transcribe(samples, splitOrukeetAtPauses = true,
+                    span = 0 until DEFAULT_OFFLINE_CHUNK_SAMPLES)
+                assertTrue(complete.text.isNotBlank())
+                assertEquals(complete, recognizer.transcribe(samples))
+            }
+        }
+    }
+
+    @Test
     fun comparesParakeetV3TrailingAudioOnTheSameCzechSpeech() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetV3Tail") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

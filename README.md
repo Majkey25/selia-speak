@@ -38,7 +38,9 @@ discard that draft.
 The catalog includes multilingual Whisper Tiny/Base/Small INT8, Parakeet TDT
 0.6B v2 and v3 INT8, Orukeet v0.1.0 INT8, Omnilingual CTC 300M, English
 streaming Zipformer and Parakeet Unified, lightweight English Moonshine Tiny,
-and multilingual Nemotron 3.5 ASR Streaming INT8.
+multilingual Nemotron 3.5 ASR Streaming INT8, and FastConformer Czech INT8.
+FastConformer is a 21 MB Czech-only option. It can handle Czech directly or
+through a Czech language route and shows the transcript after Stop.
 Whisper Tiny/Base/Small and VoxLingua107 INT8 are separate language detector
 downloads. Qwen3 0.6B and 1.7B handle text editing. Exact revisions, sizes, hashes,
 languages, and licenses live in [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt).

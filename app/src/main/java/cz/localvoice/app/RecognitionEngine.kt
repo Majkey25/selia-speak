@@ -7,6 +7,7 @@ import androidx.annotation.WorkerThread
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineOmnilingualAsrCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -162,6 +163,17 @@ class LocalRecognizer internal constructor(
                         profile?.delete()
                     }
                 }
+                ModelFamily.NEMO_CTC -> offline = OfflineRecognizer(
+                    config = OfflineRecognizerConfig(
+                        featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
+                        modelConfig = OfflineModelConfig(
+                            nemo = OfflineNemoEncDecCtcModelConfig(model = path("model.onnx")),
+                            tokens = path("tokens.txt"), modelType = "nemo_ctc",
+                            numThreads = minOf(2, Runtime.getRuntime().availableProcessors()),
+                        ),
+                        decodingMethod = "greedy_search",
+                    ),
+                )
                 ModelFamily.MOONSHINE -> offline = OfflineRecognizer(
                     config = OfflineRecognizerConfig(
                         modelConfig = OfflineModelConfig(
@@ -282,7 +294,7 @@ class LocalRecognizer internal constructor(
                     } else null, checkpoint = caller::ensureActive,
                 )
                 spec.family == ModelFamily.PARAKEET -> parakeetRanges(samples, span)
-                else -> AudioChunks.ranges(sampleCount, WHISPER_CHUNK_SAMPLES).asSequence().map { range ->
+                else -> AudioChunks.ranges(sampleCount, DEFAULT_OFFLINE_CHUNK_SAMPLES).asSequence().map { range ->
                     (span.first + range.first)..(span.first + range.last)
                 }
             }
@@ -290,7 +302,11 @@ class LocalRecognizer internal constructor(
                 caller.ensureActive()
                 val stream = recognizer.createStream()
                 try {
-                    stream.acceptWaveform(segment, AudioCapture.SAMPLE_RATE)
+                    // A tiny last CTC chunk needs enough samples for a 25 ms feature window.
+                    val waveform = if (spec.family == ModelFamily.NEMO_CTC && segment.size < NEMO_CTC_FRAME_SAMPLES) {
+                        segment.copyOf(NEMO_CTC_FRAME_SAMPLES)
+                    } else segment
+                    stream.acceptWaveform(waveform, AudioCapture.SAMPLE_RATE)
                     caller.ensureActive()
                     recognizer.decode(stream)
                     caller.ensureActive()
@@ -583,7 +599,6 @@ class LocalRecognizer internal constructor(
         @Volatile internal var observeStreamingResultReadForTest: (() -> Unit)? = null
         const val MAX_TRANSCRIPT_CHARS = 50_000
         private const val MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 900
-        private const val WHISPER_CHUNK_SAMPLES = AudioCapture.SAMPLE_RATE * 29
         private const val TAIL_PADDING_SAMPLES = AudioCapture.SAMPLE_RATE * 66 / 100
         // Nemotron's last token can require one more 560 ms step after the speech ends.
         private const val NEMOTRON_TAIL_PADDING_SAMPLES = TAIL_PADDING_SAMPLES + AudioCapture.SAMPLE_RATE * 56 / 100
@@ -593,6 +608,8 @@ class LocalRecognizer internal constructor(
 }
 
 internal const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
+internal const val DEFAULT_OFFLINE_CHUNK_SAMPLES = AudioCapture.SAMPLE_RATE * 29
+private const val NEMO_CTC_FRAME_SAMPLES = AudioCapture.SAMPLE_RATE * 25 / 1_000
 private const val ORUKEET_QUIET_RMS = 0.005
 
 internal fun parakeetUntranscribedEdge(sampleCount: Int, timestamps: FloatArray): IntRange? {

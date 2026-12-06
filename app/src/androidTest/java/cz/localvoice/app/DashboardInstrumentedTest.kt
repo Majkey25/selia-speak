@@ -420,6 +420,9 @@ class DashboardInstrumentedTest {
         val detector = requireNotNull(ModelCatalog.byId(requestedDetector ?: ModelCatalog.VOXLINGUA_MODEL_ID))
         check(detector.role == ModelRole.LANGUAGE_DETECTOR)
         val repository = ModelRepository(context)
+        if (arguments.getString("savedRoutingInstallCzechModel") == "true") {
+            runBlocking { repository.download(czechRoute) { _, _ -> } }
+        }
         check(listOf(orukeet, zipformer, czechRoute, detector).all(repository::isInstalled)) {
             "Install Orukeet, Zipformer, ${czechRoute.name} and ${detector.name} first"
         }
@@ -442,12 +445,14 @@ class DashboardInstrumentedTest {
             openLibrary()
             // A separate settings action can save a route while the catalog is already open.
             val withFrenchRoute = SpeakSettings.editRoutes(context, mapOf("fr" to orukeet.id))
-            selectInstalledModel(orukeet)
-            val czech = withFrenchRoute.copy(activeModelId = orukeet.id, language = null)
-            ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == orukeet.id }
+            val directCzech = if (czechRoute.languages == setOf("cs")) czechRoute else orukeet
+            selectInstalledModel(directCzech)
+            val czech = withFrenchRoute.copy(activeModelId = directCzech.id,
+                language = if (directCzech.manualLanguage && !directCzech.autoLanguage) "cs" else null)
+            ui.waitUntil(5_000) { SpeakSettings.load(context).activeModelId == directCzech.id }
             assertEquals("Selecting a model must preserve the newer language route", czech, SpeakSettings.load(context))
             runBlocking(Dispatchers.Default) {
-                verify("cs", orukeet)
+                verify("cs", directCzech)
             }
 
             selectInstalledModel(zipformer)

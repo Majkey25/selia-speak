@@ -401,10 +401,40 @@ The derived graph and token file SHA-256 values were respectively
 `cbe5c98a0f883e9f381311fcd3c024571f9185b761413330bb4fd99db0ee4bbd`.
 [Pinned sherpa model reader](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/sherpa-onnx/csrc/offline-nemo-enc-dec-ctc-model.cc)
 
-The result supports a Czech-only candidate for phones where download
-size and CPU load matter. Catalog and routing integration, microphone
-capture, editor insertion, speaker diversity and battery discharge remain
-unverified. The Czech semantic repair remains a separate problem.
+#### Keeping FastConformer's short Czech captures complete
+
+On the offline Huawei, FastConformer made three, four and three edits in
+three speaker-to-microphone recordings of the same Czech sentence. The
+ordinary decoder span replay reproduced the editor text each time. Decoding
+the complete captures matched all 11 words in each recording, including the
+last word. Keeping only the remaining tail missed all three endings.
+
+A paired check on 12 Czech FLEURS development sentences used the same audio
+for each pair of input ranges. Keeping the full microphone capture reduced
+edits from 75 to 39 of 198 reference words and preserved eight of 12 endings
+instead of six. Five cases improved, six tied and one worsened. On the digital
+versions, total edits fell from 39 to 36 and correct endings fell from nine
+to seven. Warm microphone decode time totaled 1.498 s for the trimmed
+inputs and 1.965 s for the complete captures. These timings exclude model
+open, language detection and editor insertion.
+
+Selia keeps complete ordinary FastConformer captures within one 29-second
+decode window. Its floating microphone test passed twice on Huawei. Each run
+routed three Czech captures to FastConformer and two English controls to
+Zipformer. All five editor insertions matched their reference words, and Undo
+restored the field and caret. A 29-second recording with one extra sample
+reproduced a native failure before the minimum frame padding. The fix passed
+the identical native test while preserving the original transcript.
+
+The dashboard test downloaded both files from the app's public model URL on
+a phone without FastConformer installed. The files matched the catalog hashes.
+After selecting the default model in the dashboard, the two direct recordings
+matched their reference words. With routing enabled, Czech, English and Czech
+used FastConformer, Zipformer and FastConformer with zero word edits.
+
+FastConformer is a Czech batch model. It shows text after Stop. The tests
+used the built-in speaker and microphone with the phone on USB. Natural
+speech across a wider range of speakers and battery discharge remain open.
 
 ### A single output token for local editing on Huawei
 

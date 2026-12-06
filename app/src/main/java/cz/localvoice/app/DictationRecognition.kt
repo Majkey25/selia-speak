@@ -152,6 +152,15 @@ internal fun orukeetDecodeSpan(speech: CapturedSpeech, checkpoint: (() -> Unit)?
     return opening.audio.first..bounds.audio.last
 }
 
+internal fun fastConformerDecodeSpan(speech: CapturedSpeech): IntRange {
+    val bounds = speech.bounds
+    val size = speech.samples.size
+    // The CTC model is sensitive to context removed by trimming a short capture.
+    return if (bounds.ordinaryOnset && size <= minOf(DEFAULT_OFFLINE_CHUNK_SAMPLES, bounds.routingEndLimit)) {
+        speech.samples.indices
+    } else bounds.audio
+}
+
 internal class DictationRecognition(
     private val context: Context,
     private val confirmTailSpeech: suspend (FloatArray, IntRange) -> Boolean = { audio, range ->
@@ -858,6 +867,7 @@ internal class DictationRecognition(
         if (BuildConfig.DEBUG) observeBatchAudioForTest?.invoke(choice, speech)
         val span = when {
             splitAt == null && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID -> orukeetDecodeSpan(speech, caller::ensureActive)
+            splitAt == null && choice.model.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID -> fastConformerDecodeSpan(speech)
             choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && speech.bounds.ordinaryOnset &&
                 speech.bounds.audio.first == speech.bounds.routingStart ->
                 parakeetV3DecodeSpan(context.assets, speech.samples, speech.bounds.audio, caller::ensureActive)

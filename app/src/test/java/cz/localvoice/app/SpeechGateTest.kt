@@ -64,6 +64,16 @@ class SpeechGateTest {
         assertEquals(bounds.audio, orukeetDecodeSpan(CapturedSpeech(samples, bounds)))
     }
 
+    @Test fun fastConformerKeepsTheCompleteShortCaptureWithinAnOrdinarySpeechWindow() {
+        val samples = FloatArray(DEFAULT_OFFLINE_CHUNK_SAMPLES).apply { fillTone(12_800, 40_000, 0.02f) }
+        val bounds = gate.speechRange(samples, AudioCapture.SAMPLE_RATE)
+        val capture = CapturedSpeech(samples, bounds)
+        assertEquals(samples.indices, fastConformerDecodeSpan(capture))
+        assertEquals(bounds.audio, fastConformerDecodeSpan(capture.copy(samples = samples.copyOf(samples.size + 1))))
+        assertEquals(bounds.audio, fastConformerDecodeSpan(capture.copy(bounds = bounds.copy(ordinaryOnset = false))))
+        assertEquals(bounds.audio, fastConformerDecodeSpan(capture.copy(bounds = bounds.copy(routingEndLimit = 44_800))))
+    }
+
     @Test
     fun quietSpeechOutsideTheEnergyRangeStartsTheRoutingWindow() {
         val earlierNoise = SpeechGate.Bounds(0 until 16_000, 16_000)
