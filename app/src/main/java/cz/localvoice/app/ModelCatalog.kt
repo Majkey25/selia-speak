@@ -113,6 +113,9 @@ object ModelCatalog {
     internal fun supportsRoutedParakeetPreparation(id: String?): Boolean =
         id == PARAKEET_V2_MODEL_ID || id == PARAKEET_V3_MODEL_ID
 
+    internal fun supportsRoutedBatchPreparation(id: String?): Boolean =
+        id == FASTCONFORMER_CZECH_MODEL_ID || supportsRoutedParakeetPreparation(id)
+
     internal val formatter = ModelSpec(
         id = "horizon-punctuation-small", name = "Horizon Punctuation + Truecasing Small", family = ModelFamily.HORIZON,
         role = ModelRole.FORMATTER, languages = setOf("cs", "en"), autoLanguage = true, languageIdentification = false,

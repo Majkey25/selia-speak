@@ -1395,9 +1395,12 @@ class FloatingDictationPowerInstrumentedTest {
 
     @Test
     fun finalEnglishRouteReplacesTheOrukeetPreviewInTheEditor() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("reverseRouteHandoffOverlay") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("reverseRouteHandoffOverlay") == "true")
+        val czechModel = arguments.getString("routedCzechModel", ModelCatalog.ORUKEET_MODEL_ID)
+        require(czechModel == ModelCatalog.ORUKEET_MODEL_ID || czechModel == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
         checkConfiguredOverlay(
-            routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to "zipformer-en-streaming"),
+            routes = mapOf("cs" to czechModel, "en" to "zipformer-en-streaming"),
             reverseRouteChange = true,
         )
     }
@@ -1628,8 +1631,11 @@ class FloatingDictationPowerInstrumentedTest {
 
     @Test
     fun cancelReleasesThePreparedBatchRouteAndRestartsDictation() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("batchRouteCancel") == "true")
-        checkConfiguredOverlay(routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID), livePreview = false)
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("batchRouteCancel") == "true")
+        val model = arguments.getString("routedCzechModel", ModelCatalog.ORUKEET_MODEL_ID)
+        require(model == ModelCatalog.ORUKEET_MODEL_ID || model == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
+        checkConfiguredOverlay(routes = mapOf("cs" to model), livePreview = false)
     }
 
     @Test
@@ -3284,7 +3290,8 @@ class FloatingDictationPowerInstrumentedTest {
 
         suspend fun recordBatchRoute() {
             val unavailable = auditArguments.getString("unavailableStreamingRoute") == "true"
-            val batchRoutes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID)
+            val model = checkNotNull(config.routes["cs"])
+            val batchRoutes = mapOf("cs" to model)
             check(config.routes == if (unavailable) batchRoutes + ("en" to "zipformer-en-streaming") else batchRoutes)
             val gain = 10f.pow(10f / 20f)
             val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
@@ -3292,16 +3299,18 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val playback = if (shortBatchRoute) czech else czech + FloatArray(AudioCapture.SAMPLE_RATE / 4) + czech
             val reference = if (shortBatchRoute) czechReference else "$czechReference $czechReference"
-            val preparedLog = "prepared model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs"
+            val preparedLog = "prepared model=$model language=cs"
             val earlyOpenLog = "prepared model=${ModelCatalog.ORUKEET_MODEL_ID} language=pending"
             val expectEarlyOpen = auditArguments.getString("shortBatchEarlyOpen") == "true"
-            require(!expectEarlyOpen || shortBatchRoute || cancelPreparedBatch)
+            require(!expectEarlyOpen || model == ModelCatalog.ORUKEET_MODEL_ID && (shortBatchRoute || cancelPreparedBatch))
             val requiredLog = when {
                 cancelPreparedBatch && expectEarlyOpen -> earlyOpenLog
                 cancelPreparedBatch || unavailable -> preparedLog
                 else -> null
             }
-            val alternativeLog = earlyOpenLog.takeIf { cancelPreparedBatch && !expectEarlyOpen }
+            val alternativeLog = earlyOpenLog.takeIf {
+                model == ModelCatalog.ORUKEET_MODEL_ID && cancelPreparedBatch && !expectEarlyOpen
+            }
             if (cancelPreparedBatch) {
                 record("batch_cancel_cs", playback, cancelLabel, matches = { it.isNotBlank() },
                     previewExpected = false, routingLogBeforeEnd = requiredLog, alternativeRoutingLogBeforeEnd = alternativeLog)
@@ -3312,7 +3321,7 @@ class FloatingDictationPowerInstrumentedTest {
                 val since = System.currentTimeMillis()
                 record(label, playback, stopLabel, matches = { wordEdits(reference, it.trim()) <= maximumEdits },
                     previewExpected = false, routedReference = reference, routingLogBeforeEnd = requiredLog,
-                    alternativeRoutingLogBeforeEnd = alternativeLog, routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs",
+                    alternativeRoutingLogBeforeEnd = alternativeLog, routingLogAfterEnd = "final model=$model language=cs",
                     onCommittedWords = if (shortBatchRoute) { words ->
                         val digest = MessageDigest.getInstance("SHA-256").digest(words.toByteArray())
                             .joinToString("") { "%02x".format(it) }
@@ -3893,6 +3902,8 @@ class FloatingDictationPowerInstrumentedTest {
                 val useFallback = config.routingFallbackOnLanguageChange
                 val finalModel = if (useFallback) ModelCatalog.ORUKEET_MODEL_ID else "zipformer-en-streaming"
                 val finalLanguage = if (useFallback) null else "en"
+                val czechModel = config.routes.getValue("cs")
+                val expectsPreview = czechModel == ModelCatalog.ORUKEET_MODEL_ID
                 val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 val observe: (RecognitionChoice, CapturedSpeech) -> Unit = { choice, captured ->
                     batch.complete(choice to captured)
@@ -3902,11 +3913,12 @@ class FloatingDictationPowerInstrumentedTest {
                 DictationRecognition.observeBatchAudioForTest = observe
                 try {
                     record(
-                        "orukeet_to_zipformer", playback, stopLabel,
+                        "${if (expectsPreview) "orukeet" else "fastconformer"}_to_zipformer", playback, stopLabel,
                         matches = { " kácení bylo " in it && " na úterý " in it },
                         matchesFinal = { it.endsWith(" $reference ") && (!useFallback || it.trimStart().startsWith(czechOpening)) },
                         routedReference = reference, onCommittedWords = { committed = it },
-                        routingLogBeforeEnd = "preview model=${ModelCatalog.ORUKEET_MODEL_ID} language=cs",
+                        previewExpected = expectsPreview,
+                        routingLogBeforeEnd = "${if (expectsPreview) "preview" else "prepared"} model=$czechModel language=cs",
                         routingLogAfterEnd = "final model=$finalModel language=$finalLanguage",
                     )
                 } finally {

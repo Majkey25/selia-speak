@@ -353,7 +353,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 livePreviewRequested && config.routingAutomaticFallback &&
                     SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
         val routedBatch = routedOrukeet || transcription == null && original.selectedText.isEmpty() &&
-            canPrepareRoutedParakeet(config)
+            canPrepareRoutedBatch(config)
         val batchAudio = if (directOrukeet || routedBatch) {
             CompletableDeferred<CapturedSpeech>()
         } else null
@@ -1496,7 +1496,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             var prefix = routedPrefix?.takeUnless { it.quiet }?.languageAudio()
             if (!previewNeeded) {
                 return prefix?.let {
-                    prepareRoutedParakeetFromPrefix(running, it, ::stillListening) ?: prepareRoutedOrukeet(running, it)
+                    prepareRoutedBatchFromPrefix(running, it, ::stillListening) ?: prepareRoutedOrukeet(running, it)
                 }
             }
             if (routedPrefix?.quiet == true && !stillListening()) return null
@@ -1595,8 +1595,8 @@ class VoiceAccessibilityService : AccessibilityService() {
                                     val retryLabel = retryLanguage()
                                     (selectPreviewModel(retryLabel) ?: selectOrukeetFallback(retryLabel))
                                         ?.takeIf {
-                                            it.model.directLivePreview || (ModelCatalog.supportsRoutedParakeetPreparation(it.model.id) &&
-                                                canPrepareRoutedParakeet(running.config))
+                                            it.model.directLivePreview || (ModelCatalog.supportsRoutedBatchPreparation(it.model.id) &&
+                                                canPrepareRoutedBatch(running.config))
                                         }
                                 } catch (error: Exception) {
                                     if (error !is LanguageDetectorException && error !is ModelIntegrityException) throw error
@@ -1628,12 +1628,12 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (choice?.model != earlyOrukeet?.spec) closeEarlyOrukeet()
             // A recovered preview does not qualify as the initial route for bilingual fallback.
             running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow || shortChoice != null }
-            if (choice != null && ModelCatalog.supportsRoutedParakeetPreparation(choice.model.id) &&
-                canPrepareRoutedParakeet(running.config)) {
+            if (choice != null && ModelCatalog.supportsRoutedBatchPreparation(choice.model.id) &&
+                canPrepareRoutedBatch(running.config)) {
                 val previewOpening = routedPrefix?.previewAudio.takeIf {
                     BuildConfig.DEBUG && parakeetPhraseProbeForTest.get() && choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID
                 }
-                return prepareRoutedParakeet(running, choice, ::stillListening, previewOpening)
+                return prepareRoutedBatch(running, choice, ::stillListening, previewOpening)
             }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
@@ -1759,21 +1759,21 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun canPrepareRoutedParakeet(config: SpeakConfig): Boolean = config.routingEnabled &&
+    private fun canPrepareRoutedBatch(config: SpeakConfig): Boolean = config.routingEnabled &&
         !config.semanticEnabled && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
-        config.routes.values.any(ModelCatalog::supportsRoutedParakeetPreparation)
+        config.routes.values.any(ModelCatalog::supportsRoutedBatchPreparation)
 
-    private suspend fun prepareRoutedParakeetFromPrefix(
+    private suspend fun prepareRoutedBatchFromPrefix(
         running: DictationSession, prefix: FloatArray, stillListening: suspend () -> Boolean,
     ): SessionRecognition? {
-        if (!canPrepareRoutedParakeet(running.config)) return null
+        if (!canPrepareRoutedBatch(running.config)) return null
         val work = dictationRecognition.nativeWork
         if (!work.tryLock()) return null
         try {
             if (running.overflow || !stillListening()) return null
             val choice = try {
                 val detected = detectLanguage(running, prefix, provisional = true)
-                if (!ModelCatalog.supportsRoutedParakeetPreparation(running.config.routes[detected])) return null
+                if (!ModelCatalog.supportsRoutedBatchPreparation(running.config.routes[detected])) return null
                 dictationRecognition.selectModel(running.config, detected, allowAutomaticFallback = false)
             } catch (_: LanguageDetectorException) {
                 return null
@@ -1782,14 +1782,14 @@ class VoiceAccessibilityService : AccessibilityService() {
             } catch (_: MissingLanguageRouteException) {
                 return null
             }
-            return prepareRoutedParakeet(running, choice, stillListening)
+            return prepareRoutedBatch(running, choice, stillListening)
         } finally {
             work.unlock()
         }
     }
 
     // Both prefix paths own nativeWork before opening a batch recognizer.
-    private suspend fun prepareRoutedParakeet(
+    private suspend fun prepareRoutedBatch(
         running: DictationSession, choice: RecognitionChoice, stillListening: suspend () -> Boolean,
         previewOpening: FloatArray? = null,
     ): SessionRecognition? {
@@ -1893,6 +1893,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         previewPrepared: Boolean = false,
     ): SessionRecognition? {
         val finalAudio = running.batchAudio ?: return null
+        val config = running.config
+        if (ModelCatalog.ORUKEET_MODEL_ID !in config.routes.values &&
+            !(config.routingAutomaticFallback && SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
+        ) return null
         suspend fun stillListening() = withContext(Dispatchers.Main.immediate) {
             session === running && state == State.LISTENING && !running.overflow
         }
@@ -1901,7 +1905,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         )?.takeIf { stillListening() }?.also { running.stopPreviewInput() }
 
         suspend fun prepare(awaitWindow: suspend () -> FloatArray?) = dictationRecognition.prepareRoutedOrukeet(
-            running.config, candidate = null,
+            config, candidate = null,
             awaitWindow = awaitWindow,
             verifyModel = { verifyModel(running, it) },
             detectLanguage = { audio ->
@@ -1936,7 +1940,6 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (previewPrepared) return prepare(::readWindow)
 
         return coroutineScope {
-            val config = running.config
             val soleModel = soleRoutedOrukeet(config)
             // The input must keep draining while the native recognizer is initialized.
             val opening = async { readWindow() }
