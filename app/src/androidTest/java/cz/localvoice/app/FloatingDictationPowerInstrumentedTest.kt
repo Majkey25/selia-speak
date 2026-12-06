@@ -268,6 +268,9 @@ class FloatingDictationPowerInstrumentedTest {
         require(!retryReplay || kind == "input")
         val copyOriginal = args.getString("webDictationCopyOriginal") == "true"
         require(!copyOriginal || (kind == "rich" && language == "en"))
+        val cueMode = args.getString("webDictationCue")
+        require(cueMode == null || cueMode in setOf("baseline", "candidate") &&
+            kind == "input" && language == "en" && !retryReplay)
         val copyOnly = kind != "input"
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -280,7 +283,8 @@ class FloatingDictationPowerInstrumentedTest {
         val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val info = automation.serviceInfo
         val flags = info.flags
-        val englishModel = "zipformer-en-streaming"
+        val englishModel = if (cueMode != null) ModelCatalog.ORUKEET_MODEL_ID else "zipformer-en-streaming"
+        val cleanupModel = if (cueMode != null) "qwen3-06b-editing" else ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID
         val czech = language == "cs"
         val model = if (czech) ModelCatalog.ORUKEET_MODEL_ID else englishModel
         val stopLabel = context.getString(R.string.dictation_finish)
@@ -312,13 +316,21 @@ class FloatingDictationPowerInstrumentedTest {
             }
             deliver
         } else null
+        val cleanupVerified = CompletableDeferred<Unit>()
+        if (cueMode != null) {
+            check(CloudTask.entries.none { CloudSettings(context).active(it) != null })
+            check(ModelRepository.observeVerificationForTest == null)
+            check(ModelRepository(context).isInstalled(checkNotNull(ModelCatalog.byId(cleanupModel))))
+        }
         val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
             val stored = prefs.getString(SpeakSettings.CONFIGURATION_KEY, null)
             val current = SpeakSettings.load(context)
             SpeakSettings.save(context, current.copy(
-                enabled = true, livePreview = true, activeModelId = englishModel, language = null, semanticEnabled = copyOriginal,
-                semanticModelId = if (copyOriginal) ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID else current.semanticModelId,
+                enabled = true, livePreview = true, activeModelId = englishModel, language = null,
+                semanticEnabled = copyOriginal || cueMode != null,
+                semanticModelId = if (copyOriginal || cueMode != null) cleanupModel else current.semanticModelId,
+                correctionCue = if (cueMode != null) "Ask" else current.correctionCue,
                 routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
                 routes = mapOf("en" to englishModel, "cs" to ModelCatalog.ORUKEET_MODEL_ID),
                 routingAutomaticFallback = false, routingFallbackOnLanguageChange = false,
@@ -335,6 +347,9 @@ class FloatingDictationPowerInstrumentedTest {
             fun restored(node: AccessibilityNodeInfo) = node.text?.toString() == "Before After" &&
                 node.textSelectionStart == 7 && node.textSelectionEnd == 7
             val button = automation.awaitControl(ready, editorOwner = owner, editorId = null, editorMatches = ::restored)
+            if (cueMode != null) ModelRepository.observeVerificationForTest = { spec, _ ->
+                if (spec.role == ModelRole.SEMANTIC) cleanupVerified.complete(Unit)
+            }
             if (replay != null) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replay))
             val started = SystemClock.elapsedRealtime()
             val logSince = System.currentTimeMillis()
@@ -363,7 +378,11 @@ class FloatingDictationPowerInstrumentedTest {
             var previewFailure: IllegalStateException? = null
             val stop = try {
                 automation.awaitControl(stopLabel, editorOwner = owner, editorId = null, editorMatches = {
-                    if (copyOnly) restored(it) else inserted(it).isNotBlank()
+                    when {
+                        copyOnly -> restored(it)
+                        cueMode != null -> inserted(it).startsWith("ask ")
+                        else -> inserted(it).isNotBlank()
+                    }
                 })
             } catch (error: IllegalStateException) {
                 if (copyOnly) throw error
@@ -372,6 +391,7 @@ class FloatingDictationPowerInstrumentedTest {
                 automation.awaitControl(stopLabel, editorOwner = owner, editorId = null)
             }
             val previewMs = if (copyOnly || previewFailure != null) null else SystemClock.elapsedRealtime() - started
+            if (cueMode == "baseline") withTimeout(15_000) { cleanupVerified.await() }
             val stopped = SystemClock.elapsedRealtime()
             automation.tap(stop)
             val finalRoute = "final model=$model language=$language"
@@ -428,12 +448,17 @@ class FloatingDictationPowerInstrumentedTest {
                 check(retryLog?.await() == true) { "No preview route was recovered in the retry window" }
                 // These two fixtures reproduce routing misses. Use the original build's word edits as the quality ceiling.
                 check(edits <= if (czech) 8 else 18) { "Retry increased the final word edit count: $edits" }
-            } else if (copyOriginal) {
-                check(edits == 0) { "Expected the cleaned quote in the copy preview" }
+            } else if (copyOriginal || cueMode != null) {
+                check(edits == 0) { "Expected the exact words in the editor result" }
+                if (cueMode != null) {
+                    Log.i("SeliaSpeakQA", "web_dictation_cue mode=$cueMode cleanup_verified=${cleanupVerified.isCompleted}")
+                    check(cleanupVerified.isCompleted == (cueMode == "baseline"))
+                }
             } else {
                 check(edits <= if (czech) 2 else 1) { "Unexpected word edit count: $edits" }
             }
         } finally {
+            if (cueMode != null) ModelRepository.observeVerificationForTest = null
             if (replay != null) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(replay, null)
             try {
                 context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))

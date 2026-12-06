@@ -193,6 +193,9 @@ class LiveTextCleanupTest {
                 cleanup.offer("meet jana tomorrow morning", "en")
                 assertEquals(LiveTextCleanup.Preview("meet Jana tomorrow morning", "meet jana tomorrow morning"),
                     cleanup.currentPreview())
+                cleanup.discardPreview()
+                assertNull(cleanup.currentPreview())
+                cleanup.offer("meet jana tomorrow morning", "en")
                 cleanup.stopPreviews()
                 assertNull(cleanup.currentPreview())
             } finally {
@@ -261,6 +264,41 @@ class LiveTextCleanupTest {
 
             assertEquals("FINAL HYPOTHESIS", worker.await())
             assertEquals(listOf("FINAL HYPOTHESIS"), published)
+        }
+    }
+
+    @Test fun discardingAPreviewCancelsTheEditAndAllowsANewHypothesis() = runBlocking<Unit> {
+        withTimeout(2_000) {
+            val cleanup = LiveTextCleanup(revisionWindowMs = 0)
+            val started = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            val published = CompletableDeferred<String>()
+            val worker = async {
+                cleanup.run(
+                    edit = { text, _, _ ->
+                        if (text == "old hypothesis") {
+                            started.complete(Unit)
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                cancelled.complete(Unit)
+                            }
+                        }
+                        text.uppercase()
+                    },
+                    publish = { published.complete(it) },
+                )
+            }
+            cleanup.offer("old hypothesis", "en")
+            started.await()
+            cleanup.discardPreview()
+            cancelled.await()
+            assertNull(cleanup.currentPreview())
+            assertFalse(published.isCompleted)
+            cleanup.offer("revised hypothesis", "en")
+            assertEquals("REVISED HYPOTHESIS", published.await())
+            cleanup.finish("revised hypothesis", "en")
+            assertEquals("REVISED HYPOTHESIS", worker.await())
         }
     }
 

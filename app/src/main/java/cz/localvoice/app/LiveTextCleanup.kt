@@ -47,6 +47,11 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
 
     fun offer(transcript: String, language: String) = submit(transcript, language, final = false)
 
+    fun discardPreview() {
+        latest = null
+        inference?.job?.cancel(Superseded())
+    }
+
     fun finish(transcript: String, language: String) = submit(transcript, language, final = true)
 
     fun finishOrStart(transcript: String, language: String, start: () -> Deferred<String>): Deferred<String> {

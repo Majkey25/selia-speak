@@ -422,8 +422,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 var verification: Result<Unit>? = null
                 try {
                     running.cleanup.run(
-                        edit = edit@{ text, language, checkpoint ->
-                            if (SpokenCorrectionCue.occursIn(text, running.config.correctionCue)) return@edit text
+                        edit = { text, language, checkpoint ->
                             val editStarted = if (measure) SystemClock.elapsedRealtime() else 0L
                             engine.editSession(text, language, checkpoint).also {
                                 if (measure) Log.i("SeliaSpeakQA", "live_cleanup_edit " +
@@ -932,7 +931,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                 preview = cleanupLanguage?.let { running.cleanup.previewText(transcript, it) } ?: formatted ?: transcript
                 original = transcript
             }
-            val displayed = if (SpokenCorrectionCue.occursIn(original, running.config.correctionCue)) original else preview
+            val cueSpoken = SpokenCorrectionCue.occursIn(original, running.config.correctionCue)
+            if (cueSpoken && transcript != null && cleanupLanguage != null) running.cleanup.discardPreview()
+            val displayed = if (cueSpoken) original else preview
             val applied = applyDraft(running, displayed, lengthFallback = original.takeUnless { it == displayed })
             if (session !== running || state != State.LISTENING) return
             if (applied == DraftWrite.REFUSED || applied == DraftWrite.PREVIEW_SETTLED_LATE) {
@@ -955,7 +956,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 DraftWrite.APPLIED -> Unit
             }
             // Cleanup can still shorten recognition that did not fit the editor.
-            if (transcript != null && cleanupLanguage != null) running.cleanup.offer(transcript, cleanupLanguage)
+            if (!cueSpoken && transcript != null && cleanupLanguage != null) running.cleanup.offer(transcript, cleanupLanguage)
         }
     }
 

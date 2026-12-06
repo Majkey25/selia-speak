@@ -12524,6 +12524,32 @@ Omit `correctionCueMicrophone` for PCM replay. The first setup attempt left
 the service binding without a microphone overlay. Installing both debug APKs
 with the service off and enabling it after the editor opened restored the binding.
 
+### Skipping live cleanup when the cue is present
+
+The floating microphone keeps the raw preview when it recognizes the
+configured cue. It drops a queued edit and cancels any active generation
+for an earlier hypothesis. A later hypothesis without the cue can resume
+live cleanup. Preparation already started on earlier words can finish.
+The JVM regression checks cancellation, resumed editing, and reuse at Stop.
+
+On the offline USB-powered Huawei YAL-L21, both builds routed the pinned
+`parakeet-en.wav` through the hardware microphone to Orukeet in an external
+WebView. Qwen3 0.6B was enabled and the short cue `Ask` appeared in a live
+preview. Both builds committed all 17 words and Undo restored the field
+and caret. The baseline requested semantic model
+verification. The candidate made no such request. An earlier Zipformer
+pair with Qwen3 1.7B requested verification in both builds, which can
+happen before the cue appears in an interim hypothesis. This comparison
+observes work started during dictation. It does not measure battery draw.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e webDictation true -e webDictationCue candidate -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#routesDictationIntoALocalWebEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Use the [external WebView setup](#repeating-the-webview-check-in-a-separate-app)
+with Orukeet and Qwen3 0.6B installed. Use `baseline` against the previous
+app with the same test APK.
+
 ### Czech correction followed by English in the same editor
 
 On the offline Huawei YAL-L21, the built-in speaker played a synthetic Czech
