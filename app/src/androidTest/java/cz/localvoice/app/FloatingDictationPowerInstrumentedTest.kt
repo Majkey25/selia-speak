@@ -2386,6 +2386,8 @@ class FloatingDictationPowerInstrumentedTest {
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
+        val handoffTiming = auditArguments.getString("handoffTiming")
+        require(handoffTiming == null || reverseRouteChange && handoffTiming in setOf("cold", "verified"))
         val shortMixedBatch = auditArguments.getString("shortMixedBatch") == "true"
         val shortBatchRoute = auditArguments.getString("shortBatchRoute") == "true"
         val cancelPreparedBatch = auditArguments.getString("batchRouteCancel") == "true"
@@ -2567,7 +2569,7 @@ class FloatingDictationPowerInstrumentedTest {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
             val auditBilingual = auditEditorUpdates && parakeetSplit
-            val measureCpu = routedCorpus || phraseProbe != null || auditBilingual
+            val measureCpu = routedCorpus || phraseProbe != null || auditBilingual || handoffTiming != null
             val interruptPhrase = phraseProbe == "interrupt" && language == "cs"
             val decoding = if (interruptPhrase) CompletableDeferred<Long>() else null
             val decoded = if (interruptPhrase) CompletableDeferred<Long>() else null
@@ -2925,6 +2927,7 @@ class FloatingDictationPowerInstrumentedTest {
                     val row = when {
                         phraseProbe != null -> "parakeet_phrase mode=$phraseProbe"
                         auditBilingual -> "bilingual_preview"
+                        handoffTiming != null -> "handoff_timing verification=$handoffTiming"
                         else -> "routed_corpus"
                     }
                     Log.i("SeliaSpeakQA", "$row fixture=$language committed=true " +
@@ -3289,6 +3292,80 @@ class FloatingDictationPowerInstrumentedTest {
                 }
             }
             check(routedMismatches.isEmpty()) { "Routed corpus missed assignments or insertions: $routedMismatches" }
+        }
+
+        suspend fun recordReverseHandoff() {
+            val rate = AudioCapture.SAMPLE_RATE
+            val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+            val gain = 10f.pow(10f / 20f)
+            val czech = FloatArray(rate * 56 / 10) { source[it] * gain }
+            val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            val playback = czech + FloatArray(rate) + english + FloatArray(rate / 2) + english
+            val reference = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
+            val czechOpening = "kácení bylo naplánováno na úterý"
+            val useFallback = config.routingFallbackOnLanguageChange
+            val finalModel = if (useFallback) ModelCatalog.ORUKEET_MODEL_ID else "zipformer-en-streaming"
+            val finalLanguage = if (useFallback) null else "en"
+            val czechModel = config.routes.getValue("cs")
+            val expectsPreview = czechModel == ModelCatalog.ORUKEET_MODEL_ID
+            val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+            if (!config.livePreview) {
+                record("en", english, stopLabel, matches = { it.trim() == LOOPBACK_ENGLISH_REFERENCE },
+                    previewExpected = false, routedReference = LOOPBACK_ENGLISH_REFERENCE,
+                    routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+            }
+            val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+            val verification = CompletableDeferred<Boolean>()
+            if (handoffTiming != null) {
+                require(useFallback)
+                val repository = ModelRepository(context)
+                repository.forgetRecentVerificationForTest(orukeet)
+                if (handoffTiming == "verified") checkNotNull(repository.acquireVerified(orukeet)).close()
+                check(DictationRecognition.observeFinalTailForTest == null && ModelRepository.observeVerificationForTest == null)
+            }
+            var committed: String? = null
+            check(DictationRecognition.observeBatchAudioForTest == null)
+            DictationRecognition.observeBatchAudioForTest = { choice, captured -> batch.complete(choice to captured) }
+            try {
+                if (handoffTiming != null) {
+                    DictationRecognition.observeFinalTailForTest = { _, _ -> }
+                    ModelRepository.observeVerificationForTest = { model, reused ->
+                        if (model == orukeet) verification.complete(reused)
+                    }
+                }
+                record(
+                    "${if (expectsPreview) "orukeet" else "fastconformer"}_to_zipformer", playback, stopLabel,
+                    matches = { " kácení bylo " in it && " na úterý " in it },
+                    matchesFinal = { it.endsWith(" $reference ") && (!useFallback || it.trimStart().startsWith(czechOpening)) },
+                    routedReference = reference, onCommittedWords = { committed = it },
+                    previewExpected = expectsPreview,
+                    expectedPreviewWords = "".takeUnless { config.livePreview },
+                    routingLogBeforeEnd = "${if (expectsPreview) "preview" else "prepared"} model=$czechModel language=cs",
+                    routingLogAfterEnd = "final model=$finalModel language=$finalLanguage",
+                )
+                if (handoffTiming != null) check(withTimeout(5_000) { verification.await() } == (handoffTiming == "verified"))
+            } finally {
+                DictationRecognition.observeBatchAudioForTest = null
+                if (handoffTiming != null) {
+                    DictationRecognition.observeFinalTailForTest = null
+                    ModelRepository.observeVerificationForTest = null
+                }
+            }
+            check(routedMismatches.isEmpty()) { "The final model did not write the expected speech" }
+            val (choice, captured) = withTimeout(5_000) { batch.await() }
+            check(choice.model.id == finalModel && choice.language == finalLanguage)
+            val recognition = DictationRecognition(context)
+            DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
+                suspend fun replay(selected: RecognitionChoice): String = checkNotNull(
+                    recognition.recognizeBatch(selected, models::verify) { captured }.result,
+                ).text.wordsOnly()
+                check(replay(choice) == committed) { "The editor must contain exactly the final model's words" }
+                val direct = if (useFallback) checkNotNull(committed) else replay(RecognitionChoice(orukeet, null))
+                Log.i("SeliaSpeakQA", "routed_overlay stage=reverse_replay microphone=${!replayRoutingAudio} " +
+                    "fallback=$useFallback final_matches=true " +
+                    "direct_czech_opening=${direct.startsWith(czechOpening)} direct_english_suffix=${direct.endsWith(reference)}")
+            }
+            Log.i("SeliaSpeakQA", "routed_overlay stage=reverse_handoff_undo original_text_and_caret=true")
         }
 
         suspend fun recordBatchRoute() {
@@ -3894,61 +3971,7 @@ class FloatingDictationPowerInstrumentedTest {
             } else if (parakeetSplit) {
                 recordParakeetBilingual()
             } else if (reverseRouteChange) {
-                val rate = AudioCapture.SAMPLE_RATE
-                val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
-                val gain = 10f.pow(10f / 20f)
-                val czech = FloatArray(rate * 56 / 10) { source[it] * gain }
-                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-                val playback = czech + FloatArray(rate) + english + FloatArray(rate / 2) + english
-                val reference = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
-                val czechOpening = "kácení bylo naplánováno na úterý"
-                val useFallback = config.routingFallbackOnLanguageChange
-                val finalModel = if (useFallback) ModelCatalog.ORUKEET_MODEL_ID else "zipformer-en-streaming"
-                val finalLanguage = if (useFallback) null else "en"
-                val czechModel = config.routes.getValue("cs")
-                val expectsPreview = czechModel == ModelCatalog.ORUKEET_MODEL_ID
-                if (!config.livePreview) {
-                    record("en", english, stopLabel, matches = { it.trim() == LOOPBACK_ENGLISH_REFERENCE },
-                        previewExpected = false, routedReference = LOOPBACK_ENGLISH_REFERENCE,
-                        routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
-                }
-                val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
-                val observe: (RecognitionChoice, CapturedSpeech) -> Unit = { choice, captured ->
-                    batch.complete(choice to captured)
-                }
-                var committed: String? = null
-                check(DictationRecognition.observeBatchAudioForTest == null)
-                DictationRecognition.observeBatchAudioForTest = observe
-                try {
-                    record(
-                        "${if (expectsPreview) "orukeet" else "fastconformer"}_to_zipformer", playback, stopLabel,
-                        matches = { " kácení bylo " in it && " na úterý " in it },
-                        matchesFinal = { it.endsWith(" $reference ") && (!useFallback || it.trimStart().startsWith(czechOpening)) },
-                        routedReference = reference, onCommittedWords = { committed = it },
-                        previewExpected = expectsPreview,
-                        expectedPreviewWords = "".takeUnless { config.livePreview },
-                        routingLogBeforeEnd = "${if (expectsPreview) "preview" else "prepared"} model=$czechModel language=cs",
-                        routingLogAfterEnd = "final model=$finalModel language=$finalLanguage",
-                    )
-                } finally {
-                    DictationRecognition.observeBatchAudioForTest = null
-                }
-                check(routedMismatches.isEmpty()) { "The final model did not write the expected speech" }
-                val (choice, captured) = withTimeout(5_000) { batch.await() }
-                check(choice.model.id == finalModel && choice.language == finalLanguage)
-                val recognition = DictationRecognition(context)
-                val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
-                DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
-                    suspend fun replay(selected: RecognitionChoice): String = checkNotNull(
-                        recognition.recognizeBatch(selected, models::verify) { captured }.result,
-                    ).text.wordsOnly()
-                    check(replay(choice) == committed) { "The editor must contain exactly the final model's words" }
-                    val direct = if (useFallback) checkNotNull(committed) else replay(RecognitionChoice(orukeet, null))
-                    Log.i("SeliaSpeakQA", "routed_overlay stage=reverse_replay microphone=${!replayRoutingAudio} " +
-                        "fallback=$useFallback final_matches=true " +
-                        "direct_czech_opening=${direct.startsWith(czechOpening)} direct_english_suffix=${direct.endsWith(reference)}")
-                }
-                Log.i("SeliaSpeakQA", "routed_overlay stage=reverse_handoff_undo original_text_and_caret=true")
+                recordReverseHandoff()
             } else if (lateLanguageChange) {
                 recordLateLanguageChange()
             } else if (finalRouteChange) {

@@ -518,7 +518,7 @@ internal class DictationRecognition(
     ): SessionRecognition {
         val spec = requireNotNull(ModelCatalog.byId(config.detectorModelId))
         val range = speech.routingRange(spec)
-        val measure = BuildConfig.DEBUG && streamingPreview != null && observeFinalTailForTest != null
+        val measure = BuildConfig.DEBUG && observeFinalTailForTest != null
         val started = if (measure) SystemClock.elapsedRealtime() else 0L
         var detectorFailed = false
         suspend fun resolve(opening: Pair<FloatArray, String?>? = null, detect: suspend (FloatArray) -> String?) =
@@ -566,6 +566,8 @@ internal class DictationRecognition(
             return streamingPreview.copy(confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
         }
         if (choice.model != recognizer.spec) {
+            if (measure) Log.d("SeliaSpeakRouting", "final model switch from=${recognizer.spec.id} to=${choice.model.id} " +
+                "route_ms=${SystemClock.elapsedRealtime() - started}")
             return SessionRecognition(choice, null, contextSamples,
                 splitAt = route.splitAt, recoverParakeetEdge = route.recoverParakeetEdge)
         }
