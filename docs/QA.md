@@ -2885,6 +2885,49 @@ with `-e reverseRouteHandoffOverlay true -e handoffLanguageChangeFallback true`,
 `-e completeShortEndingUnity true`, and the same manifest digest. Set
 `handoffPreviewDisabled` to `true` for the preview-off arm.
 
+#### Keeping quiet context after a language pause
+
+On the same fixtures, the three-second Czech clip
+`cs-3881166977906690356.wav` classified as Czech at both gains when given
+whole to VoxLingua. The speech-gated post-pause window classified it as
+Georgian at both gains. A window starting at the midpoint of the detected
+pause and ending at the existing routing bound restored both Czech labels.
+Using that window for every check would lose an existing Czech result.
+
+An experimental retry kept the speech-gated result when the label had a
+configured route. For an unassigned label, it tried the original samples
+from the pause if that pause preceded the trimmed start. The configured
+fallback and speech confirmation on both sides still governed the switch.
+The candidate added at most one call in the disjoint ending branch.
+
+On the offline Huawei with USB power, the same 54-case production route
+probe improved from 9/12 to 11/12 correct complete Czech ending variants.
+The two recovered variants come from the same utterance at different
+gains. All 36 control routes and six truncation routes stayed unchanged.
+Median paired route wall time increased by 36 ms across the 36 controls.
+One full Czech variant still received a Slovak label in both windows.
+
+The candidate reached Orukeet in the floating mic editor with live preview
+and identical PCM. The English opening matched all 51 words. The Czech
+ending had six edits in six reference words, and the editor test exceeded
+its three-edit limit. The recording reached the editor 6.827 s after Stop.
+Decoding the ending separately with Orukeet still had six edits at both
+gains. FastConformer made five and four edits on the same post-pause
+windows and four at each gain on the exact clip. Parakeet TDT v3 made six
+edits at both gains. Whisper Base made six on both post-pause windows and
+five at both gains on the exact clip.
+
+| Decoder | Word edits on 12 post-pause endings | Word edits on 12 exact clips |
+| --- | ---: | ---: |
+| Orukeet | 31/102 | 43/102 |
+| FastConformer Czech | 34/102 | 48/102 |
+| Parakeet TDT v3 | 40/102 | 52/102 |
+| Whisper Base | 86/102 | 91/102 |
+
+Decoding the two sides independently with Orukeet gave the same total word
+edits as whole-recording Orukeet on these samples. The runtime retry remains
+experimental pending an improvement to the inserted transcript.
+
 #### CPU work during mixed-language Stop
 
 [Sherpa's CPU provider options](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/session.cc)
