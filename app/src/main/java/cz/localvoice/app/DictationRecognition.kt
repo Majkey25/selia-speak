@@ -250,7 +250,7 @@ internal class DictationRecognition(
         } ?: return incomplete
         val quiet = routedPrefix?.quiet == true
         val fallback = config?.takeIf {
-            routedPrefix != null && !quiet && it.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID
+            it.livePreview && routedPrefix != null && !quiet && it.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID
         }?.let { laterLanguageFallback(it, choice) }?.takeIf { ModelRepository(context).isInstalled(it) }
         val alternateLanguages = fallback?.let { model ->
             config.routes.keys.filter { language ->
@@ -722,7 +722,7 @@ internal class DictationRecognition(
 
     private fun laterLanguageFallback(config: SpeakConfig, opening: RecognitionChoice): ModelSpec? {
         val language = opening.language ?: return null
-        if (!config.livePreview || !config.routingFallbackOnLanguageChange) return null
+        if (!config.routingFallbackOnLanguageChange) return null
         val fallback = SpeakSettings.automaticFallbackModel(config) ?: return null
         return fallback.takeIf {
             language in it.languages && config.routes.keys.any { candidate ->

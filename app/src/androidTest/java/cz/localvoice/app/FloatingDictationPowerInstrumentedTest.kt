@@ -3294,7 +3294,47 @@ class FloatingDictationPowerInstrumentedTest {
             check(routedMismatches.isEmpty()) { "Routed corpus missed assignments or insertions: $routedMismatches" }
         }
 
+        suspend fun recordUnpreviewedLateHandoffs() {
+            check(!config.livePreview && config.routingFallbackOnLanguageChange)
+            check(config.routes["cs"] == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
+            val rate = AudioCapture.SAMPLE_RATE
+            val gap = FloatArray(rate * 13 / 10)
+            val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256).apply {
+                val gain = 10f.pow(10f / 20f)
+                for (index in indices) this[index] *= gain
+            }
+            val englishOpening = english + gap + english + gap + english
+            val englishReference = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
+            check(englishOpening.size > ROUTING_FINAL_SAMPLES && czech.size > ROUTING_FINAL_SAMPLES)
+
+            suspend fun recordChange(opening: String, ending: String, audio: FloatArray, reference: String,
+                startsWith: String, endsWith: String,
+            ) {
+                val since = System.currentTimeMillis()
+                record("${opening}_to_${ending}_without_preview", audio, stopLabel, matches = { words ->
+                    words.trim().startsWith(startsWith) && words.trim().endsWith(endsWith) &&
+                        wordEdits(reference, words.trim()) <= 3
+                }, previewExpected = false, expectedPreviewWords = "", routedReference = reference,
+                    routingLogAfterEnd = "final model=${ModelCatalog.ORUKEET_MODEL_ID} language=null")
+                automation.awaitRoutingLog(since, "late route language=$ending opening=$opening")
+            }
+
+            recordChange("en", "cs", englishOpening + gap + czech, "$englishReference $czechReference",
+                englishReference, "rozhodnutí soudu")
+            recordChange("cs", "en", czech + gap + englishOpening, "$czechReference $englishReference",
+                "kácení bylo", englishReference)
+            record("en_without_preview", englishOpening, stopLabel, matches = { it.trim() == englishReference },
+                previewExpected = false, expectedPreviewWords = "", routedReference = englishReference,
+                routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+            check(routedMismatches.isEmpty()) { "Late language change mismatches: $routedMismatches" }
+        }
+
         suspend fun recordReverseHandoff() {
+            if (auditArguments.getString("lateHandoffWithoutPreview") == "true") {
+                recordUnpreviewedLateHandoffs()
+                return
+            }
             val rate = AudioCapture.SAMPLE_RATE
             val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
             val gain = 10f.pow(10f / 20f)

@@ -88,8 +88,8 @@ Advanced settings are collapsed by default:
   streaming route, the fallback can transcribe the whole recording when the
   check during recording and the check at Stop pick different assigned
   languages it supports. Selia can check the language early while preparing a
-  model with live preview off. With live preview on, longer recordings can
-  also check for a switch near the end.
+  model with live preview off. Longer recordings can also check for a switch
+  near the end.
   With VoxLingua and a compatible fallback installed, Selia can hold new
   preview text after a pause while it verifies the resumed language. When
   the streaming model cannot handle the new language, the complete transcript

@@ -246,8 +246,15 @@ class SpeakSettingsTest {
         assertEquals(RecognitionChoice(english, "en"), prepare(config, "sk", expectTail = true))
         assertEquals(RecognitionChoice(english, "en"),
             prepare(config.copy(routingFallbackOnLanguageChange = false), "cs", expectTail = false))
-        assertEquals(RecognitionChoice(english, "en"),
-            prepare(config.copy(livePreview = false), "cs", expectTail = false))
+        val noPreview = config.copy(livePreview = false)
+        assertEquals(RecognitionChoice(orukeet, null), prepare(noPreview, "cs", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"), prepare(noPreview, "en", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"), prepare(noPreview, "sk", expectTail = true))
+        val fastConformer = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        markModelInstalled(fastConformer)
+        val fastCzech = noPreview.copy(routes = noPreview.routes + ("cs" to fastConformer))
+        assertEquals(RecognitionChoice(orukeet, null),
+            prepare(fastCzech, "en", expectTail = true, openingLanguage = "cs"))
 
         val nemotron = "nemotron-3-5-streaming-560ms-int8"
         val whisper = requireNotNull(ModelCatalog.byId("whisper-base-int8"))
