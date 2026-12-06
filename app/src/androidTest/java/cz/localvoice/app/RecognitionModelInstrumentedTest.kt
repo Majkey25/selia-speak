@@ -52,6 +52,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -1158,10 +1159,114 @@ class RecognitionModelInstrumentedTest {
                 recognition.openSpeechModel(choice).use { open ->
                     val alternate = recognition.finishWithOpenModel(config, open, captured, "en",
                         streamingPreview = deferred, detectLanguage = { "cs" })
-                    assertEquals("A changed route must retain the opening preview for ordinary finalization", deferred, alternate)
+                    assertEquals("A changed route must retain the opening preview for ordinary finalization",
+                        deferred, alternate.copy(confirmedSwitch = null))
+                    assertEquals(RecognitionChoice(parakeet, null), alternate.confirmedSwitch?.route?.choice)
                 }
             }
         }
+    }
+
+    @Test
+    fun keepsTheConfirmedSwitchAfterClosingTheStreamingRecognizer() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("finalSwitchReuse") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val settings = SpeakConfig(activeModelId = english.id, routingEnabled = true, detectorModelId = detector.id,
+            routes = mapOf("en" to english.id, "cs" to czech.id), routingFallbackModelId = czech.id,
+            routingFallbackOnLanguageChange = true)
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), null, AudioCapture.SAMPLE_RATE * 3,
+            requiresFinalLanguageCheck = true)
+        val samples = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val capture = CapturedSpeech(samples, SpeechGate().speechRange(samples, AudioCapture.SAMPLE_RATE))
+        val mismatches = mutableListOf<String>()
+        DictationModelFiles(repository::acquireVerified).use { files ->
+            for (model in listOf(english, czech, detector)) files.verify(model)
+            val recognition = DictationRecognition(context)
+            suspend fun compare(round: Int, arm: String): SessionRecognition {
+                var sessions = 0
+                var detections = 0
+                check(VoxLinguaDetector.observeLifecycleForTest == null && VoxLinguaDetector.observeScoresForTest == null)
+                VoxLinguaDetector.observeLifecycleForTest = { opened -> if (opened) sessions++ }
+                VoxLinguaDetector.observeScoresForTest = { _, _, _ -> detections++ }
+                try {
+                    var started = 0L
+                    var cpu = 0L
+                    val handoff = recognition.nativeWork.withLock {
+                        recognition.openSpeechModel(preview.choice).use { live ->
+                            started = SystemClock.elapsedRealtime()
+                            cpu = Process.getElapsedCpuTime()
+                            recognition.finishWithOpenModel(settings, live, capture, "en", verifyDetector = files::verify,
+                                streamingPreview = preview)
+                        }
+                    }
+                    val before = detections
+                    val input = if (arm == "different_pcm") samples.copyOf() else samples
+                    val finalConfig = if (arm == "different_settings") settings.copy(livePreview = !settings.livePreview) else settings
+                    val final = recognition.finish(finalConfig, if (arm == "recheck") preview else handoff, false, input,
+                        capture.bounds, files::verify, previewLanguage = "en", retireLiveCleanup = {})
+                    val transcript = checkNotNull(final.result).text.wordsOnly()
+                    val edits = wordEdits(CZECH_REFERENCE.wordsOnly(), transcript)
+                    Log.i("SeliaSpeakQA", "final_switch_reuse round=$round arm=$arm detector_opens=$sessions " +
+                        "early_checks=$before final_checks=${detections - before} model=${final.choice.model.id} " +
+                        "language=${final.choice.language} edits=$edits " +
+                        "stop_ms=${SystemClock.elapsedRealtime() - started} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+                    assertEquals(RecognitionChoice(czech, null), final.choice)
+                    assertTrue("The Czech switch must preserve the fixture", edits <= 1)
+                    assertEquals(1, before)
+                    val expectedFinal = if (arm == "reuse") 0 else 1
+                    if (detections - before != expectedFinal || sessions != 1 + expectedFinal) mismatches += "$round/$arm"
+                    return final
+                } finally {
+                    VoxLinguaDetector.observeLifecycleForTest = null
+                    VoxLinguaDetector.observeScoresForTest = null
+                }
+            }
+            repeat(3) { round ->
+                val order = if (round % 2 == 0) listOf("recheck", "reuse") else listOf("reuse", "recheck")
+                assertEquals(compare(round, order.first()), compare(round, order.last()))
+            }
+            assertEquals(compare(3, "different_pcm"), compare(3, "different_settings"))
+
+            val parakeet = requireNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+            val config = settings.copy(routes = mapOf("en" to english.id, "cs" to parakeet.id),
+                routingFallbackModelId = parakeet.id)
+            val rate = AudioCapture.SAMPLE_RATE
+            val joined = FloatArray(rate * 4) { if (it % 2 == 0) 0.1f else -0.1f } +
+                FloatArray(rate / 2) + FloatArray(rate * 4) { if (it % 2 == 0) 0.2f else -0.2f }
+            val mixed = CapturedSpeech(joined, SpeechGate().speechRange(joined, rate))
+            for (failure in listOf(LanguageDetectorException(IllegalStateException()), ModelIntegrityException())) {
+                var calls = 0
+                val handoff = recognition.nativeWork.withLock {
+                    recognition.openSpeechModel(preview.choice).use { live ->
+                        recognition.finishWithOpenModel(config, live, mixed, "en", streamingPreview = preview,
+                            detectLanguage = { if (++calls == 1) "cs" else throw failure })
+                    }
+                }
+                assertTrue("An optional language probe must fail in this case", calls > 1)
+                assertEquals("Stop must check again after a failed optional probe", preview, handoff)
+                val stopBeforeDecoding = IllegalStateException("Routed to verified Parakeet")
+                val secondAttempt = mutableListOf<Int>()
+                val error = runCatching {
+                    recognition.finish(config, handoff, false, joined, mixed.bounds, verifyModel = { model ->
+                        assertEquals(parakeet, model)
+                        throw stopBeforeDecoding
+                    }, detectLanguage = { audio ->
+                        secondAttempt += audio.size
+                        when (secondAttempt.size) {
+                            2 -> "en"
+                            else -> "cs"
+                        }
+                    }, previewLanguage = "en", retireLiveCleanup = {})
+                }.exceptionOrNull()
+                assertSame(stopBeforeDecoding, error)
+                assertEquals("Stop confirms the opening and ending for the optional split", 3, secondAttempt.size)
+            }
+        }
+        assertTrue("Wrong number of final detector opens or calls: $mismatches", mismatches.isEmpty())
     }
 
     @Test

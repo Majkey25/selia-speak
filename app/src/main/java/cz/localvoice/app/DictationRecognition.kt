@@ -119,6 +119,7 @@ internal data class SessionRecognition(
     val requiresFinalLanguageCheck: Boolean = false,
     val splitAt: Int? = null,
     val recoverParakeetEdge: Boolean = false,
+    val confirmedSwitch: DictationRecognition.ConfirmedSwitch? = null,
 )
 
 internal data class CapturedSpeech(val samples: FloatArray, val bounds: SpeechGate.Bounds) {
@@ -162,10 +163,17 @@ internal class DictationRecognition(
         LocalRecognizer(context, model, language)
     },
 ) {
-    private data class FinalRoute(
+    internal data class FinalRoute(
         val choice: RecognitionChoice,
         val splitAt: Int? = null,
         val recoverParakeetEdge: Boolean = false,
+    )
+
+    internal data class ConfirmedSwitch(
+        val route: FinalRoute,
+        val speech: CapturedSpeech,
+        val config: SpeakConfig,
+        val previewLanguage: String?,
     )
 
     val nativeWork: Mutex get() = recognitionWork
@@ -409,19 +417,23 @@ internal class DictationRecognition(
     ): SessionRecognition {
         val reusable = preview?.takeIf { it.result != null && !overflow }
         val contextSamples = minOf(bounds.routingSamples, ROUTING_FINAL_SAMPLES)
-        val checkLanguage = config.routingEnabled &&
+        val confirmedRoute = preview?.confirmedSwitch?.takeIf {
+            !overflow && config.routingEnabled && it.config == config && it.previewLanguage == previewLanguage &&
+                it.speech.samples === samples && it.speech.bounds == bounds
+        }?.route
+        val checkLanguage = confirmedRoute == null && config.routingEnabled &&
             (preview == null || preview.requiresFinalLanguageCheck ||
                 contextSamples - preview.languageContextSamples >= AudioCapture.SAMPLE_RATE)
         val speech = CapturedSpeech(samples, bounds)
         val detectorSpec = if (checkLanguage) ModelCatalog.byId(config.detectorModelId) else null
         val routingRange = if (checkLanguage) speech.routingRange(detectorSpec) else null
-        if (routingRange == null && reusable != null) return reusable
+        if (confirmedRoute == null && routingRange == null && reusable != null) return reusable
 
         return withContext(Dispatchers.Default) {
             nativeWork.withLock {
                 val measure = BuildConfig.DEBUG && observeFinalTailForTest != null
                 val routingStarted = if (measure) SystemClock.elapsedRealtime() else 0L
-                val route = if (routingRange != null) {
+                val route = confirmedRoute ?: if (routingRange != null) {
                     suspend fun resolve(detect: suspend (FloatArray) -> String?) =
                         chooseFinalRoute(config, speech, routingRange, previewLanguage, detect,
                             streamingPreview = preview, checkedOpening = checkedOpening)
@@ -499,8 +511,16 @@ internal class DictationRecognition(
         val range = speech.routingRange(spec)
         val measure = BuildConfig.DEBUG && streamingPreview != null && observeFinalTailForTest != null
         val started = if (measure) SystemClock.elapsedRealtime() else 0L
+        var detectorFailed = false
         suspend fun resolve(opening: Pair<FloatArray, String?>? = null, detect: suspend (FloatArray) -> String?) =
-            chooseFinalRoute(config, speech, range, previewLanguage, detect,
+            chooseFinalRoute(config, speech, range, previewLanguage, { audio ->
+                try {
+                    detect(audio)
+                } catch (error: Exception) {
+                    if (error is LanguageDetectorException || error is ModelIntegrityException) detectorFailed = true
+                    throw error
+                }
+            },
                 propagateDetectorFailure = true, checkedOpening = opening,
                 streamingPreview = streamingPreview,
                 preparedParakeetLanguage = preparedParakeetLanguage.takeIf { recognizer.spec.id == ModelCatalog.PARAKEET_V3_MODEL_ID })
@@ -529,8 +549,13 @@ internal class DictationRecognition(
         }
         val choice = route.choice
         val contextSamples = minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES)
-        // A route change needs the ordinary final path, including streaming-to-batch padding.
-        if (streamingPreview != null && streamingPreview.choice != choice) return streamingPreview
+        // Keep the preview choice for streaming-to-batch padding. Stop can use the completed
+        // route once the former recognizer has closed.
+        if (streamingPreview != null && streamingPreview.choice != choice) {
+            // Optional routing probes can fall back if the open model leaves too little memory.
+            if (detectorFailed) return streamingPreview
+            return streamingPreview.copy(confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
+        }
         if (choice.model != recognizer.spec) {
             return SessionRecognition(choice, null, contextSamples,
                 splitAt = route.splitAt, recoverParakeetEdge = route.recoverParakeetEdge)
