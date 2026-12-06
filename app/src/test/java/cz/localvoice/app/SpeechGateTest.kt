@@ -119,10 +119,14 @@ class SpeechGateTest {
 
         assertNull(window.accept(resumed.copyOfRange(0, 517)))
         assertTrue(window.checking)
-        assertContentEquals(resumed.copyOf(2 * rate), window.accept(resumed.copyOfRange(517, 2 * rate)))
+        val short = checkNotNull(window.accept(resumed.copyOfRange(517, 2 * rate + 319)))
+        assertEquals(5 * rate / 2, short.start)
+        assertContentEquals(resumed.copyOf(2 * rate), short.samples)
         assertTrue(window.checking)
         window.resolve(retry = true)
-        assertContentEquals(resumed, window.accept(resumed.copyOfRange(2 * rate, resumed.size)))
+        val extended = checkNotNull(window.accept(resumed.copyOfRange(2 * rate + 319, resumed.size)))
+        assertEquals(short.start, extended.start)
+        assertContentEquals(resumed, extended.samples)
         window.resolve(retry = false)
         assertFalse(window.checking)
         assertNull(window.accept(tone(rate, 0.12f)))
@@ -187,7 +191,7 @@ class SpeechGateTest {
     }
 
     @Test fun longerRoutingWindowKeepsTheLeadInAndTheCompleteLastChunk() = runBlocking<Unit> {
-        val opening = SpeechGate.RoutedPrefix(floatArrayOf(1f, 2f, 3f), languageOffset = 1)
+        val opening = SpeechGate.RoutedPrefix(floatArrayOf(1f, 2f, 3f), languageOffset = 1, captureOffset = 11)
         val input = Channel<FloatArray>(3).apply {
             send(floatArrayOf(4f, 5f))
             send(floatArrayOf(6f, 7f, 8f))
@@ -197,6 +201,7 @@ class SpeechGateTest {
         suspend fun nextChunk() = input.receiveCatching().getOrNull()
 
         val longer = checkNotNull(opening.extendLanguageWindow(5, ::nextChunk))
+        assertEquals(11, longer.captureOffset)
         assertContentEquals(floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f), longer.previewAudio)
         assertContentEquals(floatArrayOf(2f, 3f, 4f, 5f, 6f, 7f, 8f), longer.languageAudio())
         assertNull(longer.extendLanguageWindow(9, ::nextChunk))
@@ -343,6 +348,7 @@ class SpeechGateTest {
         input.close()
 
         val routedPrefix = gate.readRoutedPrefix(16_000) { input.receiveCatching().getOrNull() }
+        assertEquals(58_240, routedPrefix.captureOffset)
         val prefix = routedPrefix.languageAudio()
         assertEquals(48_000, prefix.size)
         assertEquals(46_080, prefix.count { abs(it) == 0.1f })

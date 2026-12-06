@@ -2996,6 +2996,42 @@ omit PCM replay and add `-e completeShortEndingAuditPause true` and
 `-e completeShortEndingRescue true`. The strict test requires an actual
 blank confirmed ending before it checks the exact recovered text.
 
+#### Confirming the same live speech after Stop
+
+The live detector can confirm Czech on the first two seconds after a
+pause. Stop can classify a later, more tightly cropped window as Czech
+and still fail to confirm sustained speech in that crop. In this case,
+Selia Speak checks that the live window matches the complete capture
+sample for sample and lies wholly after the final pause. Stop requires
+the same language label, checks speech on the matching window again,
+and independently confirms the leading language and speech before
+switching to Orukeet. A captured sample change, overflow, or a window
+outside the final pause bounds rejects the live evidence.
+
+On an offline Huawei YAL-L21, the paired editor test played the pinned
+English and Czech clips through the speaker into the microphone. It ran
+final recognition again on the same captured PCM with no live evidence.
+That run used Zipformer and made eight edits in 42 reference words.
+The editor committed Orukeet's result with six edits and all 34 English
+words intact. Stop to editor ready took 6.328 s. Undo restored the text
+and caret. The model still made errors in the recovered Czech ending.
+Two other acoustic takes logged the live confirmation and five edits
+each. The phone was powered by USB.
+
+With the same Czech and English routes and the same Orukeet fallback,
+an English control followed by silence and seeded noise stayed on
+Zipformer and matched all 34 words. A full-window detector and speech
+check passed on a different acoustic take that already selected Orukeet
+through ordinary routing. The full-window alternative remains
+unverified on a capture that needs the live confirmation.
+
+Use the short complete ending editor setup above with
+`-e completeShortEndingTrimmedTail true`. For the microphone comparison,
+omit PCM replay and add `-e completeShortEndingAuditPause true` and
+`-e completeShortEndingCompareLiveProof true`. The test requires the
+live confirmation branch and an improvement over recognition of the
+same PCM without that evidence.
+
 #### Keeping quiet context after a language pause
 
 On the same fixtures, the three-second Czech clip

@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
@@ -3328,8 +3329,10 @@ class FloatingDictationPowerInstrumentedTest {
                 val trimmedTail = auditArguments.getString("completeShortEndingTrimmedTail") == "true"
                 val auditPause = auditArguments.getString("completeShortEndingAuditPause") == "true"
                 val requireRescue = auditArguments.getString("completeShortEndingRescue") == "true"
+                val compareLiveProof = auditArguments.getString("completeShortEndingCompareLiveProof") == "true"
                 require(!auditPause || trimmedTail)
                 require(!requireRescue || auditPause)
+                require(!compareLiveProof || auditPause && config.livePreview && !baseline)
                 require(!trimmedTail || completeEnding == "cs-6672510053332439564.wav")
                 val boost = minOf(CZECH_LOOPBACK_GAIN, 0.75f / ending.samples.maxOf(::abs))
                 val gain = when {
@@ -3344,6 +3347,15 @@ class FloatingDictationPowerInstrumentedTest {
                 val playback = openingAudio + FloatArray(ending.samples.size) { ending.samples[it] * gain }
                 val reference = "$opening ${ending.reference.joinToString(" ")}"
                 val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
+                if (compareLiveProof) {
+                    val seed = kotlin.random.Random(42)
+                    val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
+                    record("matching_live_english_noise", english + separation + english + FloatArray(4 * rate) + noise, stopLabel,
+                        matches = { " country can do for you " in it }, matchesFinal = { it.trim() == opening },
+                        routedReference = opening, routingLogAfterEnd = "final model=${config.routes.getValue("en")} language=en")
+                    check(routedMismatches.isEmpty()) { "English with trailing noise changed routes or words" }
+                }
+                val recordingStart = System.currentTimeMillis()
                 val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 val paused = AtomicReference<Pair<Int, IntRange>?>()
                 val nativeClauses = ConcurrentLinkedQueue<Pair<IntRange, Boolean>>()
@@ -3389,6 +3401,40 @@ class FloatingDictationPowerInstrumentedTest {
                     val text = checkNotNull(inserted).trim()
                     Log.i("SeliaSpeakQA", "pause_decode case=$completeEnding route=${choice.model.id} " +
                         "editor_edits=${wordEdits(reference, text)} pause=$pause native=$clauses")
+                    if (compareLiveProof) {
+                        val matched = automation.awaitRoutingLog(recordingStart,
+                            "confirmed late route from matching live samples language=cs", timeoutMs = 500, required = false)
+                        val englishModel = checkNotNull(ModelCatalog.byId(config.routes["en"]))
+                        val openingChoice = RecognitionChoice(englishModel, "en")
+                        val gate = SpeechGate()
+                        val bounds = checkNotNull(gate.findCapturedSpeechRange(speech.samples))
+                        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                        val ending = checkNotNull(gate.findSpeechRange(speech.samples, rate, startInclusive = checkNotNull(pause).first,
+                            endExclusive = end))
+                        val withoutProof = DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+                            val detectorSpec = checkNotNull(ModelCatalog.byId(config.detectorModelId))
+                            files.verify(detectorSpec)
+                            val endingLanguage = SpeechLanguageDetector(context, detectorSpec).use { detector ->
+                                detector.detect(ending.trim(speech.samples))
+                            }
+                            val caller = kotlin.coroutines.coroutineContext
+                            val endingSpeech = supportsSpeechRetry(context.assets, speech.samples, ending.audio,
+                                requireValidScore = true, requireSustainedSpeech = true, checkpoint = caller::ensureActive)
+                            Log.i("SeliaSpeakQA", "live_proof_full_ending language=$endingLanguage confirmed=$endingSpeech span=${ending.audio}")
+                            DictationRecognition(context).finish(config, SessionRecognition(openingChoice, null, 3 * rate),
+                                false, speech.samples, bounds, verifyModel = files::verify,
+                                previewLanguage = "en", retireLiveCleanup = {})
+                        }
+                        val withoutProofEdits = wordEdits(reference, checkNotNull(withoutProof.result).text.wordsOnly())
+                        val editorEdits = wordEdits(reference, text)
+                        Log.i("SeliaSpeakQA", "live_proof_comparison without_model=${withoutProof.choice.model.id} " +
+                            "without_edits=$withoutProofEdits editor_model=${choice.model.id} editor_edits=$editorEdits")
+                        check(matched) { "Capture did not require the matching live speech branch" }
+                        check(withoutProof.choice == openingChoice && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID)
+                        check(text.startsWith("$opening ") && editorEdits < withoutProofEdits) {
+                            "Matching live speech did not improve the committed bilingual transcript"
+                        }
+                    }
                     if (requireRescue) {
                         check(emptyConfirmedEnding) {
                             "Capture did not reproduce an empty confirmed Orukeet ending"

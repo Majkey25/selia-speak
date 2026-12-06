@@ -121,7 +121,10 @@ internal data class SessionRecognition(
     val splitAt: Int? = null,
     val recoverParakeetEdge: Boolean = false,
     val confirmedSwitch: DictationRecognition.ConfirmedSwitch? = null,
+    val confirmedLiveEnding: ConfirmedLiveEnding? = null,
 )
+
+internal data class ConfirmedLiveEnding(val language: String, val span: IntRange, val samples: FloatArray)
 
 internal data class CapturedSpeech(val samples: FloatArray, val bounds: SpeechGate.Bounds) {
     fun trimmed(): FloatArray = bounds.trim(samples)
@@ -265,7 +268,7 @@ internal class DictationRecognition(
                 AudioCapture.SAMPLE_RATE, VOX_MIN_ROUTING_TAIL_SAMPLES, ROUTING_PREVIEW_RETRY_SAMPLES,
             )
         } else null
-        val deferred = incomplete.copy(requiresFinalLanguageCheck = true)
+        var deferred = incomplete.copy(requiresFinalLanguageCheck = true)
         val result = recognizer.use { activeRecognizer ->
             val stream = tryPreview { activeRecognizer.openStream() } ?: return incomplete
             var needsFinalDecode = false
@@ -280,13 +283,20 @@ internal class DictationRecognition(
                         val language = tryPreview {
                             val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
                             verifyModel(detector)
-                            activeRecognizer.checkLanguageWithVoxLingua(detector, window).orEmpty()
+                            activeRecognizer.checkLanguageWithVoxLingua(detector, window.samples).orEmpty()
                         }?.takeIf(String::isNotEmpty) ?: return false
                         coroutineContext.ensureActive()
-                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview after pause language=$language samples=${window.size}")
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview after pause language=$language samples=${window.samples.size}")
                         if (language != choice.language && (choice.model.manualLanguage || language !in choice.model.languages)) {
                             val confirmedAlternate = language in alternateLanguages &&
-                                tryPreview { confirmTailSpeech(window, window.indices) } == true
+                                tryPreview { confirmTailSpeech(window.samples, window.samples.indices) } == true
+                            if (confirmedAlternate && pauseCheck.canRetry) {
+                                routedPrefix?.captureOffset?.let { offset ->
+                                    val start = offset + window.start
+                                    deferred = deferred.copy(confirmedLiveEnding =
+                                        ConfirmedLiveEnding(language, start until start + window.samples.size, window.samples))
+                                }
+                            }
                             if (confirmedAlternate || !pauseCheck.canRetry) {
                                 if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for language=$language")
                                 return false
@@ -428,6 +438,9 @@ internal class DictationRecognition(
         retireLiveCleanup: suspend () -> Unit,
     ): SessionRecognition {
         val reusable = preview?.takeIf { it.result != null && !overflow }
+        val routingPreview = if (overflow && preview?.confirmedLiveEnding != null) {
+            preview.copy(confirmedLiveEnding = null)
+        } else preview
         val contextSamples = minOf(bounds.routingSamples, ROUTING_FINAL_SAMPLES)
         val confirmedRoute = preview?.confirmedSwitch?.takeIf {
             !overflow && config.routingEnabled && it.config == config && it.previewLanguage == previewLanguage &&
@@ -448,7 +461,7 @@ internal class DictationRecognition(
                 val route = confirmedRoute ?: if (routingRange != null) {
                     suspend fun resolve(detect: suspend (FloatArray) -> String?) =
                         chooseFinalRoute(config, speech, routingRange, previewLanguage, detect,
-                            streamingPreview = preview, checkedOpening = checkedOpening)
+                            streamingPreview = routingPreview, checkedOpening = checkedOpening)
                     if (detectLanguage != null) resolve(detectLanguage) else {
                         val spec = requireNotNull(detectorSpec)
                         // Both final windows are independent inputs to the same detector.
@@ -789,6 +802,7 @@ internal class DictationRecognition(
         checkedEnding: Pair<IntRange, String>? = null,
         pauseAfter: Int = 0,
         streamedOpening: Boolean = false,
+        liveEnding: ConfirmedLiveEnding? = null,
     ): FinalRoute? {
         if (config.livePreview && !streamedOpening || config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID ||
             !config.routingFallbackOnLanguageChange || speech.bounds.routingSamples <= ROUTING_FINAL_SAMPLES) return null
@@ -808,7 +822,13 @@ internal class DictationRecognition(
 
         val ending = utterance(pause, end) ?: return null
         return try {
-            val reused = checkedEnding?.takeIf { it.first.first >= pause && it.first.last < end }
+            val reused = if (liveEnding != null) {
+                val span = liveEnding.span
+                if (span.first < pause || span.last >= end || liveEnding.samples.isEmpty() ||
+                    span.last - span.first + 1 != liveEnding.samples.size ||
+                    !liveEnding.samples.indices.all { samples[span.first + it] == liveEnding.samples[it] }) return null
+                span to liveEnding.language
+            } else checkedEnding?.takeIf { it.first.first >= pause && it.first.last < end }
             val after = reused?.second ?: detectLanguage(ending.trim(samples))
             if (after == checkedOpening || after !in config.routes || after !in fallback.languages ||
                 checkedEnding != null && after != checkedEnding.second) return null
@@ -820,11 +840,15 @@ internal class DictationRecognition(
             val choice = selectModel(config, after, previewLanguage = before)
             if (choice.model != fallback || choice.language != null) return null
             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "language change across pause before=$before after=$after")
-            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, ending.audio)
+            if (BuildConfig.DEBUG && liveEnding != null) {
+                Log.d("SeliaSpeakRouting", "confirmed late route from matching live samples language=$after")
+            }
+            val confirmedEnding = liveEnding?.span ?: ending.audio
+            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, confirmedEnding)
             // A matching streaming opening and a confirmed Czech clause allow a narrow retry.
             val retry = ModelCatalog.byId(config.routes[after])
                 ?.takeIf { streamedOpening && it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID }
-                ?.let { RecognitionChoice(it, after) to ending.audio }
+                ?.let { RecognitionChoice(it, after) to confirmedEnding }
             FinalRoute(choice, retryEnding = retry)
         } catch (error: LanguageDetectorException) {
             if (propagateDetectorFailure) throw error
@@ -921,7 +945,13 @@ internal class DictationRecognition(
         if (lateChoice.language != null) return unchanged
         if (!hasConfirmedSpeech(samples, tail.audio)) {
             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "late route rejected: no confirmed speech")
-            return unchanged
+            val live = streamingPreview?.confirmedLiveEnding?.takeIf {
+                vox && bounds.ordinaryOnset && streamedContext != null && it.language == detected &&
+                    it.span.first <= tail.audio.last && it.span.last >= tail.audio.first
+            } ?: return unchanged
+            // Stop's trimmed window can miss voiced samples from the same post-pause utterance.
+            return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
+                checkedOpening = language, streamedOpening = true, liveEnding = live) ?: unchanged
         }
         val split = if (lateChoice.model.family == ModelFamily.NEMOTRON) {
             confirmedLanguageSplit(speech, openingRange.last + 1, tail.audio.first, language, detected, detectLanguage)

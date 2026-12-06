@@ -91,7 +91,12 @@ class SpeechGate(
             ordinaryOnset = minimumRms == DEFAULT_MINIMUM_RMS && startInclusive == 0)
     }
 
-    internal data class RoutedPrefix(val previewAudio: FloatArray, val languageOffset: Int, val quietWindow: IntRange? = null) {
+    internal data class RoutedPrefix(
+        val previewAudio: FloatArray,
+        val languageOffset: Int,
+        val quietWindow: IntRange? = null,
+        val captureOffset: Int? = null,
+    ) {
         val quiet: Boolean get() = quietWindow != null
 
         fun languageAudio(): FloatArray =
@@ -205,7 +210,7 @@ class SpeechGate(
             prefixStart = (frames.speechStart - paddingSamples(sampleRate, frames.quietOnset)).coerceAtLeast(0)
         }
         val previewStart = (prefixStart - previewLead).coerceAtLeast(0).toInt()
-        return RoutedPrefix(copyFrom(previewStart), prefixStart - previewStart)
+        return RoutedPrefix(copyFrom(previewStart), prefixStart - previewStart, captureOffset = previewStart)
     }
 
     internal suspend fun readFinalLanguageWindow(
@@ -243,6 +248,8 @@ class SpeechGate(
         }
     }
 
+    internal data class LocatedLanguageWindow(val start: Int, val samples: FloatArray)
+
     internal inner class PreviewLanguageWindow(
         sampleRate: Int, private val contextSamples: Int, private val retrySamples: Int = contextSamples,
     ) {
@@ -253,6 +260,7 @@ class SpeechGate(
         private var samplesRead = 0
         private var paused = false
         private var window: FloatArray? = null
+        private var windowStart = 0
         private var filled = 0
         private var required = contextSamples
         val checking: Boolean get() = window != null
@@ -265,8 +273,8 @@ class SpeechGate(
             if (retry) required = retrySamples else window = null
         }
 
-        fun accept(samples: FloatArray): FloatArray? {
-            var ready: FloatArray? = null
+        fun accept(samples: FloatArray): LocatedLanguageWindow? {
+            var ready: LocatedLanguageWindow? = null
             var from = 0
             while (from < samples.size) {
                 val frameOffset = samplesRead % frameSize
@@ -283,6 +291,7 @@ class SpeechGate(
                     if (paused && lastActive == samplesRead) {
                         paused = false
                         window = FloatArray(retrySamples)
+                        windowStart = samplesRead - frameSize
                         filled = 0
                         required = contextSamples
                     }
@@ -292,7 +301,9 @@ class SpeechGate(
                     val copied = minOf(frameSize, pending.size - filled)
                     frame.copyInto(pending, filled, endIndex = copied)
                     filled += copied
-                    if (ready == null && filled >= required) ready = pending.copyOf(required)
+                    if (ready == null && filled >= required) {
+                        ready = LocatedLanguageWindow(windowStart, pending.copyOf(required))
+                    }
                 }
             }
             return ready

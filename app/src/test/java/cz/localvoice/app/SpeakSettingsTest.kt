@@ -552,6 +552,57 @@ class SpeakSettingsTest {
         assertEquals(english, choose(streaming = false, "cs", null))
     }
 
+    @Test fun exactLiveSpeechCanRescueAClippedFinalConfirmation() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, fallback.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, livePreview = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        fun phrase(samples: Int, level: Float) = FloatArray(samples) { if (it % 2 == 0) level else -level }
+        val head = phrase(9 * rate, 0.1f)
+        val czechStart = head.size + rate / 2
+        val audio = (head + FloatArray(rate / 2) + phrase(4 * rate, 0.2f)).apply { this[czechStart + 7] = 0.22f }
+        val bounds = SpeechGate().speechRange(audio, rate)
+        val live = ConfirmedLiveEnding("cs", czechStart until czechStart + 2 * rate,
+            audio.copyOfRange(czechStart, czechStart + 2 * rate))
+        class Selected(val model: ModelSpec) : RuntimeException()
+
+        suspend fun choose(
+            evidence: ConfirmedLiveEnding? = live, ending: String = "cs", stale: Boolean = false,
+            overflow: Boolean = false, leading: Boolean = true,
+        ): ModelSpec {
+            val captured = if (stale) audio.copyOf().apply { this[czechStart + 7] = 0f } else audio
+            val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
+                confirmedLiveEnding = evidence)
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, span ->
+                // The clipped final window lost what the live speech check recognized.
+                span == live.span || leading && span.last < czechStart
+            })
+            return assertFailsWith<Selected> {
+                recognition.finish(config, preview, overflow, captured, bounds,
+                    verifyModel = { throw Selected(it) },
+                    detectLanguage = { window -> if (window.any { it == 0.1f }) "en" else ending },
+                    previewLanguage = "en", retireLiveCleanup = {})
+            }.model
+        }
+
+        assertEquals(fallback, choose())
+        assertEquals(english, choose(evidence = null))
+        assertEquals(english, choose(stale = true))
+        assertEquals(english, choose(overflow = true))
+        assertEquals(english, choose(leading = false))
+        assertEquals(english, choose(ending = "sk"))
+        assertEquals(english, choose(evidence = live.copy(language = "sk")))
+        assertEquals(english, choose(evidence = live.copy(span = (live.span.first + 2)..(live.span.last + 2))))
+        assertEquals(english, choose(evidence = live.copy(span = audio.lastIndex until audio.lastIndex + live.samples.size)))
+        val wrongSide = 8 * rate until ROUTING_FINAL_SAMPLES + rate / 5
+        assertEquals(english, choose(evidence = live.copy(span = wrongSide,
+            samples = audio.copyOfRange(wrongSide.first, wrongSide.last + 1))))
+    }
+
     @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID
         val nemotron = requireNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))
