@@ -215,11 +215,13 @@ class SpeakSettingsTest {
         val opening = FloatArray(ROUTING_FINAL_SAMPLES) { if (it % 2 == 0) 0.1f else -0.1f }
         val tail = FloatArray(2 * AudioCapture.SAMPLE_RATE) { if (it % 2 == 0) 0.2f else -0.2f }
         val audio = opening + tail
+        val retry = audio.copyOfRange(audio.size - 8 * AudioCapture.SAMPLE_RATE, audio.size)
         val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
         val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
 
         suspend fun prepare(
             settings: SpeakConfig, ending: String, expectTail: Boolean, openingLanguage: String = "en",
+            expectRetry: Boolean = false,
         ): RecognitionChoice {
             val checked = mutableListOf<Int>()
             val prepared = recognition.prepareRoutedOrukeet(settings, null, { opening },
@@ -230,26 +232,27 @@ class SpeakSettingsTest {
                         assertTrue(opening.contentEquals(samples))
                         openingLanguage
                     } else {
-                        assertTrue(tail.contentEquals(samples))
+                        val expected = if (checked.size == 2) tail else retry
+                        assertTrue(expected.contentEquals(samples))
                         ending
                     }
                 },
                 verifyCandidate = { error("A possible switch must be checked before opening a batch model") },
                 finalAudio = { speech },
             )
-            assertEquals(listOfNotNull(opening.size, tail.size.takeIf { expectTail }), checked)
+            assertEquals(listOfNotNull(opening.size, tail.size.takeIf { expectTail }, retry.size.takeIf { expectRetry }), checked)
             return checkNotNull(prepared).choice
         }
 
         assertEquals(RecognitionChoice(orukeet, null), prepare(config, "cs", expectTail = true))
         assertEquals(RecognitionChoice(english, "en"), prepare(config, "en", expectTail = true))
-        assertEquals(RecognitionChoice(english, "en"), prepare(config, "sk", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"), prepare(config, "sk", expectTail = true, expectRetry = true))
         assertEquals(RecognitionChoice(english, "en"),
             prepare(config.copy(routingFallbackOnLanguageChange = false), "cs", expectTail = false))
         val noPreview = config.copy(livePreview = false)
         assertEquals(RecognitionChoice(orukeet, null), prepare(noPreview, "cs", expectTail = true))
         assertEquals(RecognitionChoice(english, "en"), prepare(noPreview, "en", expectTail = true))
-        assertEquals(RecognitionChoice(english, "en"), prepare(noPreview, "sk", expectTail = true))
+        assertEquals(RecognitionChoice(english, "en"), prepare(noPreview, "sk", expectTail = true, expectRetry = true))
         val fastConformer = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
         markModelInstalled(fastConformer)
         val fastCzech = noPreview.copy(routes = noPreview.routes + ("cs" to fastConformer))
@@ -274,6 +277,8 @@ class SpeakSettingsTest {
         val bilingualWithJapanese = bilingualOpening.copy(routes = bilingualOpening.routes + ("ja" to nemotron))
         assertEquals(RecognitionChoice(parakeet, "cs"),
             prepare(bilingualWithJapanese, "en", expectTail = true, openingLanguage = "cs"))
+        assertEquals(RecognitionChoice(parakeet, "cs"),
+            prepare(bilingualWithJapanese, "sk", expectTail = true, openingLanguage = "cs"))
         assertEquals(RecognitionChoice(whisper, null),
             prepare(bilingualWithJapanese, "ja", expectTail = true, openingLanguage = "cs"))
         assertEquals(RecognitionChoice(parakeet, "cs"),
@@ -294,6 +299,7 @@ class SpeakSettingsTest {
 
         suspend fun checkTail(
             detector: String, tailSamples: Int, expectedTail: Int?, enabled: Boolean = true, previewLanguage: String? = "en",
+            expectedRetry: Int? = null,
         ) {
             val audio = FloatArray(10 * rate + tailSamples) { if (it % 2 == 0) 0.1f else -0.1f }
             val checked = mutableListOf<Int>()
@@ -306,15 +312,44 @@ class SpeakSettingsTest {
                 },
                 previewLanguage = previewLanguage, retireLiveCleanup = {})
             assertEquals(preview, result)
-            assertEquals(listOfNotNull(10 * rate, expectedTail), checked, "$detector with $tailSamples tail samples")
+            assertEquals(listOfNotNull(10 * rate, expectedTail, expectedRetry), checked, "$detector with $tailSamples tail samples")
         }
         checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 6 * rate, null, enabled = false)
-        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 6 * rate, 6 * rate)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 6 * rate, 6 * rate, expectedRetry = 8 * rate)
         checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate - 1, null)
-        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate)
-        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate, previewLanguage = null)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate, expectedRetry = 8 * rate)
+        checkTail(ModelCatalog.VOXLINGUA_MODEL_ID, 2 * rate, 2 * rate, previewLanguage = null, expectedRetry = 8 * rate)
         checkTail("whisper-base-lid", 2 * rate, null)
         checkTail("whisper-base-lid", 3 * rate, 3 * rate)
+    }
+
+    @Test fun retriesAMissedEndingWithoutReadingTheConfirmedPrefix() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val rate = AudioCapture.SAMPLE_RATE
+        markModelInstalled(english.id)
+        markModelInstalled(fallback.id)
+        val config = SpeakConfig(activeModelId = english.id, livePreview = false, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to fallback.id),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val audio = FloatArray(15 * rate) { (if (it % 2 == 0) 1 else -1) * (0.02f + it.toFloat() / (16 * rate)) }
+        val opening = audio.copyOf(10 * rate)
+        val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
+        val recognition = DictationRecognition(context, confirmTailSpeech = { _, span ->
+            assertEquals(10 * rate until audio.size, span)
+            true
+        })
+        val windows = mutableListOf<FloatArray>()
+        val result = checkNotNull(recognition.prepareRoutedOrukeet(config, null, { opening },
+            verifyModel = { error("The selected fallback opens at Stop") },
+            detectLanguage = { samples -> windows += samples; listOf("en", "sk", "cs")[windows.lastIndex] },
+            verifyCandidate = { error("The selected fallback opens at Stop") },
+            previewLanguage = "en",
+            finalAudio = { speech },
+        ))
+        assertEquals(RecognitionChoice(fallback, null), result.choice)
+        assertEquals(listOf(10 * rate, 5 * rate, 8 * rate), windows.map { it.size })
+        assertTrue(windows.last().contentEquals(audio.copyOfRange(7 * rate, audio.size)))
     }
 
     @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {

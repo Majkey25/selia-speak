@@ -54,6 +54,7 @@ internal const val ROUTING_FINAL_SAMPLES = 10 * AudioCapture.SAMPLE_RATE
 internal const val ROUTING_PREVIEW_RETRY_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
 private val unmatchedRouteSuffixSeconds = intArrayOf(4, 8)
 private const val ROUTING_TAIL_SAMPLES = 6 * AudioCapture.SAMPLE_RATE
+private const val VOX_TAIL_RETRY_SAMPLES = 8 * AudioCapture.SAMPLE_RATE
 private const val MIN_ROUTING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
 private const val VOX_MIN_ROUTING_TAIL_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
 private const val VOX_OVERLAPPING_TAIL_SAMPLES = 3 * AudioCapture.SAMPLE_RATE
@@ -763,13 +764,30 @@ internal class DictationRecognition(
         }
         if (end - start < minimumTailSamples) return unchanged
         val caller = coroutineContext
-        val tail = SpeechGate().findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
+        val gate = SpeechGate()
+        val tail = gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
             startInclusive = start, checkpoint = { caller.ensureActive() }) ?: return unchanged
         if (tail.routingSamples < minimumTailSamples) return unchanged
+        val liveParakeet = config.livePreview &&
+            (opening.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID || fallback.id == ModelCatalog.PARAKEET_V3_MODEL_ID)
+        val canRetry = vox && start > openingRange.last && !liveParakeet
         val detected = try {
             val audio = tail.trim(samples)
             if (BuildConfig.DEBUG) observeFinalTailForTest?.invoke(tail.routingSamples, audio.size)
-            detectLanguage(audio)
+            val label = detectLanguage(audio)
+            if (canRetry && label !in config.routes) {
+                // Keep the first three seconds out of the expanded ending window.
+                val retryStart = maxOf(openingRange.first + MIN_ROUTING_TAIL_SAMPLES, end - VOX_TAIL_RETRY_SAMPLES)
+                val retry = if (retryStart < tail.audio.first) {
+                    gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, endExclusive = end,
+                        startInclusive = retryStart, checkpoint = { caller.ensureActive() })
+                } else null
+                if (retry != null && retry.audio.first < tail.audio.first) {
+                    detectLanguage(retry.trim(samples)).also { retried ->
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "late route retry language=$retried tail=$label")
+                    }
+                } else label
+            } else label
         } catch (error: LanguageDetectorException) {
             if (propagateDetectorFailure) throw error
             return unchanged

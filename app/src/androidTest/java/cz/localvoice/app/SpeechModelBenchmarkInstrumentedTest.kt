@@ -242,6 +242,7 @@ class SpeechModelBenchmarkInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("endingRetryLanguageChanges") == "true")
         val pauseProbe = arguments.getString("endingRetryAfterPause") == "true"
+        val lateTailProbe = arguments.getString("lateTailRetryProbe") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val controls = File(context.filesDir, "routing-unconfigured")
         assertEquals("Pinned Slovak and Slovenian controls",
@@ -265,6 +266,39 @@ class SpeechModelBenchmarkInstrumentedTest {
                     val openingRange = speech.routingRange(spec)
                     val opening = detector.detect(pcm.copyOfRange(openingRange.first, openingRange.last + 1))
                     val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, pcm.size)
+                    if (lateTailProbe) {
+                        val routes = setOf("en", "cs")
+                        val beginning = openingRange.last + 1
+                        fun ending(seconds: Int, limit: Int = beginning): IntRange? {
+                            val start = maxOf(limit, end - seconds * rate)
+                            if (end - start < 2 * rate) return null
+                            return gate.findSpeechRange(pcm, rate, endExclusive = end, startInclusive = start)
+                                ?.takeIf { it.routingSamples >= 2 * rate }?.audio
+                        }
+                        fun detect(range: IntRange?) = range?.let { detector.detect(pcm.copyOfRange(it.first, it.last + 1)) }
+                        val shortRange = ending(6).takeIf { opening in routes }
+                        val shortLabel = detect(shortRange)
+                        val limit = openingRange.first + 3 * rate
+                        fun retryEnding(seconds: Int): IntRange? =
+                            if (shortRange == null || shortLabel in routes) null
+                            else ending(seconds, limit)?.takeIf { it.first < shortRange.first }
+                        val wider8 = retryEnding(8)
+                        val wider10 = retryEnding(10)
+                        val at8 = SystemClock.elapsedRealtimeNanos()
+                        val label8 = detect(wider8)
+                        val ms8 = if (wider8 != null) (SystemClock.elapsedRealtimeNanos() - at8) / 1_000_000 else 0
+                        val at10 = SystemClock.elapsedRealtimeNanos()
+                        val label10 = if (wider10 == wider8) label8 else detect(wider10)
+                        val ms10 = if (wider10 != null && wider10 != wider8) (SystemClock.elapsedRealtimeNanos() - at10) / 1_000_000 else 0
+                        val baseline = shortLabel?.takeIf { it in routes && it != opening }
+                        val candidate8 = baseline ?: label8?.takeIf { it in routes && it != opening }
+                        val candidate10 = baseline ?: label10?.takeIf { it in routes && it != opening }
+                        Log.i(TAG, "late_tail_policy case=$name expected=$expected opening=$opening short=$shortLabel " +
+                            "short_n=${shortRange?.count()} label8=$label8 n8=${wider8?.count()} ms8=$ms8 " +
+                            "label10=$label10 n10=${wider10?.count()} ms10=$ms10 " +
+                            "baseline=$baseline candidate8=$candidate8 candidate10=$candidate10")
+                        return
+                    }
                     val retry = opening != configured && bounds.routingSamples > ROUTING_FINAL_SAMPLES &&
                         end > openingRange.last + 1
                     val short = if (retry) detector.detect(pcm.copyOfRange(end - 4 * rate, end)) else null
@@ -285,6 +319,9 @@ class SpeechModelBenchmarkInstrumentedTest {
                 }
 
                 for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) {
+                    if (lateTailProbe) {
+                        measure("en_once_cs_gain$gain", english + gap + FloatArray(czech.size) { czech[it] * gain }, "cs", "cs")
+                    }
                     for (seconds in listOf(2, 3, 4, 6, 8, 11)) {
                         val count = minOf(seconds * rate, czech.size)
                         val ending = FloatArray(count) { czech[it] * gain }
@@ -302,10 +339,22 @@ class SpeechModelBenchmarkInstrumentedTest {
                     val ending = FloatArray(clip.samples.size) { clip.samples[it] * gain }
                     measure(clip.name, ending, "cs", null)
                     measure("en_${clip.name}", englishOpening + ending, "cs", null)
+                    if (lateTailProbe) measure("en_once_${clip.name}", english + gap + ending, "cs", null)
                     if (pauseProbe) {
                         for (seconds in listOf(3, 4)) {
                             measure("en_${clip.name}_${seconds}s", englishOpening + ending.copyOf(seconds * rate), "cs", null)
                         }
+                    }
+                }
+                val lateTailHoldout = arguments.getString("lateTailCzechManifestSha256")
+                if (lateTailProbe && lateTailHoldout != null) {
+                    val holdout = File(context.filesDir, "short-czech-endings")
+                    assertEquals(lateTailHoldout, sha256(File(holdout, "cases.tsv")))
+                    for (clip in loadCases(holdout, mapOf("cs" to 12))) {
+                        val gain = minOf(CZECH_LOOPBACK_GAIN, 0.75f / clip.samples.maxOf(::abs))
+                        val ending = FloatArray(clip.samples.size) { clip.samples[it] * gain }
+                        measure("en_once_${clip.name}", english + gap + ending, "cs", "cs")
+                        measure("${clip.name}_en", ending + gap + english, "en", "en")
                     }
                 }
                 if (pauseProbe) {

@@ -3307,18 +3307,19 @@ class FloatingDictationPowerInstrumentedTest {
                 val gain = 10f.pow(10f / 20f)
                 for (index in indices) this[index] *= gain
             }
-            if (auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
-                // Cut in the pause between sentences, then leave time for the English prefix check.
-                val input = english.copyOf(rate * 2) + FloatArray(rate * 12 / 10) + czech
+            val retryTail = auditArguments.getString("tailRetryWithoutPreview") == "true"
+            if (retryTail || auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
+                val input = if (retryTail) english + FloatArray(rate / 2) + czech
+                else english.copyOf(rate * 2) + FloatArray(rate * 12 / 10) + czech
                 val since = System.currentTimeMillis()
-                val englishOpening = "ask not what your country can do for you"
+                val englishOpening = if (retryTail) LOOPBACK_ENGLISH_REFERENCE else "ask not what your country can do for you"
                 val reference = "$englishOpening $czechReference"
                 val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 var committed: String? = null
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, captured -> batch.complete(choice to captured) }
                 try {
-                    record("early_en_to_cs_without_preview", input, stopLabel, matches = {
+                    record(if (retryTail) "tail_retry_en_to_cs" else "early_en_to_cs_without_preview", input, stopLabel, matches = {
                         it.trim().startsWith(englishOpening) && it.trim().endsWith("rozhodnutí soudu") &&
                             wordEdits(reference, it.trim()) <= 3
                     }, previewExpected = false, expectedPreviewWords = "", routedReference = reference,
@@ -3329,13 +3330,25 @@ class FloatingDictationPowerInstrumentedTest {
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
                 }
-                if (!config.routingAutomaticFallback) automation.awaitRoutingLog(since, "final detector language=cs")
+                if (retryTail) {
+                    automation.awaitRoutingLog(since, "final detector language=en")
+                    automation.awaitRoutingLog(since, "late route retry language=cs", matchPrefix = true)
+                } else if (!config.routingAutomaticFallback) {
+                    automation.awaitRoutingLog(since, "final detector language=cs")
+                }
                 check(routedMismatches.isEmpty()) { "Early language change mismatches: $routedMismatches" }
                 val (choice, captured) = withTimeout(5_000) { batch.await() }
                 check(choice.model.id == ModelCatalog.ORUKEET_MODEL_ID && choice.language == null)
                 DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
                     val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { captured }
                     check(checkNotNull(replay.result).text.wordsOnly() == committed)
+                }
+                if (retryTail) {
+                    val englishReference = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
+                    record("tail_retry_only_en", english + gap + english + gap + english, stopLabel,
+                        matches = { it.trim() == englishReference }, previewExpected = false, expectedPreviewWords = "",
+                        routedReference = englishReference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+                    check(routedMismatches.isEmpty()) { "English route changed: $routedMismatches" }
                 }
                 return
             }
@@ -3367,7 +3380,8 @@ class FloatingDictationPowerInstrumentedTest {
 
         suspend fun recordReverseHandoff() {
             if (auditArguments.getString("lateHandoffWithoutPreview") == "true" ||
-                auditArguments.getString("earlyHandoffWithoutPreview") == "true") {
+                auditArguments.getString("earlyHandoffWithoutPreview") == "true" ||
+                auditArguments.getString("tailRetryWithoutPreview") == "true") {
                 recordUnpreviewedHandoffs()
                 return
             }
