@@ -902,11 +902,9 @@ internal class DictationRecognition(
                 startInclusive = start, checkpoint = caller::ensureActive)
         } else null
         if (tail == null || tail.routingSamples < minimumTailSamples) {
-            return if (previewLanguage == language) {
-                // A fresh onset check can omit the beginning of a phrase that crosses the opening window.
-                checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
-                    checkedOpening = language, streamedOpening = streamedContext != null) ?: unchanged
-            } else unchanged
+            // Confirm both sides when the final window leaves too little of the second phrase.
+            return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
+                checkedOpening = language, streamedOpening = streamedContext != null) ?: unchanged
         }
         val liveParakeet = config.livePreview &&
             (opening.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID || fallback.id == ModelCatalog.PARAKEET_V3_MODEL_ID)

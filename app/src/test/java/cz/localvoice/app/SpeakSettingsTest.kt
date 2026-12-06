@@ -549,7 +549,10 @@ class SpeakSettingsTest {
         assertEquals(fallback, choose(streaming = false, "cs", "en"))
         assertEquals(fallback, choose(streaming = true, "cs", "en"))
         assertEquals(english, choose(streaming = true, "sk", "en"))
-        assertEquals(english, choose(streaming = false, "cs", null))
+        assertEquals(fallback, choose(streaming = false, "cs", null))
+        assertEquals(english, choose(streaming = false, "sk", null))
+        assertEquals(english, choose(streaming = false, "en", null))
+        assertEquals(english, choose(streaming = true, "cs", null))
     }
 
     @Test fun anUnassignedTailCanOmitTheStartOfASecondLanguage() = runBlocking<Unit> {

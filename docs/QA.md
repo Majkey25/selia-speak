@@ -2889,9 +2889,10 @@ with `-e reverseRouteHandoffOverlay true -e handoffLanguageChangeFallback true`,
 
 The final language check can have two seconds of audio available after
 the opening window even when a fresh speech gate makes that ending
-shorter. If the opening language was confirmed, Selia Speak uses the
-existing pause check in this case. Both sides still need enough speech
-and distinct configured languages before the fallback can take over.
+shorter. Selia Speak can check both sides of a pause when the ending is
+too short. Both sides need enough speech and distinct configured
+languages. The leading side must agree with the final opening check.
+With live preview on, a matching streaming opening is also required.
 
 An offline USB-powered Huawei YAL-L21 replayed two English clips and the
 full eight-word Czech FLEURS utterance `cs-6672510053332439564.wav`
@@ -2910,7 +2911,7 @@ Both runs retained all 34 English words. The candidate kept the Czech
 ending `za čtyři roky` and matched a fresh decode of its exact captured
 PCM and bounds. Undo restored the text and caret on both builds. A JVM
 regression exercises the short gated window with preview on and off,
-an unassigned language, and an unconfirmed opening. The PCM replay
+an unassigned language, and the absence of an early hint. The PCM replay
 bypasses the acoustic path.
 
 The two builds also ran the same 54-case native route probe. They used
@@ -3189,6 +3190,45 @@ above, with Parakeet TDT v3 and Whisper Small also installed. Run the same
 command with `-e bilingualEndingAlternates true`. The app uses the same
 Whisper Small model files for ASR and language detection. The benchmark
 uses the ASR catalog entry.
+
+#### Recovering a short ending without an early language hint
+
+With live preview off, Selia Speak can check both sides of the pause
+when the final tail is too short and no earlier language hint is
+available. For example, cleanup can keep the service from preparing a
+speech model during recording. The two sides must independently have
+confirmed speech and distinct configured languages. The leading
+language must agree with the final opening window.
+
+On the offline, USB-powered Huawei YAL-L21, the same six digital
+English-to-Czech recordings selected Orukeet five times with an English
+opening hint on both builds. Without the hint, the reference selected
+Orukeet four times and the candidate five times. The change recovered
+`cs-6672510053332439564.wav`, whose gated tail was 31,680 samples. Its
+final route selection took 315 ms on the reference and 609 ms on the
+candidate in these individual runs. The 18 digital English, Slovak and
+Slovenian endings retained Zipformer English in both arms of both builds.
+Six Czech-only digital controls retained FastConformer on both builds
+with and without an early hint. The candidate's additional check on
+`cs-3881166977906690356.wav` labeled its ending Georgian and kept the
+Czech model.
+
+The candidate selected Orukeet on four of six new speaker-to-microphone
+Czech endings, with identical choices in its two hint arms. All 18
+microphone controls retained English Zipformer. In the new take of
+`cs-6672510053332439564.wav`, the narrow tail reached 32,000 samples
+and VoxLingua labeled it Czech. Silero rejected that exact range and
+accepted the wider post-pause range from the same capture. Stop still
+kept Zipformer in both arms. These runs measure model selection before
+transcription. Editor output and battery discharge remain unverified
+for this change.
+
+Use the [matched microphone probe](#comparing-decoders-on-the-same-captured-czech-endings)
+with `-e bilingualEndingRoutingOnly true`. It checks that all configured
+models are installed before capture and measures the same PCM with and
+without an early hint. Add `-e routedPcmReplay true` to use the digital
+inputs. For Czech-only controls, also stage `files/parakeet-cs.wav` and
+set `-e bilingualEndingCzechOnly true`.
 
 #### Finding the pause before an unassigned ending
 

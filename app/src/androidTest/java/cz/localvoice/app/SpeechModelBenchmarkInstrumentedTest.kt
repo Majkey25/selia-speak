@@ -1335,13 +1335,20 @@ class SpeechModelBenchmarkInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.filesDir, "short-full-routing")
         assertEquals(digest, sha256(File(directory, "cases.tsv")))
+        val routingOnly = arguments.getString("bilingualEndingRoutingOnly") == "true"
+        val digitalOnly = routingOnly && arguments.getString("routedPcmReplay") == "true"
+        val czechOnly = routingOnly && arguments.getString("bilingualEndingCzechOnly") == "true"
         val cases = loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 })
-            .filter { it.language == "cs" }
-        val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            .filter { routingOnly && !czechOnly || it.language == "cs" }
         val openingWords = ENGLISH_REFERENCE.normalizedWords().let { it + it }
         val rate = AudioCapture.SAMPLE_RATE
         val gap = rate * 690 / 1_000
-        val opening = quote + FloatArray(rate / 2) + quote + FloatArray(gap)
+        val opening = if (czechOnly) {
+            pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256) + FloatArray(gap)
+        } else {
+            val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+            quote + FloatArray(rate / 2) + quote + FloatArray(gap)
+        }
         val gain = 10f.pow(-3f / 20f)
         val gate = SpeechGate()
         val caller = coroutineContext
@@ -1359,25 +1366,34 @@ class SpeechModelBenchmarkInstrumentedTest {
         val routeConfig = SpeakConfig(activeModelId = englishModelId, livePreview = false, routingEnabled = true,
             detectorModelId = detectorModel.id, routes = mapOf("en" to englishModelId, "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID),
             routingFallbackModelId = models.first().id, routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
-        data class Input(val case: BenchmarkCase, val source: String, val speech: CapturedSpeech, val pause: Int, val tail: SpeechGate.Bounds)
+        for (id in routeConfig.routes.values + models.map { it.id } + detectorModel.id) {
+            check(repository.isInstalled(checkNotNull(ModelCatalog.byId(id)))) { "Install $id before measuring routing" }
+        }
+        data class Input(
+            val case: BenchmarkCase, val source: String, val speech: CapturedSpeech,
+            val ending: Pair<Int, SpeechGate.Bounds>?,
+        )
 
         val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             cases.flatMap { case ->
                 val playback = opening + FloatArray(case.samples.size) { case.samples[it] * gain }
-                val recorded = recordPublicFixture(context, playback)
                 val digital = publicFixturePcm16(playback).normalizedPcm16()
-                listOf("digital" to digital, "microphone" to recorded).map { (source, samples) ->
+                val recordings = buildList {
+                    add("digital" to digital)
+                    if (!digitalOnly) add("microphone" to recordPublicFixture(context, playback))
+                }
+                recordings.map { (source, samples) ->
                     val bounds = gate.speechRange(samples, rate)
                     val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
                     val estimatedPause = bounds.routingStart + opening.size - gap / 2
                     val search = maxOf(bounds.audio.first, estimatedPause - rate / 2) until minOf(end, estimatedPause + rate / 2)
-                    val pause = checkNotNull(gate.languagePauseMidpoint(samples, rate, search, caller::ensureActive)) {
-                        "Could not locate the language pause for ${case.name} $source"
+                    val ending = gate.languagePauseMidpoint(samples, rate, search, caller::ensureActive)?.let { pause ->
+                        gate.findSpeechRange(samples, rate, startInclusive = pause, endExclusive = end,
+                            checkpoint = caller::ensureActive)?.let { pause to it }
                     }
-                    val tail = checkNotNull(gate.findSpeechRange(samples, rate, startInclusive = pause, endExclusive = end,
-                        checkpoint = caller::ensureActive)) { "No captured ending for ${case.name} $source" }
-                    Input(case, source, CapturedSpeech(samples, bounds), pause, tail)
+                    check(routingOnly || ending != null) { "Could not locate the ending for ${case.name} $source" }
+                    Input(case, source, CapturedSpeech(samples, bounds), ending)
                 }
             }
         }
@@ -1386,10 +1402,27 @@ class SpeechModelBenchmarkInstrumentedTest {
             files.verify(detectorModel)
             SpeechLanguageDetector(context, detectorModel).use { detector ->
                 class Selected(val modelId: String) : RuntimeException()
-                val recognition = DictationRecognition(context)
-                for ((case, source, speech, pause, tail) in inputs) {
+                for ((case, source, speech, ending) in inputs) {
                     fun confirmed(range: IntRange): Boolean = supportsSpeechRetry(context.assets, speech.samples, range,
                         requireValidScore = true, requireSustainedSpeech = true, checkpoint = caller::ensureActive)
+                    suspend fun chooseRoute(previewLanguage: String?): Pair<String, List<String>> {
+                        val decisions = mutableListOf<String>()
+                        val recognition = DictationRecognition(context, confirmTailSpeech = { _, range ->
+                            confirmed(range).also { decisions += "vad:${range.first}:${range.last + 1}:$it" }
+                        })
+                        val route = try {
+                            recognition.finish(routeConfig, null, false, speech.samples, speech.bounds,
+                                verifyModel = { throw Selected(it.id) }, detectLanguage = { audio ->
+                                    detector.detect(audio).also { decisions += "lid:${audio.size}:$it" }
+                                }, previewLanguage = previewLanguage, retireLiveCleanup = {})
+                            error("The final route did not select a model")
+                        } catch (selected: Selected) {
+                            selected.modelId
+                        } catch (_: MissingLanguageRouteException) {
+                            "unassigned"
+                        }
+                        return route to decisions
+                    }
                     val end = minOf(speech.bounds.audio.last + 1, speech.bounds.routingEndLimit,
                         speech.bounds.routingStart + speech.bounds.routingSamples)
                     val openingRange = speech.routingRange(detectorModel)
@@ -1398,27 +1431,26 @@ class SpeechModelBenchmarkInstrumentedTest {
                         gate.findSpeechRange(speech.samples, rate, startInclusive = start, endExclusive = end,
                             checkpoint = caller::ensureActive)
                     } else null
-                    val headRange = maxOf(speech.bounds.audio.first, pause - 6 * rate) until pause
-                    val head = speech.samples.copyOfRange(headRange.first, headRange.last + 1)
-                    val tailLabel = detector.detect(tail.trim(speech.samples))
                     val narrowLabel = narrow?.let { detector.detect(it.trim(speech.samples)) }
-                    val route = try {
-                        recognition.finish(routeConfig, null, false, speech.samples, speech.bounds,
-                            verifyModel = { throw Selected(it.id) }, detectLanguage = detector::detect,
-                            previewLanguage = "en", retireLiveCleanup = {})
-                        error("The baseline route did not select a model")
-                    } catch (selected: Selected) {
-                        selected.modelId
-                    } catch (_: MissingLanguageRouteException) {
-                        "unassigned"
-                    }
-                    Log.i(TAG, "bilingual_ending_gate fixture=${case.name} source=$source head=${detector.detect(head)} " +
-                        "head_speech=${confirmed(headRange)} pause_speech=${confirmed(pause..tail.audio.last)} " +
-                        "wide=$tailLabel wide_speech=${confirmed(tail.audio)} narrow=$narrowLabel " +
+                    val startNs = SystemClock.elapsedRealtimeNanos()
+                    val (route, decisions) = chooseRoute(if (czechOnly) "cs" else "en")
+                    val hintEndNs = SystemClock.elapsedRealtimeNanos()
+                    val unprepared = if (routingOnly) chooseRoute(null) else null
+                    val noHintUs = if (unprepared != null) (SystemClock.elapsedRealtimeNanos() - hintEndNs) / 1_000 else null
+                    val (pause, tail) = ending ?: (null to null)
+                    val head = pause?.let { maxOf(speech.bounds.audio.first, it - 6 * rate) until it }
+                    val headLabel = head?.let { detector.detect(speech.samples.copyOfRange(it.first, it.last + 1)) }
+                    Log.i(TAG, "bilingual_ending_gate fixture=${case.name} source=$source head=$headLabel " +
+                        "head_speech=${head?.let(::confirmed)} pause_speech=${ending?.let { confirmed(it.first..it.second.audio.last) }} " +
+                        "wide=${tail?.let { detector.detect(it.trim(speech.samples)) }} wide_speech=${tail?.let { confirmed(it.audio) }} narrow=$narrowLabel " +
                         "narrow_speech=${narrow?.let { confirmed(it.audio) }} narrow_samples=${narrow?.routingSamples} " +
-                        "narrow_eligible=${(narrow?.routingSamples ?: 0) >= 2 * rate} pause=$pause route=$route")
+                        "narrow_eligible=${(narrow?.routingSamples ?: 0) >= 2 * rate} pause=$pause route=$route " +
+                        "bounds=${speech.bounds.routingStart}:$end decisions=${decisions.joinToString(",")} " +
+                        "route_us=${(hintEndNs - startNs) / 1_000} without_hint=${unprepared?.first} " +
+                        "without_hint_decisions=${unprepared?.second?.joinToString(",")} without_hint_us=$noHintUs")
                 }
             }
+            if (routingOnly) return@use
 
             val splitOpenings = mutableMapOf<Pair<String, String>, List<String>>()
             for (model in models) {
@@ -1427,7 +1459,8 @@ class SpeechModelBenchmarkInstrumentedTest {
                 val openStart = SystemClock.elapsedRealtime()
                 LocalRecognizer(context, model, "cs".takeIf { model.manualLanguage }).use { recognizer ->
                     Log.i(TAG, "bilingual_ending_model model=${model.id} open_ms=${SystemClock.elapsedRealtime() - openStart}")
-                    for ((case, source, speech, pause, tail) in inputs) {
+                    for ((case, source, speech, ending) in inputs) {
+                        val (pause, tail) = checkNotNull(ending)
                         suspend fun score(variant: String, whole: Boolean = false, decode: suspend () -> List<String>) {
                             val started = SystemClock.elapsedRealtimeNanos()
                             val cpuStart = android.os.Process.getElapsedCpuTime()
