@@ -9397,6 +9397,8 @@ uv run --python 3.12 --no-project python scripts/qa/check_power_report.py .refer
 The checker verifies a single run, the two complete stage orders, the
 discharging state at each boundary, usable current telemetry per stage,
 and the expected transcript, model verification, route and Undo evidence.
+It also checks that each reported mean current and integral can come from
+the same weighted sum after both values are rounded.
 It requires exact English words and allows at most one Czech word edit.
 It prints the minimum current coverage and the sampled current integral.
 Use the charge counter delta shown alongside it to examine gauge agreement.

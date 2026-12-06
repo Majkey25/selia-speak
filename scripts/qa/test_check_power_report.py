@@ -120,6 +120,37 @@ class PowerReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stage duration"):
             check_report(baseline.replace(stage, longer, 1), usb_diagnostic=False)
 
+    def test_current_summary_agrees_with_its_integral(self) -> None:
+        baseline = report()
+        valid_rounding = baseline.replace(
+            "current_integral_nah=-2177778", "current_integral_nah=-2177780", 1
+        )
+        self.assertIn(
+            "Battery report complete",
+            check_report(valid_rounding, usb_diagnostic=False),
+        )
+
+        for field, altered in (
+            ("mean", baseline.replace("mean_ua=-400000", "mean_ua=400000", 1)),
+            (
+                "integral",
+                baseline.replace(
+                    "current_integral_nah=-2177778", "current_integral_nah=-2177774", 1
+                ),
+            ),
+            (
+                "rounding tie",
+                baseline.replace(
+                    "current_integral_nah=-2177778", "current_integral_nah=-2177781", 1
+                ),
+            ),
+        ):
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ValueError, "current mean and integral"),
+            ):
+                check_report(altered, usb_diagnostic=False)
+
     def test_report_rejects_lost_coverage_and_partial_stage_evidence(self) -> None:
         baseline = report()
         truncated = "\n".join(

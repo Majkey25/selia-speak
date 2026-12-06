@@ -8,6 +8,7 @@ Record = dict[str, str]
 STAGE_WINDOW_MS = 20_000
 # Allow one 500 ms sampling interval at each stage boundary.
 STAGE_TIMING_TOLERANCE_MS = 2 * 500
+MICROAMP_MILLISECONDS_PER_NANOAMP_HOUR = 3_600
 
 
 def require(condition: bool, message: str) -> None:
@@ -143,9 +144,19 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
             and row["current_integral_nah"] != "unsupported",
             f"Stage {index} is missing the current reading or integral",
         )
+        mean = int(row["mean_ua"])
+        stage_integral = int(row["current_integral_nah"])
+        # Both values round the same weighted sum with ties toward positive infinity.
+        difference = abs(
+            mean * coverage - stage_integral * MICROAMP_MILLISECONDS_PER_NANOAMP_HOUR
+        )
+        require(
+            2 * difference < coverage + MICROAMP_MILLISECONDS_PER_NANOAMP_HOUR,
+            f"Stage {index} has inconsistent current mean and integral",
+        )
         coverage_fractions.append(coverage / wall)
-        integral += int(row["current_integral_nah"])
-        mean_currents[row["round"], row["stage"]] = int(row["mean_ua"])
+        integral += stage_integral
+        mean_currents[row["round"], row["stage"]] = mean
         if row["charge_delta_uah"] != "unsupported":
             charge_deltas.append(int(row["charge_delta_uah"]))
 
