@@ -6,8 +6,9 @@ from uuid import UUID
 
 Record = dict[str, str]
 STAGE_WINDOW_MS = 20_000
+GAUGE_SAMPLE_INTERVAL_MS = 500
 # Allow one 500 ms sampling interval at each stage boundary.
-STAGE_TIMING_TOLERANCE_MS = 2 * 500
+STAGE_TIMING_TOLERANCE_MS = 2 * GAUGE_SAMPLE_INTERVAL_MS
 MICROAMP_MILLISECONDS_PER_NANOAMP_HOUR = 3_600
 
 
@@ -124,9 +125,15 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
                 ),
                 f"Stage {index} did not start and finish on a discharging battery",
             )
-        wall, coverage = int(row["wall_ms"]), int(row["coverage_ms"])
+        wall, coverage, samples = (
+            int(row["wall_ms"]),
+            int(row["coverage_ms"]),
+            int(row["samples"]),
+        )
+        # PowerMeter.calculate excludes gaps of two sampling intervals or longer.
+        maximum_coverage = (samples - 1) * (2 * GAUGE_SAMPLE_INTERVAL_MS - 1)
         require(
-            int(row["samples"]) >= 2 and 0 < coverage <= wall,
+            samples >= 2 and 0 < coverage <= min(wall, maximum_coverage),
             f"Stage {index} has no usable current coverage",
         )
         if not usb_diagnostic:

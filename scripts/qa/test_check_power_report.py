@@ -103,6 +103,7 @@ class PowerReportTest(unittest.TestCase):
             "current coverage": stage.replace(
                 "samples=40 coverage_ms=19600", "samples=2 coverage_ms=500"
             ).replace("current_integral_nah=-3375556", "current_integral_nah=-86111"),
+            "usable current coverage": stage.replace("samples=40", "samples=2"),
         }
         for expected, shortened in cases.items():
             with (
