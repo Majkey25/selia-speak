@@ -139,19 +139,21 @@ class CloudServiceInstrumentedTest {
             check(restored(field()))
             return button
         }
-        suspend fun tapTextDecline(node: AccessibilityNodeInfo) {
+        suspend fun tapReviewButton(node: AccessibilityNodeInfo) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 automation.tap(node)
                 return
             }
             // Wait for the consent button to finish moving above the keyboard.
-            val caption = context.getString(R.string.use_raw_transcript)
+            val caption = node.text.toString()
+            val id = listOf(android.R.id.button1, android.R.id.button2, android.R.id.button3)
+                .single { context.resources.getResourceName(it) == node.viewIdResourceName }
             val center = checkNotNull(withTimeoutOrNull(15_000L) {
                 var target: Point? = null
                 do {
                     instrumentation.runOnMainSync {
                         val button = WindowInspector.getGlobalWindowViews().mapNotNull { root ->
-                            root.findViewById<Button>(android.R.id.button2)
+                            root.findViewById<Button>(id)
                         }.singleOrNull { it.isShown && it.isEnabled && it.text.toString().equals(caption, ignoreCase = true) }
                             ?: return@runOnMainSync
                         val location = IntArray(2).also(button::getLocationOnScreen)
@@ -169,10 +171,10 @@ class CloudServiceInstrumentedTest {
                 } while (target == null)
                 target
             }) {
-                "Original transcript button did not settle outside the keyboard"
+                "The confirmation button for $caption did not settle outside the keyboard"
             }
             val reported = Rect().also(node::getBoundsInScreen)
-            Log.i("SeliaCloudQA", "decline reported=(${reported.centerX()},${reported.centerY()}) tap=(${center.x},${center.y})")
+            Log.i("SeliaCloudQA", "button=$caption reported=(${reported.centerX()},${reported.centerY()}) tap=(${center.x},${center.y})")
             automation.tapAt(center.x.toFloat(), center.y.toFloat())
         }
         try {
@@ -283,7 +285,7 @@ class CloudServiceInstrumentedTest {
                         val recover = reviewButton(recoveryLabel, context.getString(R.string.cloud_recover_audio))
                         check(reviewNodes(context.getString(R.string.cloud_recover_rate_limit_title)).isNotEmpty())
                         check(paths.toList() == listOf(livePath))
-                        automation.tap(recover)
+                        tapReviewButton(recover)
                         if (!onDevice) {
                             automation.awaitControl(start, without = undo, editorMatches = ::restored)
                             check(paths.toList() == listOf(livePath))
@@ -312,25 +314,25 @@ class CloudServiceInstrumentedTest {
                         }
                         if (review == Review.DECLINE_AUDIO) {
                             check(reviewNodes(context.getString(R.string.cloud_review_on_device)).isEmpty())
-                            automation.tap(reviewButton(R.string.cancel, profile.baseUrl))
+                            tapReviewButton(reviewButton(R.string.cancel, profile.baseUrl))
                             automation.awaitControl(start, without = undo, editorMatches = ::restored)
                             check(paths.isEmpty())
                             continue
                         }
                         if (onDevice) {
-                            automation.tap(reviewButton(R.string.cloud_review_on_device, profile.baseUrl))
+                            tapReviewButton(reviewButton(R.string.cloud_review_on_device, profile.baseUrl))
                         } else {
-                            automation.tap(sendAudio)
+                            tapReviewButton(sendAudio)
                             val sendText = reviewButton(R.string.cloud_review_send_text, transcript)
                             check(paths.toList() == listOf("/v1/audio/transcriptions"))
-                            if (review == Review.APPROVE_BOTH) automation.tap(sendText)
-                            else tapTextDecline(reviewButton(R.string.use_raw_transcript, transcript))
+                            if (review == Review.APPROVE_BOTH) tapReviewButton(sendText)
+                            else tapReviewButton(reviewButton(R.string.use_raw_transcript, transcript))
                         }
                     } else if (review == Review.TRANSCRIPT_ONLY || review == Review.WITH_LANGUAGE) {
                         val sendText = reviewButton(R.string.cloud_review_send_text, "(en)")
                         val sendWithLanguage = reviewButton(R.string.cloud_review_send_text_with_language, profile.baseUrl)
                         check(paths.isEmpty())
-                        automation.tap(if (review == Review.WITH_LANGUAGE) sendWithLanguage else sendText)
+                        tapReviewButton(if (review == Review.WITH_LANGUAGE) sendWithLanguage else sendText)
                     }
                     if (retryUnmatched) {
                         val model = checkNotNull(ModelCatalog.byId(checkNotNull(unmatchedConfig).activeModelId))
@@ -338,7 +340,7 @@ class CloudServiceInstrumentedTest {
                         val message = context.getString(R.string.dictation_route_retry_message, model.name)
                         val retry = reviewButton(R.string.dictation_route_retry, message)
                         check(paths.isEmpty()) { "$label must be offered before any upload" }
-                        automation.tap(retry)
+                        tapReviewButton(retry)
                     }
                     val cleaned = cleanup && review != Review.DECLINE_TEXT && !onDevice
                     val result = if (cleaned) edited else transcript

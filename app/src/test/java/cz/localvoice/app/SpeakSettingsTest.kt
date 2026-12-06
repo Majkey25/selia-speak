@@ -469,6 +469,52 @@ class SpeakSettingsTest {
         assertTrue(windows.last().contentEquals(audio.copyOfRange(7 * rate, audio.size)))
     }
 
+    @Test fun recognizesAShortSecondLanguageAfterAPauseInTheFinalSixSeconds() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, fallback.id).forEach { markModelInstalled(it) }
+        val config = SpeakConfig(activeModelId = english.id, livePreview = false, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
+        val rate = AudioCapture.SAMPLE_RATE
+        fun phrase(samples: Int, level: Float) = FloatArray(samples) { if (it % 2 == 0) level else -level }
+        val first = phrase(13 * rate, 0.1f)
+        class Selected(val model: ModelSpec) : RuntimeException()
+
+        suspend fun choose(
+            ending: String, gap: Int = rate / 2, endingSamples: Int = 3 * rate, enabled: Boolean = true,
+            endingHasSpeech: Boolean = true, previewLanguage: String? = "en", streamed: Boolean = false,
+        ): ModelSpec {
+            val audio = first + FloatArray(gap) + phrase(endingSamples, 0.2f)
+            val preview = if (streamed) SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate) else null
+            val recognition = DictationRecognition(context, confirmTailSpeech = { samples, span ->
+                endingHasSpeech || span.any { samples[it] == 0.1f }
+            })
+            return assertFailsWith<Selected> {
+                recognition.finish(config.copy(routingFallbackOnLanguageChange = enabled, livePreview = streamed), preview, false,
+                    audio, SpeechGate.Bounds(audio.indices, audio.size), verifyModel = { throw Selected(it) },
+                    detectLanguage = { window ->
+                        when {
+                            window.any { it == 0.1f } -> "en"
+                            window.any { it == 0.2f } -> ending
+                            else -> null
+                        }
+                    }, previewLanguage = previewLanguage, retireLiveCleanup = {})
+            }.model
+        }
+
+        assertEquals(english, choose("en"))
+        assertEquals(english, choose("sk"))
+        assertEquals(english, choose("cs", enabled = false))
+        assertEquals(english, choose("cs", gap = 0))
+        assertEquals(english, choose("cs", endingSamples = rate))
+        assertEquals(english, choose("cs", endingHasSpeech = false))
+        assertEquals(fallback, choose("cs"))
+        assertEquals(fallback, choose("cs", previewLanguage = null))
+        assertEquals(fallback, choose("cs", streamed = true))
+    }
+
     @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID
         val nemotron = requireNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))

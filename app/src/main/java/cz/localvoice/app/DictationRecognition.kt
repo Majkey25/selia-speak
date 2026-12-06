@@ -786,8 +786,10 @@ internal class DictationRecognition(
         propagateDetectorFailure: Boolean,
         checkedOpening: String? = null,
         checkedEnding: Pair<IntRange, String>? = null,
+        pauseAfter: Int = 0,
+        streamedOpening: Boolean = false,
     ): FinalRoute? {
-        if (config.livePreview || config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID ||
+        if (config.livePreview && !streamedOpening || config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID ||
             !config.routingFallbackOnLanguageChange || speech.bounds.routingSamples <= ROUTING_FINAL_SAMPLES) return null
         val fallback = SpeakSettings.automaticFallbackModel(config)?.takeIf { it.id == ModelCatalog.ORUKEET_MODEL_ID } ?: return null
         if (!ModelRepository(context).isInstalled(fallback)) return null
@@ -797,7 +799,7 @@ internal class DictationRecognition(
         val caller = coroutineContext
         val gate = SpeechGate()
         val pause = gate.languagePauseMidpoint(samples, AudioCapture.SAMPLE_RATE,
-            maxOf(start + MIN_ROUTING_TAIL_SAMPLES, end - ROUTING_TAIL_SAMPLES) until (end - VOX_MIN_ROUTING_TAIL_SAMPLES),
+            maxOf(start + MIN_ROUTING_TAIL_SAMPLES, end - ROUTING_TAIL_SAMPLES, pauseAfter) until (end - VOX_MIN_ROUTING_TAIL_SAMPLES),
             caller::ensureActive) ?: return null
         fun utterance(first: Int, endExclusive: Int): SpeechGate.Bounds? =
             gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, startInclusive = first, endExclusive = endExclusive,
@@ -851,10 +853,12 @@ internal class DictationRecognition(
         val minimumTailSamples = if (vox) {
             VOX_MIN_ROUTING_TAIL_SAMPLES
         } else MIN_ROUTING_TAIL_SAMPLES
-        if (end - start < minimumTailSamples && vox && previewLanguage == language && opening.model.streaming &&
-            streamingPreview?.choice == opening && streamingPreview.languageContextSamples > 0) {
+        val streamedContext = streamingPreview?.takeIf {
+            previewLanguage == language && opening.model.streaming && it.choice == opening
+        }?.languageContextSamples?.takeIf { it > 0 }
+        if (end - start < minimumTailSamples && vox && streamedContext != null) {
             // A confirmed streaming opening lets a short ending overlap the final check, after the preview window.
-            start = maxOf(bounds.routingStart + streamingPreview.languageContextSamples, end - VOX_OVERLAPPING_TAIL_SAMPLES)
+            start = maxOf(bounds.routingStart + streamedContext, end - VOX_OVERLAPPING_TAIL_SAMPLES)
         }
         if (end - start < minimumTailSamples) {
             return if (previewLanguage == language) {
@@ -895,7 +899,12 @@ internal class DictationRecognition(
         }
         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "late route language=$detected opening=$language")
         if (detected == null || detected == language || detected !in config.routes || detected !in fallback.languages ||
-            !opening.model.manualLanguage && detected in opening.model.languages) return unchanged
+            !opening.model.manualLanguage && detected in opening.model.languages) {
+            if (!canRetry || detected != language && detected in config.routes) return unchanged
+            // A tail that mixes the opening language with a short ending after a pause may not confirm the change.
+            return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
+                checkedOpening = language, pauseAfter = tail.audio.first, streamedOpening = streamedContext != null) ?: unchanged
+        }
         val lateChoice = try {
             selectModel(config, detected, previewLanguage = language)
         } catch (_: MissingLanguageRouteException) {

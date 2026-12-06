@@ -441,6 +441,84 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun routesCompleteShortEndingsAfterEnglish() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        val digest = arguments.getString("completeShortEndingsSha256")
+        assumeTrue(digest != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, "short-full-routing")
+        assertEquals(digest, sha256(File(directory, "cases.tsv")))
+        val counts = listOf("cs", "en", "sk", "sl").associateWith { 6 }
+        val cases = loadCases(directory, counts)
+        val rate = AudioCapture.SAMPLE_RATE
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val gap = FloatArray(rate / 2)
+        val opening = english + gap + english + gap + english + gap
+        val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val settings = SpeakConfig(activeModelId = "zipformer-en-streaming", livePreview = false, routingEnabled = true,
+            detectorModelId = spec.id, routes = mapOf("en" to "zipformer-en-streaming",
+                "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID), routingFallbackModelId = ModelCatalog.ORUKEET_MODEL_ID,
+            routingFallbackOnLanguageChange = true, routingAutomaticFallback = false)
+        val repository = ModelRepository(context)
+        for (id in settings.routes.values + ModelCatalog.ORUKEET_MODEL_ID) {
+            check(repository.isInstalled(checkNotNull(ModelCatalog.byId(id)))) { "Missing model $id" }
+        }
+        val gate = SpeechGate()
+        checkNotNull(repository.acquireVerified(spec, reuseRecent = false)).use {
+            SpeechLanguageDetector(context, spec).use { detector ->
+                detector.prepareVoxLingua()
+                suspend fun measure(name: String, expected: String, clip: FloatArray, gain: Float) {
+                    val tail = FloatArray(clip.size) { clip[it] * gain }
+                    val pcm = publicFixturePcm16(opening + tail + gap).normalizedPcm16()
+                    val bounds = gate.speechRange(pcm, rate)
+                    val selected = IllegalStateException("Selected model")
+                    var choice: RecognitionChoice? = null
+                    val recognition = DictationRecognition(context) { model, language ->
+                        choice = RecognitionChoice(model, language)
+                        throw selected
+                    }
+                    val checks = mutableListOf<String>()
+                    val started = SystemClock.elapsedRealtime()
+                    try {
+                        recognition.finish(settings, null, false, pcm, bounds, verifyModel = {}, previewLanguage = "en",
+                            detectLanguage = { window ->
+                                detector.detect(window).also { checks += "$it:${window.size}" }
+                            }, retireLiveCleanup = {})
+                        error("Expected model selection for $name")
+                    } catch (error: MissingLanguageRouteException) {
+                        check(choice == null && error.configuredModelId == null) { "Unexpected unavailable model for $name" }
+                    } catch (error: IllegalStateException) {
+                        if (choice == null || error.message != selected.message) throw error
+                    }
+                    val routingMs = SystemClock.elapsedRealtime() - started
+                    val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                    val searchStart = maxOf(bounds.routingStart + 10 * rate, end - 6 * rate)
+                    val pause = gate.languagePauseMidpoint(pcm, rate, searchStart until end - 2 * rate) { ensureActive() }
+                    val range = pause?.let { gate.findSpeechRange(pcm, rate, startInclusive = it, endExclusive = end) }
+                        ?.takeIf { it.routingSamples >= 2 * rate }
+                    val isolated = range?.let { detector.detect(it.trim(pcm)) }
+                    val clean = if (opening.size < end) {
+                        gate.findSpeechRange(pcm, rate, startInclusive = opening.size, endExclusive = end)
+                    } else null
+                    val cleanLabel = clean?.let { detector.detect(it.trim(pcm)) }
+                    Log.i(TAG, "complete_short_ending case=$name expected=$expected gain=$gain " +
+                        "clip_samples=${clip.size} checks=${checks.joinToString(",")} model=${choice?.model?.id} " +
+                        "route_ms=$routingMs pause_samples=${range?.routingSamples} pause_label=$isolated clean_label=$cleanLabel")
+                }
+                for (clip in cases) {
+                    require(clip.samples.size in 2 * rate..9 * rate / 2)
+                    val boosted = minOf(CZECH_LOOPBACK_GAIN, 0.75f / clip.samples.maxOf(::abs))
+                    for (gain in listOf(1f, boosted)) measure(clip.name, clip.language, clip.samples, gain)
+                }
+                for (seconds in 2..4) {
+                    for (gain in listOf(1f, CZECH_LOOPBACK_GAIN)) measure("truncated_${seconds}s", "cs", czech.copyOf(seconds * rate), gain)
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesFluidSpeechCleanAndVerbatim() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fluidSpeechCleanProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -1971,7 +2049,7 @@ internal fun loadPinnedBilingualCases(directory: File): List<BenchmarkCase> {
     return loadCases(directory, mapOf("cs" to 12, "en" to 12))
 }
 
-private fun loadCases(directory: File, expected: Map<String, Int>): List<BenchmarkCase> {
+internal fun loadCases(directory: File, expected: Map<String, Int>): List<BenchmarkCase> {
     val manifest = File(directory, "cases.tsv")
     assertTrue("Copy the prepared fixture set to files/${directory.name} first", manifest.isFile)
     val cases = manifest.readLines().filter(String::isNotEmpty).map { line ->
@@ -1994,7 +2072,7 @@ private fun loadCases(directory: File, expected: Map<String, Int>): List<Benchma
     return cases
 }
 
-private fun sha256(file: File): String {
+internal fun sha256(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
     file.forEachBlock { bytes, count -> digest.update(bytes, 0, count) }
     return digest.digest().joinToString("") { "%02x".format(it) }

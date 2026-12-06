@@ -3299,7 +3299,7 @@ class FloatingDictationPowerInstrumentedTest {
         }
 
         suspend fun recordUnpreviewedHandoffs() {
-            check(!config.livePreview && config.routingFallbackOnLanguageChange)
+            check(config.routingFallbackOnLanguageChange)
             check(config.routes["cs"] == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
             val rate = AudioCapture.SAMPLE_RATE
             val gap = FloatArray(rate * 13 / 10)
@@ -3310,6 +3310,53 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val retryTail = auditArguments.getString("tailRetryWithoutPreview") == "true"
             val retryShort = auditArguments.getString("shortUnassignedHandoff") == "true"
+            val completeEnding = auditArguments.getString("completeShortEndingEditor")
+            if (completeEnding != null) {
+                val directory = File(context.filesDir, "short-full-routing")
+                val digest = checkNotNull(auditArguments.getString("completeShortEndingsSha256"))
+                check(sha256(File(directory, "cases.tsv")) == digest)
+                val ending = loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 })
+                    .single { it.name == completeEnding && it.language == "cs" }
+                val baseline = auditArguments.getString("completeShortEndingBaseline") == "true"
+                val boost = minOf(CZECH_LOOPBACK_GAIN, 0.75f / ending.samples.maxOf(::abs))
+                val gain = if (auditArguments.getString("completeShortEndingUnity") == "true") 1f else boost
+                val separation = FloatArray(rate / 2)
+                val opening = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
+                val playback = english + separation + english + separation + english + separation +
+                    FloatArray(ending.samples.size) { ending.samples[it] * gain }
+                val reference = "$opening ${ending.reference.joinToString(" ")}"
+                val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
+                val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                var inserted: String? = null
+                check(DictationRecognition.observeBatchAudioForTest == null)
+                if (!baseline) {
+                    DictationRecognition.observeBatchAudioForTest = { choice, audio -> captured.complete(choice to audio) }
+                }
+                try {
+                    record("complete_$completeEnding", playback, stopLabel,
+                        matches = { " country can do for you " in it },
+                        matchesFinal = { words ->
+                            if (baseline) words.isNotBlank() else words.trim().startsWith(opening) &&
+                                wordEdits(reference, words.trim()) <= 3
+                        }, previewExpected = config.livePreview, expectedPreviewWords = "".takeUnless { config.livePreview },
+                        routedReference = reference,
+                        routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en".takeIf { config.livePreview },
+                        routingLogAfterEnd = "final model=$route", onCommittedWords = { inserted = it })
+                } finally {
+                    DictationRecognition.observeBatchAudioForTest = null
+                }
+                Log.i("SeliaSpeakQA", "complete_short_editor case=$completeEnding baseline=$baseline text=$inserted")
+                check(routedMismatches.isEmpty()) { "Short complete ending did not reach the editor" }
+                if (!baseline) {
+                    val (choice, speech) = withTimeout(5_000) { captured.await() }
+                    DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
+                        val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { speech }
+                        check(checkNotNull(replay.result).text.wordsOnly() == inserted)
+                    }
+                }
+                return
+            }
+            check(!config.livePreview)
             val reverseCases = auditArguments.getString("shortReverseHandoff")
             if (reverseCases != null) {
                 check(reverseCases in setOf("baseline", "candidate"))
@@ -3445,7 +3492,8 @@ class FloatingDictationPowerInstrumentedTest {
                 auditArguments.getString("earlyHandoffWithoutPreview") == "true" ||
                 auditArguments.getString("tailRetryWithoutPreview") == "true" ||
                 auditArguments.getString("shortUnassignedHandoff") == "true" ||
-                auditArguments.getString("shortReverseHandoff") != null) {
+                auditArguments.getString("shortReverseHandoff") != null ||
+                auditArguments.getString("completeShortEndingEditor") != null) {
                 recordUnpreviewedHandoffs()
                 return
             }

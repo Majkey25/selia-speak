@@ -2829,6 +2829,62 @@ adb -s DEVICE shell am instrument -w -e overlappingRouteOverflow true -e class '
 ```
 Omit `-e routedPcmReplay true` for the microphone path.
 
+#### Complete short Czech endings after English
+
+Preview 103 sometimes classified a six-second ending as English because
+that window still contained part of the preceding English phrase. The
+recovery checks for a pause inside that ending. It switches to automatic
+Orukeet only after VoxLingua identifies the two different configured
+languages and Silero confirms speech on both sides. The language-change
+fallback must be enabled. With live preview enabled, the check requires a
+matching streaming opening.
+
+On an offline Huawei YAL-L21 connected by USB, the paired native routing
+probe appended 24 full FLEURS utterances to three copies of the pinned
+17-word English phrase, separated by 500 ms. The utterances comprised
+six each in Czech, English, Slovak and Slovenian, at original level and
+with up to 10 dB gain capped at a 0.75 peak. Correct Czech fallback went
+from 3/12 to 9/12. All 36 control variants kept their original route. The
+median paired routing wall time increased by 73.5 ms across those 36 controls.
+The probe stops at model selection and includes six additional truncated
+inputs, scored separately from the full utterances. The two-second cuts
+have no Czech speech and the three- and four-second cuts have less than
+two seconds of Czech speech. All six kept the opening route. Three full
+Czech variants still kept Zipformer because the pause-separated labels
+were Georgian or Slovak.
+
+The same physical phone replayed `cs-193624626168378395.wav` at its original
+level through the floating mic service and wrote into the test editor.
+The English opening stayed intact. The final normalized transcript lost
+one Czech word on the candidate versus eleven Czech word edits on
+Preview 103. Undo restored the text and caret. A fresh decode of the exact
+captured PCM matched the inserted words on the candidate.
+
+| Editor PCM replay | Preview 103 Stop to ready | Candidate Stop to ready | Word edits before and after |
+| --- | ---: | ---: | ---: |
+| Live preview off | 4.458 s | 6.853 s | 11 → 1 of 62 |
+| Live preview on | 4.336 s | 6.642 s | 11 → 1 of 62 |
+
+These are individual editor runs. The candidate runs used Orukeet to
+decode the bilingual recording after Stop.
+
+Stage the verified manifest and WAVs in `files/short-full-routing`,
+alongside the pinned `files/parakeet-en.wav` and `files/parakeet-cs.wav`.
+Use VoxLingua, Zipformer for English, FastConformer for Czech, and Orukeet
+as the language-change fallback. Use this runner for the native route probe.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e completeShortEndingsSha256 289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#routesCompleteShortEndingsAfterEnglish' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+For the editor replay, select
+`FloatingDictationPowerInstrumentedTest#finalEnglishRouteReplacesTheOrukeetPreviewInTheEditor`
+with `-e reverseRouteHandoffOverlay true -e handoffLanguageChangeFallback true`,
+`-e routedCzechModel fastconformer-cs-ctc-int8`, `-e routedPcmReplay true`,
+`-e completeShortEndingEditor cs-193624626168378395.wav`,
+`-e completeShortEndingUnity true`, and the same manifest digest. Set
+`handoffPreviewDisabled` to `true` for the preview-off arm.
+
 #### CPU work during mixed-language Stop
 
 [Sherpa's CPU provider options](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.6/sherpa-onnx/csrc/session.cc)
