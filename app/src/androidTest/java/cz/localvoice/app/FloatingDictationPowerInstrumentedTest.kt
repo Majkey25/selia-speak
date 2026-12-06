@@ -54,6 +54,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
@@ -3325,6 +3326,10 @@ class FloatingDictationPowerInstrumentedTest {
                     .single { it.name == completeEnding && it.language == "cs" }
                 val baseline = auditArguments.getString("completeShortEndingBaseline") == "true"
                 val trimmedTail = auditArguments.getString("completeShortEndingTrimmedTail") == "true"
+                val auditPause = auditArguments.getString("completeShortEndingAuditPause") == "true"
+                val requireRescue = auditArguments.getString("completeShortEndingRescue") == "true"
+                require(!auditPause || trimmedTail)
+                require(!requireRescue || auditPause)
                 require(!trimmedTail || completeEnding == "cs-6672510053332439564.wav")
                 val boost = minOf(CZECH_LOOPBACK_GAIN, 0.75f / ending.samples.maxOf(::abs))
                 val gain = when {
@@ -3340,26 +3345,71 @@ class FloatingDictationPowerInstrumentedTest {
                 val reference = "$opening ${ending.reference.joinToString(" ")}"
                 val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
                 val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                val paused = AtomicReference<Pair<Int, IntRange>?>()
+                val nativeClauses = ConcurrentLinkedQueue<Pair<IntRange, Boolean>>()
                 var inserted: String? = null
                 check(DictationRecognition.observeBatchAudioForTest == null)
-                if (!baseline) {
+                if (!baseline || auditPause) {
                     DictationRecognition.observeBatchAudioForTest = { choice, audio -> captured.complete(choice to audio) }
+                }
+                if (auditPause || !baseline && config.livePreview) {
+                    DictationRecognition.observeConfirmedPauseForTest = { pause, range -> paused.set(pause to range) }
+                    LocalRecognizer.observeOrukeetClauseForTest = { range, empty -> nativeClauses.add(range to empty) }
                 }
                 try {
                     record("complete_$completeEnding", playback, stopLabel,
                         matches = { " country can do for you " in it },
                         matchesFinal = { words ->
-                            if (baseline) words.isNotBlank() else words.trim().startsWith(opening) &&
+                            if (baseline || auditPause) words.isNotBlank() else words.trim().startsWith(opening) &&
                                 wordEdits(reference, words.trim()) <= 3
                         }, previewExpected = config.livePreview, expectedPreviewWords = "".takeUnless { config.livePreview },
                         routedReference = reference,
                         routingLogBeforeEnd = "preview model=zipformer-en-streaming language=en".takeIf { config.livePreview },
-                        routingLogAfterEnd = "final model=$route", onCommittedWords = { inserted = it })
+                        routingLogAfterEnd = "final model=$route".takeUnless { auditPause }, onCommittedWords = { inserted = it })
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
+                    DictationRecognition.observeConfirmedPauseForTest = null
+                    LocalRecognizer.observeOrukeetClauseForTest = null
                 }
                 Log.i("SeliaSpeakQA", "complete_short_editor case=$completeEnding baseline=$baseline text=$inserted")
                 check(routedMismatches.isEmpty()) { "Short complete ending did not reach the editor" }
+                val pause = paused.get()
+                val clauses = nativeClauses.toList()
+                val (tail, empty) = clauses.lastOrNull() ?: (IntRange.EMPTY to false)
+                val emptyConfirmedEnding = pause?.second == tail && clauses.dropLast(1).any { !it.second } && empty
+                suspend fun decodeEnding(speech: CapturedSpeech, files: DictationModelFiles): String {
+                    val fast = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+                    files.verify(fast)
+                    return DictationRecognition(context).openSpeechModel(RecognitionChoice(fast, "cs")).use { engine ->
+                        engine.transcribe(speech.samples, splitOrukeetAtPauses = false, span = tail).text.wordsOnly()
+                    }
+                }
+                if (auditPause) {
+                    val (choice, speech) = withTimeout(5_000) { captured.await() }
+                    val text = checkNotNull(inserted).trim()
+                    Log.i("SeliaSpeakQA", "pause_decode case=$completeEnding route=${choice.model.id} " +
+                        "editor_edits=${wordEdits(reference, text)} pause=$pause native=$clauses")
+                    if (requireRescue) {
+                        check(emptyConfirmedEnding) {
+                            "Capture did not reproduce an empty confirmed Orukeet ending"
+                        }
+                    }
+                    if (emptyConfirmedEnding) {
+                        DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+                            val recovered = decodeEnding(speech, files)
+                            val candidate = "$opening $recovered".trim()
+                            Log.i("SeliaSpeakQA", "pause_decode rescue_edits=${wordEdits(reference, candidate)} " +
+                                "czech_edits=${wordEdits(ending.reference.joinToString(" "), recovered)} text=$candidate")
+                            if (requireRescue) {
+                                check(candidate == text) { "Recovered tail did not match the editor text" }
+                                check(wordEdits(reference, candidate) < ending.reference.size) {
+                                    "Tail retry did not improve the editor text"
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
                 if (!baseline) {
                     val (choice, speech) = withTimeout(5_000) { captured.await() }
                     if (trimmedTail && replayRoutingAudio) {
@@ -3373,7 +3423,11 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                     DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
                         val replay = DictationRecognition(context).recognizeBatch(choice, models::verify) { speech }
-                        check(checkNotNull(replay.result).text.wordsOnly() == inserted)
+                        val primary = checkNotNull(replay.result).text.wordsOnly()
+                        val expected = if (emptyConfirmedEnding && primary != inserted) {
+                            "$primary ${decodeEnding(speech, models)}".trim()
+                        } else primary
+                        check(expected == inserted)
                     }
                 }
                 return

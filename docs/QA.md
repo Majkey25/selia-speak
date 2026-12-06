@@ -2951,13 +2951,50 @@ opening. Undo restored the text and caret. Stop to editor ready took
 6.368 s and 6.300 s in these captures. These results isolate a decoder
 failure after a successful language switch. The two captures share one
 utterance. The wider digital comparison below still favors Orukeet
-overall. Decoder selection stayed unchanged. The runs used USB power,
+overall. These diagnostics left decoder selection unchanged. The runs used USB power,
 and the original packages and phone settings were restored after testing.
 
 Use the [short complete ending setup](#complete-short-czech-endings-after-english).
 Set `completeShortEndingEditor` to `cs-6672510053332439564.wav` and add
 `-e completeShortEndingTrimmedTail true`. Keep `routedPcmReplay` enabled
 for matching PCM. Add `-e completeShortEndingBaseline true` on Preview 105.
+
+#### Recovering a blank Czech clause from the assigned model
+
+The final decoder can drop a Czech ending after routing has already
+confirmed the language switch. When a matching streaming opening and
+the pause check confirm both languages, Selia Speak can retry the Czech
+ending with the assigned FastConformer model. It retries only when the
+last Orukeet segment returned no words and exactly matches the confirmed
+ending. It closes Orukeet before opening FastConformer. A failed retry
+leaves the existing text available.
+
+An offline Huawei YAL-L21 captured the same public English and Czech
+fixtures through the speaker and microphone. On the baseline take,
+Orukeet returned a blank segment for samples `153760..202559`. The
+editor preserved the 34 English words and omitted all eight Czech
+words. A separate FastConformer decode used that exact segment and
+returned a Czech ending with three word edits.
+
+On the candidate take, the native blank segment was
+`153600..202239`. The app retried those samples and committed all
+34 English words plus the recovered Czech ending. The editor matched a
+fresh decode of the same captured segment, including `za čtyři roky`.
+Undo restored the text and caret. Stop to editor ready was 6.351 s on
+the baseline take and 7.382 s on the candidate take. These are separate
+acoustic captures. The timings do not isolate the cost of the retry.
+
+A matching PCM editor replay stayed at three edits in 42 words, matched
+the fresh Orukeet decode, and passed Undo. The nonblank ending skipped
+the retry. Three English microphone controls with a quiet hold or
+noise stayed on Zipformer and matched every reference word. All runs
+used USB power.
+
+Use the short complete ending editor setup above with
+`-e completeShortEndingTrimmedTail true`. For the microphone regression,
+omit PCM replay and add `-e completeShortEndingAuditPause true` and
+`-e completeShortEndingRescue true`. The strict test requires an actual
+blank confirmed ending before it checks the exact recovered text.
 
 #### Keeping quiet context after a language pause
 

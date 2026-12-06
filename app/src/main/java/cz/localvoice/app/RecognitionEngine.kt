@@ -251,6 +251,7 @@ class LocalRecognizer internal constructor(
         verifyOrukeetPauseOpening: Boolean = true,
         onOrukeetEndingForTest: ((IntRange, OfflineRecognizerResult?) -> Unit)? = null,
         recoverParakeetEdge: Boolean = false,
+        onEmptyOrukeetEnding: ((IntRange) -> Unit)? = null,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
             coroutineContext.ensureActive()
@@ -371,6 +372,10 @@ class LocalRecognizer internal constructor(
                     previewPrimary = OrukeetPreview(segment.copyOf(), result)
                 }
                 val part = result.text.trim()
+                if (BuildConfig.DEBUG && isOrukeet) observeOrukeetClauseForTest?.invoke(range, part.isEmpty())
+                if (isOrukeet && part.isEmpty() && text.isNotEmpty() && range.last == span.last) {
+                    onEmptyOrukeetEnding?.invoke(range)
+                }
                 if (part.isNotEmpty()) {
                     if (text.isNotEmpty()) text.append(' ')
                     check(text.length + part.length <= MAX_TRANSCRIPT_CHARS) { "Dictation text exceeds the supported limit" }
@@ -596,6 +601,7 @@ class LocalRecognizer internal constructor(
     }
 
     companion object {
+        @Volatile internal var observeOrukeetClauseForTest: ((IntRange, Boolean) -> Unit)? = null
         @Volatile internal var observeStreamingResultReadForTest: (() -> Unit)? = null
         const val MAX_TRANSCRIPT_CHARS = 50_000
         private const val MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 900
