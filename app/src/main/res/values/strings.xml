@@ -241,6 +241,7 @@
     <string name="model_trial_failed">This model could not transcribe the recording. Try recording again.</string>
     <string name="raw_fallback_used">Text cleanup failed. The raw transcript is available to copy.</string>
     <string name="target_lost">The active text field changed. Recording was cancelled.</string>
+    <string name="target_lost_transcribing">The text field closed, so recording stopped. Your dictation will be inserted or offered to copy.</string>
     <string name="unsupported_field">Dictation is blocked in this field.</string>
     <string name="undo_last_insertion">Undo the last insertion</string>
     <string name="use_raw_transcript">Use original transcript</string>

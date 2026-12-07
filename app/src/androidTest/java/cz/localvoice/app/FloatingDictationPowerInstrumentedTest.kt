@@ -2,6 +2,7 @@ package cz.localvoice.app
 
 import android.Manifest
 import android.app.ActivityManager
+import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.ClipboardManager
@@ -477,6 +478,45 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun offersTheDictationWhenTheTargetDisappearsWhileRecording() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("targetLostDictation") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = checkNotNull(instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES))
+        val serviceInfo = automation.serviceInfo
+        val previousFlags = serviceInfo.flags
+        check(SpeakSettings.load(context).enabled) { "Enable dictation before testing a lost target" }
+        val speech = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        // The editor runs in its own process, like a field in another app.
+        val intent = Intent(context, OverlayPowerEditorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        serviceInfo.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        automation.serviceInfo = serviceInfo
+        try {
+            context.startActivity(intent)
+            Log.i("SeliaSpeakQA", "target_lost_dictation stage=waiting_for_service")
+            automation.tap(automation.awaitControl(context.getString(R.string.dictation_start), 120_000L))
+            automation.awaitControl(context.getString(R.string.dictation_finish))
+            playPublicFixture(speech)
+            // Leaving the app removes the target. The recording stops and the result is offered to copy.
+            check(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            val dialog = automation.awaitOverlayDialog(context.getString(R.string.copy_result_title), 60_000)
+            val message = dialog.findAccessibilityNodeInfosByViewId("android:id/message").single().text.toString()
+            val text = message.substringAfter("\n\n", "")
+            val edits = wordEdits(ENGLISH_REFERENCE.wordsOnly(), text.wordsOnly())
+            Log.i("SeliaSpeakQA", "target_lost_dictation edits=$edits words=${ENGLISH_REFERENCE.wordsOnly().split(' ').size}")
+            dialog.findAccessibilityNodeInfosByViewId("android:id/button2").single().click()
+            check(edits <= 2) { "Leaving the app lost or damaged the dictation: $edits word edits" }
+        } finally {
+            context.startActivity(Intent(intent).putExtra(OverlayPowerEditorActivity.CLOSE, true))
+            serviceInfo.flags = previousFlags
+            automation.serviceInfo = serviceInfo
         }
     }
 

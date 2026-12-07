@@ -952,9 +952,15 @@ class VoiceAccessibilityService : AccessibilityService() {
             when (applied) {
                 DraftWrite.PREVIEW_TOO_LONG -> if (running.phrasePreview) running.stopPreviewInput()
                 DraftWrite.REFUSED, DraftWrite.REJECTED, DraftWrite.TIMED_OUT, DraftWrite.PREVIEW_SETTLED_LATE -> {
-                    cancelSession()
-                    resetTargetState()
-                    toast(getString(R.string.target_lost))
+                    if (dictationField() == null) {
+                        // The field left the screen. Keep the captured speech; Stop offers it to copy.
+                        stopAndProcess()
+                        toast(getString(R.string.target_lost_transcribing))
+                    } else {
+                        cancelSession()
+                        resetTargetState()
+                        toast(getString(R.string.target_lost))
+                    }
                     return
                 }
                 DraftWrite.APPLIED -> Unit
@@ -2210,16 +2216,21 @@ class VoiceAccessibilityService : AccessibilityService() {
             else if (node.refresh()) node.toFacts(excluded) else null
         } else null
         val supported = if (running != null) facts != null else node?.fieldMetadata(excluded) != null
-        val sessionChanged = running != null &&
-            (running.config != config || facts == null || !running.accepts(facts))
-        if (sessionChanged) {
+        val targetLost = running != null && (facts == null || !running.accepts(facts))
+        // A field that is still focused but changed cancels. A field that left the screen keeps the speech.
+        val fieldGone = node == null && (state == State.LISTENING || state == State.PROCESSING)
+        if (running != null && running.config != config || targetLost && !fieldGone) {
             cancelSession()
             toast(getString(R.string.target_lost))
             state = State.HIDDEN
+        } else if (targetLost && state == State.LISTENING) {
+            // Keep the captured speech. The final write checks the target again and offers Copy if it changed.
+            stopAndProcess()
+            toast(getString(R.string.target_lost_transcribing))
         }
         if (!supported) {
             hideUndo(clearSnapshot = true)
-            state = State.HIDDEN
+            if (session == null) state = State.HIDDEN
             detachOverlay()
             return
         }

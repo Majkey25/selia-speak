@@ -207,8 +207,11 @@ is still running. This cancels cleanup work and uses the final recognized text.
 Closing the keyboard while processing hides the microphone and its controls.
 Processing can finish while the same eligible field stays focused and the
 text and selection still match the dictation. A change to that target cancels
-the pending insertion. Reopening the keyboard can show Undo for the remainder
-of its original eight-second window.
+the pending insertion, and the finished text is offered to copy. If the field
+leaves the screen while recording, the microphone stops and the captured
+speech is processed the same way. A field that stays focused but changes,
+such as a moved caret, still cancels. Reopening the keyboard can show Undo for the
+remainder of its original eight-second window.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
 the visible draft while cleanup runs. If a matching contextual edit is

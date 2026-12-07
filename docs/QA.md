@@ -13720,6 +13720,31 @@ with warm file caches over USB. Microphone capture, keyboard behavior and
 battery discharge remain unverified for this runtime. Preview 31 uses
 LiteRT-LM.
 
+## Leaving the app while recording
+
+Before Preview 127, a field that left the screen during recording cancelled
+the session and discarded the speech. Now the microphone stops, the captured
+speech is recognized, and the result is offered to copy because the original
+target is gone. A field that stays focused but changes, such as a moved caret
+or a password field, still cancels as before.
+
+On the offline Huawei YAL-L21 with routing on and live preview, the test
+opened the separate-process editor, played the pinned `parakeet-en.wav`
+through the speaker at media volume 10/15, and pressed Home. The copy offer
+appeared about 1.1 s after the preview write lost its target. Four of four
+runs that bound the service offered all 17 words without an edit. The
+existing `pausedDictationUnsubscribesFromTextAndResumingRestoresTheMicrophone`
+check still reported `caret_change_cancelled=true` in two runs. An editor in
+the same process as the service can block the main thread while the target
+is checked, so this check uses the separate-process editor.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e targetLostDictation true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#offersTheDictationWhenTheTargetDisappearsWhileRecording' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Start with the accessibility service off and enable it after
+`target_lost_dictation stage=waiting_for_service` appears.
+
 ## Spoken correction cue
 
 The optional cue uses the recognizer's sentence boundaries. A complete cue

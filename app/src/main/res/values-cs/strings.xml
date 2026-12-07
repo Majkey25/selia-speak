@@ -241,6 +241,7 @@
     <string name="model_trial_failed">Model nahrávku nepřepsal. Zkuste ji nahrát znovu.</string>
     <string name="raw_fallback_used">Úprava textu selhala. Původní přepis lze zkopírovat.</string>
     <string name="target_lost">Aktivní textové pole se změnilo. Nahrávání bylo zrušeno.</string>
+    <string name="target_lost_transcribing">Textové pole se zavřelo, proto se nahrávání zastavilo. Diktát se vloží, nebo vám ho nabídneme ke zkopírování.</string>
     <string name="unsupported_field">V tomto poli je diktování blokováno.</string>
     <string name="undo_last_insertion">Vrátit poslední vložení</string>
     <string name="use_raw_transcript">Použít původní přepis</string>
