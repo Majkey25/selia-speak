@@ -172,6 +172,11 @@ internal class DictationRecognition(
         supportsSpeechRetry(context.assets, audio, range, requireValidScore = true,
             requireSustainedSpeech = true, checkpoint = caller::ensureActive)
     },
+    private val confirmEarlierSpeech: suspend (FloatArray, IntRange, Int) -> Boolean = { audio, range, cutoff ->
+        val caller = coroutineContext
+        supportsSpeechRetry(context.assets, audio, range, requireValidScore = true,
+            requireSustainedSpeech = true, requireSpeechBefore = cutoff, checkpoint = caller::ensureActive)
+    },
     private val openRecognizer: (ModelSpec, String?) -> LocalRecognizer = { model, language ->
         LocalRecognizer(context, model, language)
     },
@@ -812,6 +817,7 @@ internal class DictationRecognition(
         searchBeforeTail: Boolean = false,
         streamedOpening: Boolean = false,
         liveEnding: ConfirmedLiveEnding? = null,
+        rejectedEnding: Pair<IntRange, String>? = null,
     ): FinalRoute? {
         if (config.livePreview && !streamedOpening || config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID ||
             !config.routingFallbackOnLanguageChange || speech.bounds.routingSamples <= ROUTING_FINAL_SAMPLES) return null
@@ -834,6 +840,12 @@ internal class DictationRecognition(
                 checkpoint = caller::ensureActive)?.takeIf { it.routingSamples >= VOX_MIN_ROUTING_TAIL_SAMPLES }
 
         val ending = utterance(pause, end) ?: return null
+        val rejected = rejectedEnding?.first
+        val endingSpan = if (rejected == null) ending.audio else {
+            if (ending.audio.first >= rejected.first || rejected.first !in ending.audio) return null
+            ending.audio.first..maxOf(ending.audio.last, rejected.last)
+        }
+        if (rejected != null && !hasConfirmedSpeech(samples, endingSpan, onsetBefore = rejected.first)) return null
         return try {
             val reused = if (liveEnding != null) {
                 val span = liveEnding.span
@@ -842,25 +854,30 @@ internal class DictationRecognition(
                     !liveEnding.samples.indices.all { samples[span.first + it] == liveEnding.samples[it] }) return null
                 span to liveEnding.language
             } else checkedEnding?.takeIf { it.first.first >= pause && it.first.last < end }
-            val after = reused?.second ?: detectLanguage(ending.trim(samples))
+            val after = reused?.second ?: detectLanguage(samples.copyOfRange(endingSpan.first, endingSpan.last + 1))
             if (after == checkedOpening || after !in config.routes || after !in fallback.languages ||
-                checkedEnding != null && after != checkedEnding.second) return null
+                checkedEnding != null && after != checkedEnding.second ||
+                rejectedEnding != null && after != rejectedEnding.second) return null
             val leading = utterance(maxOf(start, pause - ROUTING_TAIL_SAMPLES), pause) ?: return null
             val before = detectLanguage(leading.trim(samples))
             if (before == after || before !in config.routes || before !in fallback.languages ||
                 checkedOpening != null && before != checkedOpening) return null
-            if (!hasConfirmedSpeech(samples, reused?.first ?: ending.audio) || !hasConfirmedSpeech(samples, leading.audio)) return null
+            if (rejected == null && !hasConfirmedSpeech(samples, reused?.first ?: endingSpan)) return null
+            if (!hasConfirmedSpeech(samples, leading.audio)) return null
             val choice = selectModel(config, after, previewLanguage = before)
             if (choice.model != fallback || choice.language != null) return null
             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "language change across pause before=$before after=$after")
             if (BuildConfig.DEBUG && liveEnding != null) {
                 Log.d("SeliaSpeakRouting", "confirmed late route from matching live samples language=$after")
             }
+            if (BuildConfig.DEBUG && rejected != null) {
+                Log.d("SeliaSpeakRouting", "confirmed late route from speech before rejected ending language=$after")
+            }
             // Offline retries require confirmation over the complete ending, not a reused suffix.
             val retry = ModelCatalog.byId(config.routes[after])
                 ?.takeIf { it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && (streamedOpening || reused == null) }
                 ?.takeIf { liveEnding == null || liveEnding.span.first in ending.audio && liveEnding.span.last in ending.audio }
-                ?.let { RecognitionChoice(it, after) to ending.audio }
+                ?.let { RecognitionChoice(it, after) to endingSpan }
             if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second)
             FinalRoute(choice, retryEnding = retry)
         } catch (error: LanguageDetectorException) {
@@ -961,7 +978,12 @@ internal class DictationRecognition(
             val live = streamingPreview?.confirmedLiveEnding?.takeIf {
                 vox && bounds.ordinaryOnset && streamedContext != null && it.language == detected &&
                     it.span.first <= tail.audio.last && it.span.last >= tail.audio.first
-            } ?: return unchanged
+            }
+            if (live == null) {
+                if (!canRetry || config.livePreview || !bounds.ordinaryOnset || tailLanguage != detected) return unchanged
+                return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
+                    checkedOpening = language, rejectedEnding = tail.audio to detected) ?: unchanged
+            }
             // Stop's trimmed window can miss voiced samples from the same post-pause utterance.
             return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
                 checkedOpening = language, streamedOpening = true, liveEnding = live) ?: unchanged
@@ -972,8 +994,8 @@ internal class DictationRecognition(
         return FinalRoute(lateChoice, split)
     }
 
-    private suspend fun hasConfirmedSpeech(samples: FloatArray, span: IntRange): Boolean = try {
-        confirmTailSpeech(samples, span)
+    private suspend fun hasConfirmedSpeech(samples: FloatArray, span: IntRange, onsetBefore: Int? = null): Boolean = try {
+        if (onsetBefore == null) confirmTailSpeech(samples, span) else confirmEarlierSpeech(samples, span, onsetBefore)
     } catch (error: CancellationException) {
         throw error
     } catch (_: RuntimeException) {

@@ -3331,9 +3331,11 @@ class FloatingDictationPowerInstrumentedTest {
                 val auditPause = auditArguments.getString("completeShortEndingAuditPause") == "true"
                 val requireRescue = auditArguments.getString("completeShortEndingRescue") == "true"
                 val compareLiveProof = auditArguments.getString("completeShortEndingCompareLiveProof") == "true"
+                val compareRestoredOnset = auditArguments.getString("completeShortEndingCompareRestoredOnset") == "true"
                 require(!auditPause || trimmedTail)
                 require(!requireRescue || auditPause)
                 require(!compareLiveProof || auditPause && config.livePreview && !baseline)
+                require(!compareRestoredOnset || auditPause && !config.livePreview && !baseline)
                 require(!trimmedTail || completeEnding == "cs-6672510053332439564.wav")
                 val boost = minOf(CZECH_LOOPBACK_GAIN, 0.75f / ending.samples.maxOf(::abs))
                 val gain = when {
@@ -3345,10 +3347,11 @@ class FloatingDictationPowerInstrumentedTest {
                 val opening = List(if (shortOpening) 2 else 3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
                 val openingAudio = english + separation + english +
                     if (shortOpening) FloatArray(rate * 690 / 1_000) else separation + english + separation
-                val playback = openingAudio + FloatArray(ending.samples.size) { ending.samples[it] * gain }
+                val onsetGap = if (compareRestoredOnset) rate / 25 else 0
+                val playback = openingAudio + FloatArray(onsetGap) + FloatArray(ending.samples.size) { ending.samples[it] * gain }
                 val reference = "$opening ${ending.reference.joinToString(" ")}"
                 val route = if (baseline) "zipformer-en-streaming language=en" else "${ModelCatalog.ORUKEET_MODEL_ID} language=null"
-                if (compareLiveProof || requireRescue && !config.livePreview) {
+                if (compareLiveProof || compareRestoredOnset || requireRescue && !config.livePreview) {
                     val seed = kotlin.random.Random(42)
                     val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
                     val noiseCase = if (compareLiveProof) "matching_live_english_noise" else "short_ending_english_noise"
@@ -3436,6 +3439,22 @@ class FloatingDictationPowerInstrumentedTest {
                         check(withoutProof.choice == openingChoice && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID)
                         check(text.startsWith("$opening ") && editorEdits < withoutProofEdits) {
                             "Matching live speech did not improve the committed bilingual transcript"
+                        }
+                    }
+                    if (compareRestoredOnset) {
+                        check(choice.model.id == ModelCatalog.ORUKEET_MODEL_ID)
+                        val baselineText = DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+                            val result = DictationRecognition(context, confirmEarlierSpeech = { _, _, _ -> false })
+                                .finish(config, null, false, speech.samples, speech.bounds,
+                                    verifyModel = files::verify, retireLiveCleanup = {})
+                            check(result.choice.model.id == config.routes["en"] && result.choice.language == "en")
+                            checkNotNull(result.result).text.wordsOnly()
+                        }
+                        val baselineEdits = wordEdits(reference, baselineText)
+                        val editorEdits = wordEdits(reference, text)
+                        Log.i("SeliaSpeakQA", "restored_onset_comparison baseline_edits=$baselineEdits editor_edits=$editorEdits")
+                        check(text.startsWith("$opening ") && editorEdits < minOf(ending.reference.size, baselineEdits)) {
+                            "The restored onset did not improve the bilingual editor transcript"
                         }
                     }
                     if (requireRescue) {

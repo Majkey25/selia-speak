@@ -617,6 +617,76 @@ class SpeakSettingsTest {
         assertEquals(fallback, choose("cs", prefix = twoPauses))
     }
 
+    @Test fun restoresAClippedEndingOnlyWhenSpeechStartsBeforeTheRejectedWindow() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, fallback.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, livePreview = false,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech, "sk" to fallback.id),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        fun phrase(samples: Int, level: Float) = FloatArray(samples) { if (it % 2 == 0) level else -level }
+        val head = phrase(9 * rate, 0.1f)
+        val czechStart = head.size + rate / 2
+        val audio = (head + FloatArray(rate / 2) + phrase(4 * rate, 0.2f)).apply { this[czechStart + 7] = 0.22f }
+        val bounds = gate.speechRange(audio, rate)
+        val end = bounds.routingStart + bounds.routingSamples
+        val narrow = checkNotNull(gate.findSpeechRange(audio, rate, startInclusive = bounds.routingStart + ROUTING_FINAL_SAMPLES,
+            endExclusive = end)).audio
+        assertTrue(narrow.first > czechStart)
+        class Selected(val model: ModelSpec) : RuntimeException()
+
+        suspend fun choose(
+            earlierSpeech: Boolean = true, expandedLanguage: String = "cs", leadSpeech: Boolean = true,
+            preview: Boolean = false, narrowLanguage: String = "cs", prepare: Boolean = false,
+        ): ModelSpec {
+            val recognition = DictationRecognition(context,
+                confirmTailSpeech = { _, span -> leadSpeech && span.last < czechStart },
+                confirmEarlierSpeech = { _, span, cutoff ->
+                    assertEquals(narrow.first, cutoff)
+                    assertTrue(czechStart in span)
+                    assertEquals(narrow.last, span.last)
+                    earlierSpeech
+                })
+            val detect: suspend (FloatArray) -> String? = { window ->
+                when {
+                    window.size == narrow.last - narrow.first + 1 -> narrowLanguage
+                    window.size == 8 * rate -> "cs"
+                    window.any { it == 0.1f } -> "en"
+                    window.any { it == 0.22f } -> expandedLanguage
+                    else -> "cs"
+                }
+            }
+            if (prepare) {
+                val prepared = recognition.prepareRoutedOrukeet(config, candidate = null,
+                    awaitWindow = { audio.copyOfRange(bounds.routingStart, bounds.routingStart + ROUTING_FINAL_SAMPLES) },
+                    verifyModel = { error("Recognition opens at Stop") }, detectLanguage = detect,
+                    verifyCandidate = { error("There is no provisional candidate") },
+                    finalAudio = { CapturedSpeech(audio, bounds) })
+                val route = checkNotNull(prepared?.confirmedSwitch).route
+                val (retry, span) = checkNotNull(route.retryEnding)
+                assertEquals(RecognitionChoice(requireNotNull(ModelCatalog.byId(czech)), "cs"), retry)
+                assertTrue(span.first < narrow.first)
+                assertEquals(narrow.last, span.last)
+                return route.choice.model
+            }
+            return assertFailsWith<Selected> {
+                recognition.finish(config.copy(livePreview = preview), null, false, audio, bounds,
+                    verifyModel = { throw Selected(it) }, detectLanguage = detect, retireLiveCleanup = {})
+            }.model
+        }
+
+        assertEquals(fallback, choose())
+        assertEquals(fallback, choose(prepare = true))
+        assertEquals(english, choose(earlierSpeech = false))
+        assertEquals(english, choose(expandedLanguage = "sk"))
+        assertEquals(english, choose(leadSpeech = false))
+        assertEquals(english, choose(preview = true))
+        assertEquals(english, choose(narrowLanguage = "cy"))
+    }
+
     @Test fun exactLiveSpeechCanRescueAClippedFinalConfirmation() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID

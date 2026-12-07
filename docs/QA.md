@@ -3265,6 +3265,45 @@ and `handoffPreviewDisabled`. Add `-e completeShortEndingRescue true`
 to require an empty final clause and verify the recovered text. A take
 without the empty clause fails this assertion.
 
+#### Restoring speech before a rejected final language window
+
+With live preview off, VoxLingua can identify the ending's configured
+language in a narrow window that lacks the beginning of the phrase.
+When Silero rejects that window, Selia can check an overlapping,
+longer ending from a pause. The longer ending must contain two complete
+windows of a sustained Silero-confirmed speech run before the narrow
+window starts. VoxLingua must identify the same language in both
+endings. The leading language and its speech must also agree with the
+opening check before the app switches to Orukeet.
+
+On the Huawei, the digital comparison kept all 26 decisions, including
+the 18 English, Slovak and Slovenian controls and seeded noise. On the
+same pinned Czech PCM, the earlier-onset check rejected a cutoff 1,023
+samples after the first confirmed onset and accepted one at 1,024.
+These checks use the native detector and stop before decoding.
+
+For the 40 ms delayed Czech ending, paired native decodes of the same
+microphone capture went from eight edits with Zipformer to four with
+Orukeet. All 34 English words matched in the candidate. A 60 ms delayed
+capture lacked sufficient earlier speech and kept Zipformer.
+
+A separate editor take committed the Orukeet transcript with five edits
+and all English words intact. Undo restored the text and caret. That
+test failed when its log lookup missed the routing event that the
+continuous trace recorded. A subsequent editor take kept Zipformer and
+made eight edits. These editor takes were separate acoustic captures.
+The phone was offline and connected to USB.
+
+The opt-in editor check uses the [short complete ending setup](#complete-short-czech-endings-after-english).
+Set `completeShortEndingEditor` to `cs-6672510053332439564.wav` and
+enable `completeShortEndingTrimmedTail`, `completeShortEndingAuditPause`,
+`handoffPreviewDisabled` and `completeShortEndingCompareRestoredOnset`.
+The probe adds 40 ms of silence before the Czech fixture. It checks the
+editor and Undo, then compares the result with a final route and decode
+on the same capture with earlier-onset recovery disabled. A microphone
+take without enough earlier speech can keep the English route and fail
+this targeted assertion.
+
 #### Finding the pause before an unassigned ending
 
 The final language window can start inside a Czech phrase. Its label may

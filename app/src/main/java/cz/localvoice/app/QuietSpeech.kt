@@ -14,6 +14,7 @@ private const val QUIET_GAIN = 16f
 private const val VAD_WINDOW = 512
 private const val VAD_CONFIDENCE = 0.90f
 private const val VAD_SPEECH_WINDOWS = 6
+private const val VAD_RESTORED_ONSET_WINDOWS = 2
 private val sustainedSpeechScores = VAD_CONFIDENCE.toRawBits()..1f.toRawBits()
 private const val VAD_CONTEXT_SAMPLES = AudioCapture.SAMPLE_RATE / 2
 private const val SHORT_QUIET_CAPTURE_SAMPLES = 2 * AudioCapture.SAMPLE_RATE
@@ -45,6 +46,7 @@ internal fun openSpeechVad(assets: AssetManager): Vad = Vad(assets, VadModelConf
 internal fun supportsSpeechRetry(
     assets: AssetManager, samples: FloatArray, range: IntRange, requireValidScore: Boolean = false,
     requireSustainedSpeech: Boolean = false,
+    requireSpeechBefore: Int? = null,
     checkpoint: () -> Unit,
 ): Boolean {
     checkpoint()
@@ -59,6 +61,9 @@ internal fun supportsSpeechRetry(
             var consecutive = 0
             for (offset in range step VAD_WINDOW) {
                 checkpoint()
+                // A wider window can change Silero's state even when it adds only silence.
+                if (requireSpeechBefore != null && consecutive == 0 &&
+                    offset + VAD_RESTORED_ONSET_WINDOWS * VAD_WINDOW > requireSpeechBefore) break
                 for (index in window.indices) {
                     val position = offset + index
                     window[index] = if (position < end) (samples[position] * gain).coerceIn(-1f, 1f) else 0f
