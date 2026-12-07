@@ -2321,6 +2321,7 @@ class FloatingDictationPowerInstrumentedTest {
                         val parakeetSplit = InstrumentationRegistry.getArguments().getString("parakeetSplitOverlay") == "true"
                         val englishTailFallback = when (InstrumentationRegistry.getArguments().getString("englishTailAudit")) {
                             "fallback" -> ModelCatalog.PARAKEET_V3_MODEL_ID
+                            "orukeet" -> ModelCatalog.ORUKEET_MODEL_ID
                             "configured" -> "whisper-base-int8"
                             else -> null
                         }
@@ -2338,6 +2339,8 @@ class FloatingDictationPowerInstrumentedTest {
                             detectorModelId = detector,
                             routingAutomaticFallback = fallbackModelId != null,
                             routingFallbackModelId = when {
+                                parakeetSplit && InstrumentationRegistry.getArguments().getString("orukeetBlankRecovery") == "true" ->
+                                    ModelCatalog.ORUKEET_MODEL_ID
                                 parakeetSplit -> ModelCatalog.PARAKEET_V3_MODEL_ID
                                 englishTailFallback != null -> englishTailFallback
                                 reverseRouteChange || languageChangeFallback || retryUnmatched -> ModelCatalog.ORUKEET_MODEL_ID
@@ -2590,7 +2593,8 @@ class FloatingDictationPowerInstrumentedTest {
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
             val auditBilingual = auditEditorUpdates && (parakeetSplit || streamingBilingual)
-            val measureCpu = routedCorpus || phraseProbe != null || auditBilingual || handoffTiming != null
+            val auditEnglish = auditEditorUpdates && englishRoutingEditor && diagnosePreview
+            val measureCpu = routedCorpus || phraseProbe != null || auditBilingual || auditEnglish || handoffTiming != null
             val interruptPhrase = phraseProbe == "interrupt" && language == "cs"
             val decoding = if (interruptPhrase) CompletableDeferred<Long>() else null
             val decoded = if (interruptPhrase) CompletableDeferred<Long>() else null
@@ -2948,6 +2952,7 @@ class FloatingDictationPowerInstrumentedTest {
                     val row = when {
                         phraseProbe != null -> "parakeet_phrase mode=$phraseProbe"
                         auditBilingual -> "bilingual_preview"
+                        auditEnglish -> "english_tail"
                         handoffTiming != null -> "handoff_timing verification=$handoffTiming"
                         else -> "routed_corpus"
                     }
@@ -3082,7 +3087,7 @@ class FloatingDictationPowerInstrumentedTest {
             val englishModel = config.routes.getValue("en")
             val tailAudit = auditArguments.getString("englishTailAudit")
             if (tailAudit != null) {
-                require(tailAudit in setOf("assigned", "fallback", "configured"))
+                require(tailAudit in setOf("assigned", "fallback", "orukeet", "configured"))
                 require(config.routingFallbackOnLanguageChange == (tailAudit != "assigned"))
                 val rate = AudioCapture.SAMPLE_RATE
                 val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
@@ -3210,8 +3215,10 @@ class FloatingDictationPowerInstrumentedTest {
         suspend fun recordParakeetBilingual() {
             val rate = AudioCapture.SAMPLE_RATE
             val unmatchedPause = auditArguments.getString("parakeetUnmatchedPause") == "true"
-            if (unmatchedPause || auditArguments.getString("parakeetBlankRecovery") == "true") {
+            val orukeetRecovery = auditArguments.getString("orukeetBlankRecovery") == "true"
+            if (unmatchedPause || orukeetRecovery || auditArguments.getString("parakeetBlankRecovery") == "true") {
                 check(replayRoutingAudio)
+                val finalModel = if (orukeetRecovery) ModelCatalog.ORUKEET_MODEL_ID else ModelCatalog.PARAKEET_V3_MODEL_ID
                 val (mixed, transcript) = if (unmatchedPause) {
                     val trim = SpeechGate(paddingMs = 20)
                     val english = trim.trim(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256), rate)
@@ -3228,23 +3235,30 @@ class FloatingDictationPowerInstrumentedTest {
                 DictationRecognition.observeBatchAudioForTest = { choice, captured -> observed.complete(choice to captured) }
                 val logStart = System.currentTimeMillis()
                 try {
-                    val fixture = if (unmatchedPause) "parakeet_split_unmatched_pause" else "parakeet_split_blank_recovery"
+                    val fixture = when {
+                        unmatchedPause -> "parakeet_split_unmatched_pause"
+                        orukeetRecovery -> "parakeet_split_orukeet_blank_recovery"
+                        else -> "parakeet_split_blank_recovery"
+                    }
+                    val englishPreview = "built a wife i doorbell he said police as a body appeared to have been there for"
                     record(fixture, mixed, stopLabel, matches = { false },
                         previewExpected = false, routedReference = reference,
+                        expectedPreviewWords = englishPreview.takeIf { orukeetRecovery },
                         matchesFinal = { text ->
                             val words = text.trim()
                             if (unmatchedPause) words == reference
+                            else if (orukeetRecovery) wordEdits(reference, words) <= 5
                             else "police" in words && words.endsWith("července") && wordEdits(reference, words) <= 11
                         },
-                        routingLogAfterEnd = "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID} language=null")
+                        routingLogAfterEnd = "final model=$finalModel language=null")
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
                 }
                 val (choice, captured) = withTimeout(5_000) { observed.await() }
                 val pcm = publicFixturePcm16(mixed).normalizedPcm16()
                 check(pcm.size <= captured.samples.size && pcm.indices.all { pcm[it] == captured.samples[it] })
-                check(choice == RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID)), null))
-                check(routedMismatches.isEmpty()) { "Parakeet recovery mismatches: $routedMismatches" }
+                check(choice == RecognitionChoice(checkNotNull(ModelCatalog.byId(finalModel)), null))
+                check(routedMismatches.isEmpty()) { "Bilingual recovery mismatches: $routedMismatches" }
                 if (unmatchedPause) {
                     automation.awaitRoutingLog(logStart, "language pause sample=79360 before=en after=cs")
                     val recognition = DictationRecognition(context)
@@ -3264,9 +3278,10 @@ class FloatingDictationPowerInstrumentedTest {
                         }
                     }
                     check(handoff.confirmedSwitch?.route ==
-                        DictationRecognition.FinalRoute(choice, parakeetLanguageChange = "en" to "cs"))
+                        DictationRecognition.FinalRoute(choice, bilingualLanguages = "en" to "cs"))
                 } else {
-                    automation.awaitRoutingLog(logStart, "Parakeet recovered blank transcript", matchPrefix = true)
+                    val model = if (orukeetRecovery) "Orukeet" else "Parakeet"
+                    automation.awaitRoutingLog(logStart, "$model recovered blank transcript", matchPrefix = true)
                 }
                 return
             }

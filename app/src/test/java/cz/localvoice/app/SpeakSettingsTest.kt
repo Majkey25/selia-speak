@@ -1035,7 +1035,7 @@ class SpeakSettingsTest {
             )
 
         val ordinary = SessionRecognition(RecognitionChoice(parakeet, "cs"), null, ROUTING_FINAL_SAMPLES)
-        assertEquals(ordinary.copy(choice = RecognitionChoice(parakeet, null), parakeetLanguageChange = "cs" to "en"),
+        assertEquals(ordinary.copy(choice = RecognitionChoice(parakeet, null), bilingualLanguages = "cs" to "en"),
             prepare(config, "en"))
         assertEquals(ordinary, prepare(config, "cs"))
         assertEquals(ordinary, prepare(config, "sk"))

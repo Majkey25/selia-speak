@@ -7426,8 +7426,9 @@ Splitting at the audio midpoint also returned an empty result.
 The same captured FLEURS input stayed empty with 0.5×, 2× and 4×
 gain, a split at the quietest 20 ms frame, two-path Parakeet decoding
 and a full Orukeet decode. A scan of adjacent two-second VoxLingua
-windows found a split at sample 90,400. The fixture junction was at
-91,200, and the scan used no fixture position. Independent Parakeet
+windows found a split at capture sample 90,400. The junction was at
+sample 91,200 in the source clip and 99,200 in the padded capture.
+The scan used no fixture position. Independent Parakeet
 decodes on the two sides yielded ten word edits across 33 reference
 words. Two lower-ranked cuts yielded 15 edits and an empty result.
 
@@ -7462,10 +7463,54 @@ service in the test editor, and use the bilingual selector with
 -e routedPcmReplay true`. The test checks the actual inserted editor
 text, route, recovery event and Undo.
 
+#### Recovering a blank Orukeet result after a confirmed language change
+
+When Orukeet is selected as the language-change fallback, English
+Zipformer now checks the language of new live text before publishing it.
+If the live English route and final Czech check confirm the change
+and Orukeet returns an empty transcript, Selia uses the same checked
+split as Parakeet. Orukeet retries within the admitted speech range
+after its first pass with extra lead-in. The language detector closes
+before the two pieces are decoded.
+
+On the offline Huawei YAL-L21, Preview 120 displayed invented words
+after the English opening in the 33-word FLEURS replay. At Stop it
+selected Orukeet, then restored the field without a transcript. With the
+new routing, the last live preview retained only the English portion.
+Orukeet recovered both languages at capture sample 90,400 with five word
+edits. Undo restored the text and caret. Stop to ready took 8.722 s over
+USB. The Parakeet v3 replay control still committed both languages with
+ten edits and passed Undo.
+
+Three speaker-to-microphone controls used the same Orukeet fallback
+setting, with pure English, English followed by noise, and repeated
+English followed by noise. Both builds committed all 68 reference words
+without edits and kept Zipformer as the final model. Stop to result was
+466, 1,138 and 1,530 ms on Preview 120 and 496, 1,175 and 1,495 ms on
+the candidate. Total app process CPU from Start through the final result
+was 19.972 s and 21.078 s respectively (+5.5%). Each setting had one
+USB run per control. Battery discharge was not measured.
+
+In the separate four-model comparison, Parakeet made ten edits on
+the production cut and nine on the known junction. Orukeet made five
+on the production cut and seven on the known junction. This fixture
+shows that a known boundary alone does not remove the remaining errors.
+
+Add `-e orukeetBlankRecovery true` to the bilingual editor and replay
+selector above to exercise the Orukeet fallback. The boundary
+comparison uses the same three pinned clips and
+`RecognitionModelInstrumentedTest#comparesDecodersAtTheKnownBlankRecoveryBoundary`
+with `-e blankRecoveryBoundary true`. It also needs the installed
+Zipformer, FastConformer, Orukeet and Parakeet v3 models.
+For the microphone controls, run
+`FloatingDictationPowerInstrumentedTest#keepsEnglishOnItsAssignedRouteInTheEditor`
+with `-e englishRoutingEditor true -e englishTailAudit orukeet
+-e auditEditorUpdates true`.
+
 #### Protecting the live English preview between pauses
 
 The guard applies to a routed English Zipformer preview with VoxLingua,
-an installed Parakeet v3 language-change fallback and an assigned
+an installed Parakeet v3 or Orukeet language-change fallback and an assigned
 alternate language. It checks rolling 1.5-second speech windows at
 roughly 750 ms intervals. It releases short, retained hypotheses from
 English windows. An unchanged hypothesis from the preceding English

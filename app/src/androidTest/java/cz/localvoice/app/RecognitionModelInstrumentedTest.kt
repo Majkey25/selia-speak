@@ -791,6 +791,48 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun comparesDecodersAtTheKnownBlankRecoveryBoundary() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("blankRecoveryBoundary") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = ModelRepository(context)
+        val rate = AudioCapture.SAMPLE_RATE
+        val inputs = listOf(true, false).associateWith { trim ->
+            val (first, second, czech) = shortBilingualRecoveryClips(context, trim)
+            val mixed = first + second + czech
+            val pcm = publicFixturePcm16(mixed).normalizedPcm16()
+            val seam = (pcm.size - mixed.size) / 2 + first.size + second.size
+            pcm to seam
+        }
+        for ((id, languages) in listOf(
+            ModelCatalog.PARAKEET_V3_MODEL_ID to listOf("en", "cs"),
+            "zipformer-en-streaming" to listOf("en"),
+            ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID to listOf("cs"),
+            ModelCatalog.ORUKEET_MODEL_ID to listOf("en", "cs"),
+        )) {
+            val model = checkNotNull(ModelCatalog.byId(id))
+            checkNotNull(repository.acquireVerified(model)).use {
+                LocalRecognizer(context, model, languages.singleOrNull().takeIf { model.manualLanguage }).use { recognizer ->
+                    for ((trim, input) in inputs) {
+                        val (pcm, seam) = input
+                        val speech = SpeechGate().speechRange(pcm, rate).audio
+                        val cuts = if (trim) listOf(90_400, seam, seam + rate / 10) else listOf(seam)
+                        for (cut in cuts) for (language in languages) {
+                            val (reference, span) = if (language == "en") {
+                                BLANK_RECOVERY_ENGLISH to (speech.first until cut)
+                            } else BLANK_RECOVERY_CZECH to (cut..speech.last)
+                            val started = SystemClock.elapsedRealtime()
+                            val words = recognizer.transcribe(pcm, splitOrukeetAtPauses = false, span = span).text.wordsOnly()
+                            Log.i("SeliaSpeakQA", "blank_boundary trim=$trim model=$id language=$language " +
+                                "cut=$cut seam=$seam first=${span.first} end=${span.last + 1} " +
+                                "edits=${wordEdits(reference.wordsOnly(), words)} elapsed_ms=${SystemClock.elapsedRealtime() - started} text=$words")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesCompactBilingualRecognitionOnAudioPrefixes() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("psyOfflinePreview") == "true")
@@ -4822,13 +4864,23 @@ internal fun temporarilyHideModelReadiness(context: Context, model: ModelSpec): 
         }
     }
 
+private const val BLANK_RECOVERY_ENGLISH = "He built a WiFi door bell, he said. " +
+    "Police said that the body appeared to have been there for about a day."
+private const val BLANK_RECOVERY_CZECH = "První případy nemoci se v této sezóně objevily na konci července."
+
 internal fun shortBilingualRecoveryFixture(context: Context): Pair<FloatArray, String> {
-    val trim = SpeechGate(paddingMs = 20)
+    val (first, second, ending) = shortBilingualRecoveryClips(context, trim = true)
+    return (first + second + ending) to "$BLANK_RECOVERY_ENGLISH $BLANK_RECOVERY_CZECH"
+}
+
+private fun shortBilingualRecoveryClips(context: Context, trim: Boolean): Triple<FloatArray, FloatArray, FloatArray> {
+    val gate = SpeechGate(paddingMs = 20)
     fun leveled(name: String, digest: String): FloatArray {
         val samples = pinnedFixture(context, name, digest)
         val rms = kotlin.math.sqrt(samples.sumOf { (it * it).toDouble() } / samples.size).toFloat()
         val boost = minOf(0.06f / rms, 0.75f / samples.maxOf { kotlin.math.abs(it) })
-        return trim.trim(FloatArray(samples.size) { samples[it] * boost }, AudioCapture.SAMPLE_RATE)
+        val scaled = FloatArray(samples.size) { samples[it] * boost }
+        return if (trim) gate.trim(scaled, AudioCapture.SAMPLE_RATE) else scaled
     }
     val first = leveled("en-18352318493708579158.wav",
         "94ff9e1a36f5135fe5eddec2f581e93fb0a1e27ed50f71d3f8dc55256d281107")
@@ -4836,10 +4888,7 @@ internal fun shortBilingualRecoveryFixture(context: Context): Pair<FloatArray, S
         "5e1b6a3a40794f4d2d5462a81644f1ff39943a315197a226c571dea3a2aa369d")
     val ending = leveled("cs-193624626168378395.wav",
         "c2e613eb400ba546f2c9b6cd880f6527f7621a8e4a8e04f298abdf73da7c038e")
-    val reference = "He built a WiFi door bell, he said. " +
-        "Police said that the body appeared to have been there for about a day. " +
-        "První případy nemoci se v této sezóně objevily na konci července."
-    return (first + second + ending) to reference
+    return Triple(first, second, ending)
 }
 
 internal fun pinnedFixture(context: Context, name: String, sha256: String): FloatArray {
