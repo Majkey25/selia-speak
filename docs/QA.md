@@ -7267,6 +7267,32 @@ Run the floating-mic command above with `-e parakeetJunctionMs 0` and
 These clips come from two separate speakers. Single-speaker spontaneous
 code-switching and battery-only costs remain open.
 
+#### Decoding deadlines for a bilingual preview
+
+The Preview 114 microphone test recorded when each PCM chunk reached the
+recorder and when the editor was sampled just before the existing Stop
+tap. After Undo, it decoded only the audio available at each recorded
+cutoff. The recognizer was already open, and the same recording supplied
+the input for each strategy. In two runs, every whole-prefix decode with
+at most two word edits took longer than the time remaining before Stop.
+This held in both orders with edge recovery alone and with the warmed
+final routing and recovery logic.
+
+The second run also timed a cached opening. It approximated the seam from
+the known fixture length and decoded only the subsequent audio for each
+cutoff. For Czech first, the best result within the accuracy limit had one
+edit and an estimated 103 ms to spare. For English first, it had two edits
+and 390 ms to spare. The later one-edit English-first result had 55 ms to
+spare. These estimates serialize opening and ending decoding and exclude
+the time to identify the seam from live speech, queue inference, and write
+to the editor. They establish the available compute margin for this capture.
+
+Add `-e parakeetCausalPreviewAudit true -e auditEditorUpdates true` to the
+zero-gap microphone command above. Add `-e parakeetCachedOpeningAudit true`
+to include the fixture-seam comparison. The Huawei stayed offline and
+connected to USB. These replays leave live editor insertion, unknown-seam
+accuracy, and battery drain unverified.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,
