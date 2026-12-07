@@ -177,6 +177,11 @@ internal class DictationRecognition(
         supportsSpeechRetry(context.assets, audio, range, requireValidScore = true,
             requireSustainedSpeech = true, requireSpeechBefore = cutoff, checkpoint = caller::ensureActive)
     },
+    private val restoreShortEnding: suspend (FloatArray, IntRange, Int) -> IntRange? = { audio, range, cutoff ->
+        val caller = coroutineContext
+        restoreSpeechExtent(context.assets, audio, range, onsetBefore = cutoff,
+            minimumSamples = VOX_MIN_ROUTING_TAIL_SAMPLES, checkpoint = caller::ensureActive)
+    },
     private val openRecognizer: (ModelSpec, String?) -> LocalRecognizer = { model, language ->
         LocalRecognizer(context, model, language)
     },
@@ -818,6 +823,7 @@ internal class DictationRecognition(
         streamedOpening: Boolean = false,
         liveEnding: ConfirmedLiveEnding? = null,
         rejectedEnding: Pair<IntRange, String>? = null,
+        restoreShortWindow: Boolean = false,
     ): FinalRoute? {
         if (config.livePreview && !streamedOpening || config.detectorModelId != ModelCatalog.VOXLINGUA_MODEL_ID ||
             !config.routingFallbackOnLanguageChange || speech.bounds.routingSamples <= ROUTING_FINAL_SAMPLES) return null
@@ -837,11 +843,16 @@ internal class DictationRecognition(
             ?: return null
         fun utterance(first: Int, endExclusive: Int): SpeechGate.Bounds? =
             gate.findSpeechRange(samples, AudioCapture.SAMPLE_RATE, startInclusive = first, endExclusive = endExclusive,
-                checkpoint = caller::ensureActive)?.takeIf { it.routingSamples >= VOX_MIN_ROUTING_TAIL_SAMPLES }
+                checkpoint = caller::ensureActive)
 
         val ending = utterance(pause, end) ?: return null
+        val restored = if (ending.routingSamples < VOX_MIN_ROUTING_TAIL_SAMPLES) {
+            if (!restoreShortWindow) return null
+            // Confirm the earlier voice before counting any samples dropped by the energy gate.
+            restoredShortEnding(samples, pause until end, ending.audio.first) ?: return null
+        } else null
         val rejected = rejectedEnding?.first
-        val endingSpan = if (rejected == null) ending.audio else {
+        val endingSpan = if (rejected == null) restored ?: ending.audio else {
             if (ending.audio.first >= rejected.first || rejected.first !in ending.audio) return null
             ending.audio.first..maxOf(ending.audio.last, rejected.last)
         }
@@ -858,11 +869,12 @@ internal class DictationRecognition(
             if (after == checkedOpening || after !in config.routes || after !in fallback.languages ||
                 checkedEnding != null && after != checkedEnding.second ||
                 rejectedEnding != null && after != rejectedEnding.second) return null
-            val leading = utterance(maxOf(start, pause - ROUTING_TAIL_SAMPLES), pause) ?: return null
+            val leading = utterance(maxOf(start, pause - ROUTING_TAIL_SAMPLES), pause)
+                ?.takeIf { it.routingSamples >= VOX_MIN_ROUTING_TAIL_SAMPLES } ?: return null
             val before = detectLanguage(leading.trim(samples))
             if (before == after || before !in config.routes || before !in fallback.languages ||
                 checkedOpening != null && before != checkedOpening) return null
-            if (rejected == null && !hasConfirmedSpeech(samples, reused?.first ?: endingSpan)) return null
+            if (rejected == null && restored == null && !hasConfirmedSpeech(samples, reused?.first ?: endingSpan)) return null
             if (!hasConfirmedSpeech(samples, leading.audio)) return null
             val choice = selectModel(config, after, previewLanguage = before)
             if (choice.model != fallback || choice.language != null) return null
@@ -873,11 +885,15 @@ internal class DictationRecognition(
             if (BuildConfig.DEBUG && rejected != null) {
                 Log.d("SeliaSpeakRouting", "confirmed late route from speech before rejected ending language=$after")
             }
+            if (BuildConfig.DEBUG && restored != null) {
+                Log.d("SeliaSpeakRouting", "confirmed late route from restored short ending language=$after")
+            }
             // Offline retries require confirmation over the complete ending, not a reused suffix.
+            val retrySpan = endingSpan.first..maxOf(endingSpan.last, ending.audio.last)
             val retry = ModelCatalog.byId(config.routes[after])
                 ?.takeIf { it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && (streamedOpening || reused == null) }
                 ?.takeIf { liveEnding == null || liveEnding.span.first in ending.audio && liveEnding.span.last in ending.audio }
-                ?.let { RecognitionChoice(it, after) to endingSpan }
+                ?.let { RecognitionChoice(it, after) to retrySpan }
             if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second)
             FinalRoute(choice, retryEnding = retry)
         } catch (error: LanguageDetectorException) {
@@ -929,7 +945,8 @@ internal class DictationRecognition(
         if (tail == null || tail.routingSamples < minimumTailSamples) {
             // Confirm both sides when the final window leaves too little of the second phrase.
             return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
-                checkedOpening = language, streamedOpening = streamedContext != null) ?: unchanged
+                checkedOpening = language, streamedOpening = streamedContext != null,
+                restoreShortWindow = !config.livePreview && bounds.ordinaryOnset) ?: unchanged
         }
         val liveParakeet = config.livePreview &&
             (opening.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID || fallback.id == ModelCatalog.PARAKEET_V3_MODEL_ID)
@@ -1002,6 +1019,16 @@ internal class DictationRecognition(
         false
     } catch (_: LinkageError) {
         false
+    }
+
+    private suspend fun restoredShortEnding(samples: FloatArray, span: IntRange, cutoff: Int): IntRange? = try {
+        restoreShortEnding(samples, span, cutoff)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: RuntimeException) {
+        null
+    } catch (_: LinkageError) {
+        null
     }
 
     private suspend fun confirmedLanguageSplit(

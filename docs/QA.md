@@ -3304,6 +3304,46 @@ on the same capture with earlier-onset recovery disabled. A microphone
 take without enough earlier speech can keep the English route and fail
 this targeted assertion.
 
+#### Recovering a short ending with a quiet onset
+
+With live preview off, the energy gate can clip a quiet beginning and
+leave less than two seconds for VoxLingua. When both the final tail
+and the ending after the pause are too short, Selia checks the original
+post-pause samples with Silero. A sustained run must start at least two
+complete Silero windows before the clipped onset and cross that onset
+in the same run. The recovered range includes sustained speech and up
+to 120 ms of padding at each end. It must still cover two seconds before
+VoxLingua checks it. Both languages must match configured routes, and
+Silero must confirm speech before the pause as well.
+
+On the Huawei, the production pause in one speaker-to-microphone take
+left 31,840 samples after the energy gate. Silero at 16× gain confirmed
+a run beginning 1,088 samples before the clipped onset. Its first and
+last sustained samples plus padding gave VoxLingua 34,048 samples,
+which it identified as Czech. That diagnostic did not run the updated
+final route on the same take.
+
+The later speaker-to-microphone comparison did not recover an ending.
+In both attenuated variants, Silero did not confirm a sustained run
+across the clipped onset. Both variants kept the English route, and the
+test failed its requirement to observe a restored microphone ending.
+
+The paired native decode on the Huawei used identical PCM in each arm.
+Both variants of the pinned Czech clip with an attenuated onset changed
+from Zipformer to Orukeet when recovery was enabled. Silero widened
+the 24,960-sample gated window to 36,096 samples in both. Word edits fell
+from nine to six and from eight to seven, with all 34 introductory
+English words preserved in both. The Czech endings still contained
+errors. Seeded noise and a short Czech word followed by noise both
+kept the English route. The separate comparison of 24 pinned Czech,
+English, Slovak and Slovenian endings kept every original route. Both
+comparisons ran offline with USB connected.
+
+`SpeakSettingsTest` verifies the exact restored language window and
+the range carried by prepared recognition for an empty-ending retry.
+The retry keeps the original end of the ending. It still requires an
+exact match to the empty Orukeet clause at decode time.
+
 #### Finding the pause before an unassigned ending
 
 The final language window can start inside a Czech phrase. Its label may

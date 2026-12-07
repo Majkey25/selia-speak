@@ -8,7 +8,7 @@ import kotlin.math.sqrt
 class SpeechGate(
     private val minimumRms: Double = DEFAULT_MINIMUM_RMS,
     private val minimumSpeechMs: Int = 160,
-    private val paddingMs: Int = 120,
+    private val paddingMs: Int = DEFAULT_PADDING_MS,
 ) {
     internal data class Bounds(
         val audio: IntRange,
@@ -446,6 +446,7 @@ class SpeechGate(
 
     internal companion object {
         const val DEFAULT_MINIMUM_RMS = 0.005
+        const val DEFAULT_PADDING_MS = 120
         private const val FRAME_MS = 20
         private const val LANGUAGE_PAUSE_MS = 320
         private const val QUIET_PADDING_MS = 1_000

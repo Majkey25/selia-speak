@@ -48,7 +48,20 @@ internal fun supportsSpeechRetry(
     requireSustainedSpeech: Boolean = false,
     requireSpeechBefore: Int? = null,
     checkpoint: () -> Unit,
-): Boolean {
+): Boolean = findSpeechEvidence(assets, samples, range, requireValidScore, requireSustainedSpeech,
+    requireSpeechBefore, checkpoint = checkpoint) != null
+
+internal fun restoreSpeechExtent(
+    assets: AssetManager, samples: FloatArray, range: IntRange, onsetBefore: Int, minimumSamples: Int,
+    checkpoint: () -> Unit,
+): IntRange? = findSpeechEvidence(assets, samples, range, requireValidScore = true, requireSustainedSpeech = true,
+    requireSpeechBefore = onsetBefore, minimumPaddedExtent = minimumSamples, checkpoint = checkpoint)
+
+private fun findSpeechEvidence(
+    assets: AssetManager, samples: FloatArray, range: IntRange, requireValidScore: Boolean,
+    requireSustainedSpeech: Boolean, requireSpeechBefore: Int?, minimumPaddedExtent: Int? = null,
+    checkpoint: () -> Unit,
+): IntRange? {
     checkpoint()
     val vad = openSpeechVad(assets)
     val window = FloatArray(VAD_WINDOW)
@@ -59,26 +72,42 @@ internal fun supportsSpeechRetry(
         for (gain in listOf(1f, QUIET_GAIN)) {
             vad.reset()
             var consecutive = 0
+            var speechStart: Int? = null
+            var speechEnd = range.first
             for (offset in range step VAD_WINDOW) {
                 checkpoint()
                 // A wider window can change Silero's state even when it adds only silence.
-                if (requireSpeechBefore != null && consecutive == 0 &&
+                if (requireSpeechBefore != null && speechStart == null && consecutive == 0 &&
                     offset + VAD_RESTORED_ONSET_WINDOWS * VAD_WINDOW > requireSpeechBefore) break
                 for (index in window.indices) {
                     val position = offset + index
                     window[index] = if (position < end) (samples[position] * gain).coerceIn(-1f, 1f) else 0f
                 }
                 val confidence = vad.compute(window)
-                if (!confidence.isFinite()) return !requireValidScore
+                if (!confidence.isFinite()) return range.takeUnless { requireValidScore }
                 val speech = if (requireSustainedSpeech) {
                     // Compare encodings directly because Huawei logged a subthreshold score on acceptance.
                     confidence.toRawBits() in sustainedSpeechScores
                 } else confidence >= ORUKEET_RETRY_CONFIDENCE
                 consecutive = if (speech) consecutive + 1 else 0
-                if (consecutive >= speechWindows) return true
+                if (consecutive >= speechWindows) {
+                    val onset = offset - (consecutive - 1) * VAD_WINDOW
+                    val confirmedEnd = minOf(end, offset + VAD_WINDOW)
+                    if (minimumPaddedExtent == null) return onset until confirmedEnd
+                    // The run must cross the cropped onset. A separate earlier sound cannot extend the utterance.
+                    if (speechStart == null && requireSpeechBefore != null && confirmedEnd <= requireSpeechBefore) continue
+                    if (speechStart == null) speechStart = onset
+                    speechEnd = confirmedEnd
+                }
+            }
+            if (speechStart != null && minimumPaddedExtent != null) {
+                val padding = AudioCapture.SAMPLE_RATE * SpeechGate.DEFAULT_PADDING_MS / 1_000
+                val paddedStart = maxOf(range.first, speechStart - padding)
+                val paddedEnd = minOf(end, speechEnd + padding)
+                if (paddedEnd - paddedStart >= minimumPaddedExtent) return paddedStart until paddedEnd
             }
         }
-        return false
+        return null
     } finally {
         vad.release()
     }
