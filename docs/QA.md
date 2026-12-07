@@ -10305,12 +10305,16 @@ support under the sampler's gap limit.
 It also checks that each reported mean current and integral can come from
 the same weighted sum after both values are rounded.
 It requires exact English words and allows at most one Czech word edit.
-It prints the minimum current coverage and the sampled current integral.
-Use the charge counter delta shown alongside it to examine gauge agreement.
-It also prints the difference in mean current for each round. Compare
-keyboard idle with dictation paused, and each dictation with playback of
-the same clip. A positive value means higher whole-phone battery draw
-during the first workload named. The means cover sampled intervals only.
+It checks each charge counter delta against the stage's two snapshots.
+Every unplugged stage must report a nonzero mean current with the same
+polarity. With positive current, all 14 stages must have charge counter
+readings and their deltas must sum to a loss.
+The summary reports coverage, the sampled current integral and the charge
+counter delta. It flags a disagreement in direction between the two.
+Current stays in raw device units until polarity and scale are calibrated.
+Each round shows the workload mean minus its control mean over sampled
+intervals. The controls are paused dictation for keyboard idle and speaker
+playback of the same clip for active dictation.
 [Android battery current convention](https://developer.android.com/reference/android/os/BatteryManager#BATTERY_PROPERTY_CURRENT_NOW)
 A passing check establishes report completeness. Gauge calibration and the
 physical power setup must be verified separately. `--usb-diagnostic` checks
@@ -11207,6 +11211,36 @@ For the focused audit, use
 with `-e routedOverlay true -e routedCzechEndingAudit true`,
 `-e routedCzechModel orukeet-v0-1-0-int8`, and
 `-e routedCzechReplayModel fastconformer-cs-ctc-int8`.
+
+#### Preview 118 microphone routing and keyboard CPU on Huawei
+
+The Preview 118 source at `796f367` completed all 14 stages on Huawei
+YAL-L21 with no default network, using the same two public clips and
+settings as the Preview 104 FastConformer run above. Run
+`58a94d39-f855-421f-ab70-392d30311681` used the speaker and the hardware
+microphone. The four English insertions matched 17/17 words and the two
+Czech insertions matched 11/11. Each routed take used the expected local
+model, Zipformer for English or FastConformer for Czech. Undo restored
+the text and caret after all six takes. The app UID reported zero sent
+and received bytes. The device harness verified restoration of both
+installed APKs and settings after the run.
+
+| Workload, 20 s each | Process CPU, rounds 1 / 2 | Stop to accepted editor text, rounds 1 / 2 |
+| --- | ---: | ---: |
+| Dictation paused, keyboard open | 175 / 105 ms | |
+| Dictation ready, keyboard open | 119 / 96 ms | |
+| English playback only | 183 / 177 ms | |
+| Direct English, Zipformer | 3,967 / 3,445 ms | 552 / 567 ms |
+| Routed English, Zipformer | 3,672 / 3,925 ms | 707 / 877 ms |
+| Czech playback only | 200 / 130 ms | |
+| Routed Czech, FastConformer | 3,746 / 3,872 ms | 1,139 / 1,173 ms |
+
+The checker verified the report in USB diagnostic mode. The minimum
+current coverage rounded to 98.0%. It rejected the same file in battery
+mode. All stages recorded USB power and Android's `NOT_CHARGING` status.
+The raw sampled current integral was −1.247 device units × h and the
+charge counter change was +2,000 µAh. The CPU measurements include the
+test in the app process. This run measures no unplugged consumption.
 
 ### Automatic fallback for an unmatched language
 

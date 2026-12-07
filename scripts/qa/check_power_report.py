@@ -117,12 +117,13 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
     verification_modes: set[str] = set()
     for index, row in enumerate(stages, start=1):
         require(row["battery_only"] == power, f"Power mode changed at stage {index}")
+        initial, final = row["initial"].split("/"), row["final"].split("/")
+        require(
+            len(initial) == len(final) == 6, f"Invalid power snapshot at stage {index}"
+        )
         if not usb_diagnostic:
             require(
-                all(
-                    row[key].split("/")[:2] == ["0", "3"]
-                    for key in ("initial", "final")
-                ),
+                initial[:2] == final[:2] == ["0", "3"],
                 f"Stage {index} did not start and finish on a discharging battery",
             )
         wall, coverage, samples = (
@@ -164,8 +165,19 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         coverage_fractions.append(coverage / wall)
         integral += stage_integral
         mean_currents[row["round"], row["stage"]] = mean
-        if row["charge_delta_uah"] != "unsupported":
-            charge_deltas.append(int(row["charge_delta_uah"]))
+        charge = row["charge_delta_uah"]
+        recorded_delta = None if charge == "unsupported" else int(charge)
+        snapshot_delta = (
+            int(final[4]) - int(initial[4])
+            if initial[4] != "null" and final[4] != "null"
+            else None
+        )
+        require(
+            recorded_delta == snapshot_delta,
+            f"Stage {index} has inconsistent charge readings",
+        )
+        if recorded_delta is not None:
+            charge_deltas.append(recorded_delta)
 
         name = row["stage"]
         if name not in (direct, routed_english, routed_czech):
@@ -229,16 +241,29 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
     summary = f"{run_id}: 14 stages verified, minimum current coverage {min(coverage_fractions):.1%}"
     if usb_diagnostic:
         return f"USB diagnostic only. {summary}."
-    require(integral < 0, "The gauge did not report net discharge current")
+    # Each unplugged stage must draw from the battery, regardless of the gauge's polarity.
+    require(
+        all(mean * integral > 0 for mean in mean_currents.values()),
+        "Every stage must report nonzero discharge current with consistent polarity",
+    )
+    total_charge_delta = (
+        sum(charge_deltas) if len(charge_deltas) == len(stages) else None
+    )
+    require(
+        integral < 0 or (total_charge_delta is not None and total_charge_delta < 0),
+        "Positive current requires a complete charge counter showing discharge",
+    )
     charge_delta = (
-        f"{sum(charge_deltas):+d} µAh"
-        if len(charge_deltas) == len(stages)
+        f"{total_charge_delta:+d} µAh"
+        if total_charge_delta is not None
         else "incomplete"
     )
     overview = (
-        f"Battery report complete. {summary}. Sampled current integral {integral / 1000:.3f} µAh. "
-        f"Charge counter delta {charge_delta}. Gauge calibration unverified."
+        f"Battery report complete. {summary}. Sampled current integral {integral / 1000:+.3f} raw device units × h. "
+        f"Charge counter delta {charge_delta}. Current polarity and scale are uncalibrated."
     )
+    if total_charge_delta is not None and total_charge_delta * integral < 0:
+        overview += " Current and charge counter disagree on direction."
     comparisons = (
         ("Keyboard idle vs paused", "overlay_idle_keyboard", "overlay_idle_paused"),
         ("Direct English dictation vs playback", direct, "overlay_speaker_only"),
@@ -251,15 +276,14 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
     )
     lines = [
         overview,
-        "Additional average battery draw over sampled intervals (round 1 / round 2)",
+        "Mean current differences (workload minus control, raw device units, round 1 / round 2)",
     ]
     for label, workload, control in comparisons:
         deltas = [
-            (mean_currents[round_id, control] - mean_currents[round_id, workload])
-            / 1000
+            mean_currents[round_id, workload] - mean_currents[round_id, control]
             for round_id in ("0", "1")
         ]
-        lines.append(f"{label}: {deltas[0]:+.1f} / {deltas[1]:+.1f} mA")
+        lines.append(f"{label}: {deltas[0]:+d} / {deltas[1]:+d}")
     return "\n".join(lines)
 
 

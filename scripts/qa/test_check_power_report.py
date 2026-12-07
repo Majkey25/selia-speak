@@ -11,11 +11,15 @@ ROUTING_EN = f"overlay_routed_{DETECTOR}_{ENGLISH}"
 ROUTING_CS = f"overlay_routed_{DETECTOR}_{CZECH}"
 
 
-def report(*, battery_only: bool = True, zero_current: bool = False) -> str:
+def report(
+    *,
+    battery_only: bool = True,
+    zero_current: bool = False,
+    current_divisor: int = 1,
+    charge_delta: int = -2000,
+) -> str:
     power = f"battery_only={str(battery_only).lower()}"
-    gauge_state = (
-        "0/3/4114/280/710000/null" if battery_only else "2/4/4114/280/710000/null"
-    )
+    gauge_state = "0/3/4114/280" if battery_only else "2/4/4114/280"
     first = [
         "overlay_idle_paused",
         "overlay_idle_keyboard",
@@ -41,6 +45,7 @@ def report(*, battery_only: bool = True, zero_current: bool = False) -> str:
             mean = -460_000
         if zero_current:
             mean = 0
+        mean //= current_divisor
         integral = round(mean * 19_600 / 3_600)
         stage = f"{RUN} for_stage={index}"
         if name in (DIRECT, ROUTING_EN, ROUTING_CS):
@@ -68,7 +73,8 @@ def report(*, battery_only: bool = True, zero_current: bool = False) -> str:
         lines.append(
             f"{RUN} round={(index - 1) // 7} stage={name} {power} stage_index={index} wall_ms=20000 "
             f"samples=40 coverage_ms=19600 mean_ua={mean} current_integral_nah={integral} "
-            f"charge_delta_uah=-2000 initial={gauge_state} final={gauge_state}",
+            f"charge_delta_uah={charge_delta} initial={gauge_state}/710000/null "
+            f"final={gauge_state}/{710000 + charge_delta}/null",
         )
     return "\n".join([*lines, f"{RUN} event=completed {power} stages=14"])
 
@@ -78,14 +84,72 @@ class PowerReportTest(unittest.TestCase):
         summary = check_report(report(), usb_diagnostic=False)
         self.assertIn("minimum current coverage 98.0%", summary)
         self.assertIn("Charge counter delta -28000 µAh", summary)
-        self.assertIn("Keyboard idle vs paused: +10.0 / +10.0 mA", summary)
+        self.assertIn("Keyboard idle vs paused: -10000 / -10000", summary)
         self.assertIn(
-            "Direct English dictation vs playback: +170.0 / +170.0 mA", summary
+            "Direct English dictation vs playback: -170000 / -170000", summary
         )
         self.assertIn(
-            "Routed English dictation vs playback: +200.0 / +200.0 mA", summary
+            "Routed English dictation vs playback: -200000 / -200000", summary
         )
-        self.assertIn("Routed Czech dictation vs playback: +210.0 / -20.0 mA", summary)
+        self.assertIn("Routed Czech dictation vs playback: -210000 / +20000", summary)
+
+    def test_disagreeing_current_retains_the_complete_discharge_report(self) -> None:
+        baseline = report(current_divisor=-1000, charge_delta=-1000)
+        summary = check_report(baseline, usb_diagnostic=False)
+        self.assertIn("Battery report complete", summary)
+        self.assertIn("Charge counter delta -14000 µAh", summary)
+        self.assertIn("direction", summary)
+        self.assertIn("raw device units", summary)
+        self.assertIn("Routed English dictation vs playback: +200 / +200", summary)
+        self.assertNotIn(" mA", summary)
+
+        for delta in (0, 1000):
+            with (
+                self.subTest(delta=delta),
+                self.assertRaisesRegex(ValueError, "discharge"),
+            ):
+                check_report(
+                    report(current_divisor=-1000, charge_delta=delta),
+                    usb_diagnostic=False,
+                )
+
+        missing_charge = baseline.replace(
+            "charge_delta_uah=-1000", "charge_delta_uah=unsupported", 1
+        ).replace("final=0/3/4114/280/709000/null", "final=0/3/4114/280/null/null", 1)
+        with self.assertRaisesRegex(ValueError, "discharge"):
+            check_report(missing_charge, usb_diagnostic=False)
+
+        for inconsistent_charge in (
+            baseline.replace("charge_delta_uah=-1000", "charge_delta_uah=-1001", 1),
+            baseline.replace(
+                "final=0/3/4114/280/709000/null", "final=0/3/4114/280/null/null", 1
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "inconsistent charge"):
+                check_report(inconsistent_charge, usb_diagnostic=False)
+
+    def test_discharge_current_has_one_direction_in_every_stage(self) -> None:
+        for divisor in (1, -1000):
+            baseline = report(current_divisor=divisor)
+            stage = next(
+                line for line in baseline.splitlines() if "stage_index=1 " in line
+            )
+            mean = -400_000 // divisor
+            integral = round(mean * 19_600 / 3_600)
+            for candidate in (0, -mean):
+                altered = stage.replace(
+                    f"mean_ua={mean}", f"mean_ua={candidate}"
+                ).replace(
+                    f"current_integral_nah={integral}",
+                    f"current_integral_nah={round(candidate * 19_600 / 3_600)}",
+                )
+                with (
+                    self.subTest(divisor=divisor, candidate=candidate),
+                    self.assertRaisesRegex(ValueError, "consistent polarity"),
+                ):
+                    check_report(
+                        baseline.replace(stage, altered, 1), usb_diagnostic=False
+                    )
 
     def test_wired_report_requires_explicit_diagnostic_mode(self) -> None:
         wired = report(battery_only=False)
@@ -93,7 +157,7 @@ class PowerReportTest(unittest.TestCase):
             check_report(wired, usb_diagnostic=False)
         summary = check_report(wired, usb_diagnostic=True)
         self.assertTrue(summary.startswith("USB diagnostic only."))
-        self.assertNotIn("battery draw", summary)
+        self.assertNotIn("Mean current differences", summary)
 
     def test_battery_comparison_requires_current_across_the_stage(self) -> None:
         baseline = report()
@@ -164,6 +228,9 @@ class PowerReportTest(unittest.TestCase):
         )
         cases = {
             "battery": baseline.replace("final=0/3/", "final=2/4/", 1),
+            "power snapshot": baseline.replace(
+                "4114/280/710000/null", "4114/280/null", 1
+            ),
             "coverage": baseline.replace("coverage_ms=19600", "coverage_ms=0", 1),
             "Undo": baseline.replace("undo_verified=true", "undo_verified=false", 1),
             "stages": truncated,
