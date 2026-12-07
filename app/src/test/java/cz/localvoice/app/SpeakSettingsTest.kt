@@ -80,8 +80,10 @@ class SpeakSettingsTest {
         hold.observe(speech)
         hold.approve(result, "send") { "cs" }
         assertFalse(hold.confirmedSwitch)
+        assertEquals("cs", hold.lastVoicedLanguage)
         hold.observe(FloatArray(samples))
         hold.approve(result, "send") { error("Silence must not reach the detector") }
+        assertEquals("cs", hold.lastVoicedLanguage)
         hold.observe(speech)
         hold.approve(result, "send") { "cs" }
         assertFalse(hold.confirmedSwitch)
@@ -97,6 +99,7 @@ class SpeakSettingsTest {
             hold.observe(speech)
             assertEquals(if (index == 1) result else null, hold.approve(result, "send") { "en" })
         }
+        assertEquals("en", hold.lastVoicedLanguage)
 
         val quarterSecond = speech.copyOf(rate / 4)
         var switchDetected = false

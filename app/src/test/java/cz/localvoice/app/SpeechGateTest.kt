@@ -119,6 +119,7 @@ class SpeechGateTest {
 
         assertNull(window.accept(resumed.copyOfRange(0, 517)))
         assertTrue(window.checking)
+        assertEquals(5 * rate / 2, window.pendingStart)
         val short = checkNotNull(window.accept(resumed.copyOfRange(517, 2 * rate + 319)))
         assertEquals(5 * rate / 2, short.start)
         assertContentEquals(resumed.copyOf(2 * rate), short.samples)
@@ -129,6 +130,7 @@ class SpeechGateTest {
         assertContentEquals(resumed, extended.samples)
         window.resolve(retry = false)
         assertFalse(window.checking)
+        assertNull(window.pendingStart)
         assertNull(window.accept(tone(rate, 0.12f)))
         assertFalse(window.checking)
     }
@@ -262,6 +264,9 @@ class SpeechGateTest {
         assertContentEquals(first, phrases[0].filter { it != 0f }.toFloatArray())
         assertContentEquals(second, phrases[1].filter { it != 0f }.toFloatArray())
         assertNull(preview.accept(FloatArray(rate)))
+
+        val prebuffered = gate.PreviewPhrases(rate).acceptFirst(samples)
+        assertContentEquals(phrases[0], prebuffered)
     }
 
     @Test fun previewMakesProgressWithoutAPauseAndKeepsAudioAcrossTheCut() {

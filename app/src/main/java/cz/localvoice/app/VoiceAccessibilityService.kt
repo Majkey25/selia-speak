@@ -1722,6 +1722,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 requiresFinalLanguageCheck = checkedLongerWindow || shortChoice != null,
                 finishDeferred = finishDeferred,
                 stillListening = ::stillListening,
+                stopPreviewAfterHandoff = (running::stopPreviewInput).takeUnless { running.cleanupEnabled },
             ) { partial ->
                 if (partial.text.isNotBlank() && partial.text != lastText) {
                     withContext(Dispatchers.Main.immediate) {

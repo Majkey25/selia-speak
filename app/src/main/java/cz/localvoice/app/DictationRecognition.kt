@@ -243,6 +243,7 @@ internal class DictationRecognition(
         requiresFinalLanguageCheck: Boolean = false,
         finishDeferred: (suspend (LocalRecognizer, SessionRecognition) -> SessionRecognition)? = null,
         stillListening: suspend () -> Boolean = { true },
+        stopPreviewAfterHandoff: (() -> Unit)? = null,
         publish: suspend (RecognitionResult) -> Unit,
     ): SessionRecognition {
         val contextSamples = routedPrefix?.let { it.previewAudio.size - it.languageOffset } ?: 0
@@ -279,6 +280,13 @@ internal class DictationRecognition(
                 AudioCapture.SAMPLE_RATE, VOX_MIN_ROUTING_TAIL_SAMPLES, ROUTING_PREVIEW_RETRY_SAMPLES,
             )
         } else null
+        val czechRoute = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID.takeIf {
+            stopPreviewAfterHandoff != null && choice.model.id == "zipformer-en-streaming" &&
+                fallback?.id == ModelCatalog.PARAKEET_V3_MODEL_ID && "cs" in alternateLanguages &&
+                config.routes["cs"] == it
+        }?.let(ModelCatalog::byId)
+        var openingText = ""
+        var czechAudio: FloatArray? = null
         var deferred = incomplete.copy(requiresFinalLanguageCheck = true)
         var needsFinalDecode = false
         suspend fun consume(detectContinuously: ((FloatArray) -> String?)? = null): SessionRecognition {
@@ -290,9 +298,31 @@ internal class DictationRecognition(
                 if (BuildConfig.DEBUG && routedPrefix != null) {
                     Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
                 }
+                var acceptedSamples = 0
+                var openingBeforePause = ""
+                var czechLeadIn: FloatArray? = null
+                suspend fun publishOpening(partial: RecognitionResult) {
+                    if (czechRoute != null && partial.text.isNotBlank()) openingText = partial.text
+                    publish(partial)
+                }
                 suspend fun acceptPreview(samples: FloatArray): Boolean {
+                    acceptedSamples += samples.size
                     hold?.observe(samples)
+                    val checkingBefore = pauseCheck?.checking == true
                     val window = pauseCheck?.accept(samples)
+                    val resumedAt = pauseCheck?.pendingStart
+                    if (czechRoute != null && hold != null && !checkingBefore && resumedAt != null) {
+                        // Recover the held tail only if the most recent voiced check still identified English.
+                        openingBeforePause = if (hold.lastVoicedLanguage == choice.language) {
+                            tryPreview { stream.partial().text }.orEmpty()
+                        } else ""
+                        val onset = resumedAt - (acceptedSamples - hold.window.size)
+                        val padding = AudioCapture.SAMPLE_RATE * SpeechGate.DEFAULT_PADDING_MS / 1_000
+                        // Quiet speech can begin before the first active frame used for language detection.
+                        czechLeadIn = if (onset in padding..hold.window.size) {
+                            hold.window.copyOfRange(onset - padding, onset)
+                        } else null
+                    }
                     if (window != null) {
                         if (!canCheckVoxLinguaWithBatchModel()) return false
                         val language = tryPreview {
@@ -315,6 +345,19 @@ internal class DictationRecognition(
                                 }
                             }
                             if (confirmedAlternate || !pauseCheck.canRetry) {
+                                val leading = czechLeadIn
+                                if (confirmedAlternate && language == "cs" && leading != null && openingText.isNotBlank()) {
+                                    val remainder = acceptedSamples - window.start - window.samples.size
+                                    // The detector window can end inside this capture chunk.
+                                    if (remainder in 0..samples.size) {
+                                        czechAudio = FloatArray(leading.size + window.samples.size + remainder).also { audio ->
+                                            leading.copyInto(audio)
+                                            window.samples.copyInto(audio, leading.size)
+                                            samples.copyInto(audio, leading.size + window.samples.size, samples.size - remainder)
+                                        }
+                                        if (openingBeforePause.isNotBlank()) openingText = openingBeforePause
+                                    }
+                                }
                                 if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for language=$language")
                                 return false
                             }
@@ -331,7 +374,7 @@ internal class DictationRecognition(
                     }
                     val partial = tryPreview { stream.accept(samples) } ?: return false
                     val activeHold = hold
-                    if (activeHold == null) publish(partial)
+                    if (activeHold == null) publishOpening(partial)
                     else {
                         var released: RecognitionResult? = null
                         val checked = tryPreview {
@@ -343,7 +386,7 @@ internal class DictationRecognition(
                             }
                         }
                         if (checked == null) return false
-                        released?.let { publish(it) }
+                        released?.let { publishOpening(it) }
                         if (activeHold.confirmedSwitch && stillListening() &&
                             tryPreview { confirmTailSpeech(activeHold.window, activeHold.window.indices) } == true) {
                             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for continuous language change")
@@ -391,7 +434,7 @@ internal class DictationRecognition(
             }
             return incomplete.copy(result = streamed)
         }
-        return recognizer.use {
+        val englishPreview = recognizer.use {
             val result = if (choice.model.id == "zipformer-en-streaming" &&
                 fallback?.id == ModelCatalog.PARAKEET_V3_MODEL_ID && alternateLanguages.isNotEmpty() &&
                 !quiet && canCheckVoxLinguaWithBatchModel() && stillListening()) {
@@ -405,6 +448,31 @@ internal class DictationRecognition(
                 finishDeferred?.let { finalize -> tryPreview { finalize(recognizer, deferred) } } ?: deferred
             } else result
         }
+        // The stream and detector must release their shared native slot before the next model opens.
+        val resumed = czechAudio ?: return englishPreview
+        val model = checkNotNull(czechRoute)
+        val phrases = SpeechGate().PreviewPhrases(AudioCapture.SAMPLE_RATE)
+        var phrase = phrases.acceptFirst(resumed)
+        while (phrase == null && stillListening() && !overflow()) {
+            val chunk = input.receiveCatching().getOrNull() ?: break
+            phrase = phrases.acceptFirst(chunk.normalizedPcm16())
+        }
+        val audio = phrase ?: return englishPreview
+        if (stillListening() && !overflow() && canCheckVoxLinguaWithBatchModel(model.totalBytes)) tryPreview {
+            checkNotNull(stopPreviewAfterHandoff).invoke()
+            verifyModel(model)
+            if (!stillListening() || overflow()) return@tryPreview Unit
+            openSpeechModel(RecognitionChoice(model, "cs")).use { czech ->
+                if (!stillListening() || overflow()) return@use
+                val ending = czech.transcribe(audio).text
+                if (ending.isNotBlank() && openingText.length + 1 + ending.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS &&
+                    stillListening() && !overflow()) {
+                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview resumed model=${model.id} samples=${audio.size}")
+                    publish(RecognitionResult("$openingText $ending", null))
+                }
+            }
+        }
+        return englishPreview
     }
 
     // Keep an unverified tail out of the editor while the rolling window identifies its language.
@@ -426,6 +494,8 @@ internal class DictationRecognition(
         private var releasedThrough = 0
         private var releasedText: String? = null
         var confirmedSwitch = false
+            private set
+        var lastVoicedLanguage: String? = null
             private set
 
         fun clearLanguageVotes() = votes.clear()
@@ -456,7 +526,7 @@ internal class DictationRecognition(
             val hasSpeech = gate.findSpeechRange(window, rate) != null
             val language = if (hasSpeech) {
                 lastSpeechCheck = samplesRead
-                detect(window)
+                detect(window).also { lastVoicedLanguage = it }
             } else null
             val alternate = language?.takeIf { it in alternatives }
             val approved = if (language == opening) {

@@ -264,6 +264,7 @@ class SpeechGate(
         private var filled = 0
         private var required = contextSamples
         val checking: Boolean get() = window != null
+        val pendingStart: Int? get() = windowStart.takeIf { checking }
         val canRetry: Boolean get() = required < retrySamples
         fun pendingAudio(): FloatArray? = window?.copyOf(filled + samplesRead % frameSize)?.also {
             frame.copyInto(it, filled, endIndex = samplesRead % frameSize)
@@ -322,6 +323,15 @@ class SpeechGate(
         private var bufferStart = 0
         private var shortPhrase: FloatArray? = null
         val hasSpeech: Boolean get() = frames.speechStart >= 0
+
+        // A prebuffered language window can already contain speech after the first pause.
+        fun acceptFirst(chunk: FloatArray): FloatArray? {
+            for (start in chunk.indices step frameSize) {
+                val frame = chunk.copyOfRange(start, minOf(start + frameSize, chunk.size))
+                accept(frame)?.let { return it }
+            }
+            return null
+        }
 
         fun accept(chunk: FloatArray): FloatArray? {
             if (chunk.isEmpty()) return null

@@ -7648,6 +7648,48 @@ control had 12 edits across 11 reference words. It took the direct
 Czech Parakeet path, and replaying its captured PCM through that
 model returned the same words.
 
+#### Showing the first Czech phrase after a confirmed pause
+
+With live preview on, English assigned to Zipformer, Czech assigned to
+FastConformer, VoxLingua detection, Parakeet v3 language-change fallback
+and cleanup off, Selia can show the first Czech phrase after a confirmed
+pause while recording. It uses the latest English hypothesis from before
+speech resumed when the last voiced check identified English. Otherwise
+it keeps the published opening. It closes the English stream and detector
+before opening the configured Czech recognizer. The Czech preview includes
+120 ms of audio before the first active frame and stops at a pause or the
+six-second phrase limit. Stop still routes and decodes the full recording.
+The provisional result is used only in the editor.
+
+The Huawei replay used an English clip, a one-second gap, a Czech clip,
+and 1.5 seconds of ending silence. Before the change, the last preview
+contained 16 of 17 English words and no Czech. The initial prototype
+added Czech with a clipped first word. Keeping the last English hypothesis
+before the pause and the Czech lead-in gave all 28 words before Stop.
+The final Parakeet text also matched all 28 words. The test matched the
+full captured PCM against the fixture, then checked Undo. Cancel after a
+second bilingual preview restored the original text and caret.
+
+| Huawei editor capture | Before Stop | Stop to ready | Recording CPU |
+| --- | --- | ---: | ---: |
+| Preview 118, identical PCM | English only, 16 of 17 words | 7.106 s | 5.889 s |
+| Candidate, identical PCM | 28 of 28 words, 0.991 s before Stop | 6.889 s | 7.136 s |
+| Candidate, speaker into microphone | 28 of 28 words, 0.624 s before Stop | 7.172 s | 7.435 s |
+
+The microphone take also matched the full final text and passed Undo.
+The microphone Cancel repeat restored the field. The recordings used
+USB with no default network. These are individual captures of public
+fixtures. They cover one English-to-Czech transition with a pause.
+The paired PCM run added 1.247 CPU seconds during recording. Stop during
+the Czech model's startup was outside these measurements.
+
+Run the existing Parakeet overlay test with `-e parakeetSplitOverlay true
+-e requireFastConformerPausePreview true -e parakeetJunctionMs 1000
+-e auditEditorUpdates true`. Use `-e routedPcmReplay true` for identical
+PCM. The Czech FastConformer model must be installed. The test observes
+both languages before Stop and checks the actual final recognition route,
+the editor text and the English and Czech controls.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,

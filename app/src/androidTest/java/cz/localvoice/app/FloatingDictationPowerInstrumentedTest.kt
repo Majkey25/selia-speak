@@ -1424,8 +1424,12 @@ class FloatingDictationPowerInstrumentedTest {
 
     @Test
     fun keepsBothLanguagesAcrossAParakeetPauseInTheEditor() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("parakeetSplitOverlay") == "true")
-        checkConfiguredOverlay(routes = mapOf("cs" to ModelCatalog.PARAKEET_V3_MODEL_ID, "en" to "zipformer-en-streaming"))
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("parakeetSplitOverlay") == "true")
+        val czech = if (arguments.getString("requireFastConformerPausePreview") == "true") {
+            ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        } else ModelCatalog.PARAKEET_V3_MODEL_ID
+        checkConfiguredOverlay(routes = mapOf("cs" to czech, "en" to "zipformer-en-streaming"))
     }
 
     @Test
@@ -3238,6 +3242,7 @@ class FloatingDictationPowerInstrumentedTest {
             val edge = auditArguments.getString("parakeetEdgeOverlay") == "true"
             val requireLiveBilingual = auditArguments.getString("requireLiveBilingual") == "true"
             val requireCzechFirstLive = auditArguments.getString("requireCzechFirstLive") == "true"
+            val requireFastConformerPausePreview = auditArguments.getString("requireFastConformerPausePreview") == "true"
             val causalAudit = auditArguments.getString("parakeetCausalPreviewAudit") == "true"
             val cachedAudit = auditArguments.getString("parakeetCachedOpeningAudit") == "true"
             val seamAudit = auditArguments.getString("parakeetAcousticSeamAudit") == "true"
@@ -3249,6 +3254,7 @@ class FloatingDictationPowerInstrumentedTest {
             require(!cachedAudit || causalAudit)
             require(!seamAudit || causalAudit)
             require(!checkContinuousGuard || edge && auditEditorUpdates)
+            require(!requireFastConformerPausePreview || !edge && !requireCzechFirstLive && !requireLiveBilingual && auditEditorUpdates)
             val originalCzech = FloatArray(rate * 88 / 10) { source[it] * gain }
             val originalEnglish = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
             val trim = SpeechGate(paddingMs = 20)
@@ -3256,20 +3262,24 @@ class FloatingDictationPowerInstrumentedTest {
             val english = if (gapMs == null) originalEnglish else trim.trim(originalEnglish, rate)
             val gap = FloatArray(rate * (gapMs ?: 1_000) / 1_000)
             val missingLiveBilingual = mutableListOf<String>()
-            val compareLive = requireLiveBilingual || requireCzechFirstLive
-            for (czechFirst in if (checkContinuousGuard) listOf(false) else listOf(true, false)) {
+            val compareLive = requireLiveBilingual || requireCzechFirstLive || requireFastConformerPausePreview
+            for (czechFirst in if (checkContinuousGuard || requireFastConformerPausePreview) listOf(false) else listOf(true, false)) {
                 val mixed = if (czechFirst) czech + gap + english else english + gap + czech
                 // Leave time for an end-of-phrase pause before observing Stop.
                 val samples = if (compareLive && !edge) mixed + FloatArray(rate * 3 / 2) else mixed
-                val expectBilingual = requireLiveBilingual || czechFirst && requireCzechFirstLive
+                val expectBilingual = requireLiveBilingual || czechFirst && requireCzechFirstLive || requireFastConformerPausePreview
                 val reference = if (czechFirst) "$czechReference $LOOPBACK_ENGLISH_REFERENCE"
                     else "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
                 val fixture = "parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}"
+                val previewEdits = if (requireFastConformerPausePreview && replayRoutingAudio) 0 else 2
                 var previewDeadline = 0L
                 val observePreview: ((String) -> Unit)? = if (expectBilingual || causalAudit || checkContinuousGuard) {
                     { words ->
                         previewDeadline = SystemClock.elapsedRealtime()
-                        if (expectBilingual && wordEdits(reference, words) > 2) missingLiveBilingual += fixture
+                        if (expectBilingual && wordEdits(reference, words) > previewEdits) missingLiveBilingual += fixture
+                        if (requireFastConformerPausePreview && !words.startsWith("$LOOPBACK_ENGLISH_REFERENCE ")) {
+                            missingLiveBilingual += "incomplete_or_wrong_english_opening"
+                        }
                         if (checkContinuousGuard && words != LOOPBACK_ENGLISH_REFERENCE) {
                             missingLiveBilingual += "incomplete_or_wrong_english_opening"
                         }
@@ -3277,6 +3287,7 @@ class FloatingDictationPowerInstrumentedTest {
                 } else null
                 val before = System.currentTimeMillis()
                 val capture = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                val observeFinal = causalAudit || checkContinuousGuard || requireFastConformerPausePreview
                 val arrivals = ConcurrentLinkedQueue<Pair<Int, Long>>()
                 var received = 0
                 val observeChunk: (ShortArray) -> Unit = { chunk ->
@@ -3286,7 +3297,7 @@ class FloatingDictationPowerInstrumentedTest {
                 if (causalAudit) {
                     check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, observeChunk))
                 }
-                if (causalAudit || checkContinuousGuard) {
+                if (observeFinal) {
                     check(DictationRecognition.observeBatchAudioForTest == null)
                     DictationRecognition.observeBatchAudioForTest = { choice, speech -> capture.complete(choice to speech) }
                 }
@@ -3301,7 +3312,7 @@ class FloatingDictationPowerInstrumentedTest {
                     if (causalAudit) {
                         VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(observeChunk, null)
                     }
-                    if (causalAudit || checkContinuousGuard) {
+                    if (observeFinal) {
                         DictationRecognition.observeBatchAudioForTest = null
                     }
                 }
@@ -3312,9 +3323,13 @@ class FloatingDictationPowerInstrumentedTest {
                         previewDeadline, fixture, if (czechFirst) "cs" else "en", reference,
                         (if (czechFirst) czech.size else english.size).takeIf { cachedAudit }, seamAudit)
                 }
-                if (checkContinuousGuard) {
-                    val (choice, _) = withTimeout(5_000) { capture.await() }
+                if (checkContinuousGuard || requireFastConformerPausePreview) {
+                    val (choice, speech) = withTimeout(5_000) { capture.await() }
                     check(choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && choice.language == null)
+                    if (requireFastConformerPausePreview && replayRoutingAudio) {
+                        val pcm = publicFixturePcm16(samples).normalizedPcm16()
+                        check(pcm.size <= speech.samples.size && pcm.indices.all { pcm[it] == speech.samples[it] })
+                    }
                 } else if (routedMismatches.isEmpty()) {
                     val recoveredEdge = "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
                     val evidence = if (edge) recoveredEdge else "Parakeet language pause"
@@ -3322,14 +3337,15 @@ class FloatingDictationPowerInstrumentedTest {
                         alternative = recoveredEdge.takeIf { compareLive && !edge })
                     automation.awaitRoutingLog(before, "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID}", matchPrefix = true)
                 }
-                if (czechFirst && requireCzechFirstLive && missingLiveBilingual.isEmpty()) {
+                if ((czechFirst && requireCzechFirstLive || requireFastConformerPausePreview) && missingLiveBilingual.isEmpty()) {
                     record("${fixture}_cancel", samples, cancelLabel,
-                        matches = { wordEdits(reference, it.trim()) <= 2 }, previewExpected = true,
-                        onPreviewWords = { check(wordEdits(reference, it) <= 2) })
+                        matches = { wordEdits(reference, it.trim()) <= previewEdits }, previewExpected = true,
+                        onPreviewWords = { check(wordEdits(reference, it) <= previewEdits) })
                     Log.i("SeliaSpeakQA", "parakeet_bilingual_cancel original_text_and_caret=true")
                 }
             }
             if (edge || compareLive) {
+                val czechModel = checkNotNull(config.routes["cs"])
                 val control = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 var committed: String? = null
                 check(DictationRecognition.observeBatchAudioForTest == null)
@@ -3338,16 +3354,16 @@ class FloatingDictationPowerInstrumentedTest {
                     record("parakeet_edge_control_cs", czech, stopLabel, matches = { false },
                         matchesFinal = { it.isNotBlank() }, previewExpected = false,
                         routedReference = czechReference, onCommittedWords = { committed = it },
-                        routingLogAfterEnd = "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID} language=cs")
+                        routingLogAfterEnd = "final model=$czechModel language=cs")
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
                 }
                 val (choice, captured) = withTimeout(5_000) { control.await() }
-                check(choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && choice.language == "cs")
+                check(choice.model.id == czechModel && choice.language == "cs")
                 DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
                     val replay = DictationRecognition(context).recognizeBatch(choice, files::verify) { captured }
                     check(checkNotNull(replay.result).text.wordsOnly() == committed) {
-                        "The Czech control must match the ordinary Parakeet decode of the same captured PCM"
+                        "The Czech control must match the ordinary decode of the same captured PCM"
                     }
                 }
                 Log.i("SeliaSpeakQA", "parakeet_edge_control_cs identical_pcm_and_words=true undo_restored=true")
@@ -3364,14 +3380,17 @@ class FloatingDictationPowerInstrumentedTest {
                             { words -> check(wordEdits(reference, words) <= 6) { "The English preview fell behind" } }
                         } else null)
                 }
-                if (checkContinuousGuard) {
+                if (checkContinuousGuard || requireFastConformerPausePreview) {
                     val seed = kotlin.random.Random(42)
                     val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
                     val reference = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
                     record("parakeet_edge_control_en_noise",
                         english + FloatArray(rate / 2) + english + FloatArray(4 * rate) + noise, stopLabel,
                         matches = { false }, matchesFinal = { it.trim() == reference }, previewExpected = false,
-                        routedReference = reference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
+                        routedReference = reference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en",
+                        onPreviewWords = if (requireFastConformerPausePreview) {
+                            { words -> check(reference.startsWith(words)) { "Unexpected words after the English speech" } }
+                        } else null)
                 }
             }
             if (seamAudit) {
