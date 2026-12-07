@@ -50,6 +50,9 @@ Choose **Installed** to see downloaded models for the current role, or **All mod
 to browse downloads. The count follows the active filters. Search and filter by
 language, download size, automatic language support, and live recognition.
 Select Czech and English together to show models that support both languages.
+The speech model with the lowest comparable error for your filtered language,
+dictation language or phone language is listed first and marked
+**Recommended**. Models without a comparable measurement are never recommended.
 Rows show a grade from A to F when there is a measured word or character error
 rate. The catalog names the tested language and links its source. Android
 measurements also show decode time per 30 seconds of audio and the reference

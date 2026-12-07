@@ -38,3 +38,7 @@ private fun <Protocol : Any> comparableBenchmarks(
     .values.map { it.toMap() }
     .maxByOrNull { it.size }
     ?.takeIf { it.size >= 2 }.orEmpty()
+
+// The lowest error among comparable measurements for one language. Unmeasured models are never recommended.
+fun recommendedSpeechModel(models: List<ModelSpec>, language: String): String? =
+    comparableBenchmarks(models.filter { it.role == ModelRole.ASR }, language).minByOrNull { it.value.errorRate }?.key

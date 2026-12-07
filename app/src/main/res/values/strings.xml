@@ -169,6 +169,7 @@
     <string name="manual_language">Manual language selection</string>
     <string name="error_unmeasured">No grade: error rate unknown</string>
     <string name="grade_badge">Grade %1$s</string>
+    <string name="recommended_for">Recommended for %1$s: lowest measured error</string>
     <string name="grade_measurement">%1$s %2$.2f%% · %3$s</string>
     <string name="grade_audio_file_dataset">Audio files · %1$s</string>
     <string name="grade_description">%1$s. %2$s %3$.2f percent, %4$s. %5$s.</string>

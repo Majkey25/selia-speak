@@ -169,6 +169,7 @@
     <string name="manual_language">Ruční výběr jazyka</string>
     <string name="error_unmeasured">Bez známky: chybovost není známa</string>
     <string name="grade_badge">Známka %1$s</string>
+    <string name="recommended_for">Doporučeno pro jazyk %1$s: nejnižší naměřená chybovost</string>
     <string name="grade_measurement">%1$s %2$.2f %% · %3$s</string>
     <string name="grade_audio_file_dataset">Zvukové soubory · %1$s</string>
     <string name="grade_description">%1$s. %2$s %3$.2f procenta, %4$s. %5$s.</string>

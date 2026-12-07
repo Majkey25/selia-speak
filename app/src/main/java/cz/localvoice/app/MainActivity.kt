@@ -1273,8 +1273,11 @@ class MainActivity : ComponentActivity() {
             else -> ModelSort.SIZE
         }
         val ranking = if (effectiveSort == ModelSort.SPEED) speedComparison else errorComparison
+        // Recommend for the filtered language, else the dictation language, else the phone language.
+        val recommendationLanguage = language ?: config.language ?: resources.configuration.locales[0].language
+        val recommendedId = if (browserRole == ModelRole.ASR) recommendedSpeechModel(ModelCatalog.models, recommendationLanguage) else null
         val visible = when (effectiveSort) {
-            ModelSort.SIZE -> matching.sortedBy(ModelSpec::totalBytes)
+            ModelSort.SIZE -> matching.sortedWith(compareBy<ModelSpec> { it.id != recommendedId }.thenBy(ModelSpec::totalBytes))
             ModelSort.ERROR -> matching.sortedBy { ranking[it.id]?.errorRate ?: Double.POSITIVE_INFINITY }
             ModelSort.SPEED ->
                 matching.sortedBy { ranking[it.id]?.decodeSpeed?.secondsPer30Seconds ?: Double.POSITIVE_INFINITY }
@@ -1403,7 +1406,7 @@ class MainActivity : ComponentActivity() {
                         Heading(getString(R.string.other_model_measurements), MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(12.dp))
                     }
-                    ModelRow(model, languages, ranking[model.id])
+                    ModelRow(model, languages, ranking[model.id], recommendedFor = recommendationLanguage.takeIf { model.id == recommendedId })
                 }
                 item { PolicyLink() }
             }
@@ -1411,7 +1414,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ModelRow(model: ModelSpec, languages: Set<String>, comparisonResult: ModelBenchmark?) {
+    private fun ModelRow(model: ModelSpec, languages: Set<String>, comparisonResult: ModelBenchmark?, recommendedFor: String? = null) {
         val language = languages.singleOrNull()
         val installed = model.id in installedIds
         val selected = when (model.role) {
@@ -1427,6 +1430,12 @@ class MainActivity : ComponentActivity() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HorizontalDivider()
             Heading(model.name, MaterialTheme.typography.titleMedium, roleIcon(model.role))
+            if (recommendedFor != null) {
+                Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer) {
+                    Text(getString(R.string.recommended_for, languageName(recommendedFor)), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
+                }
+            }
             val results = model.benchmarks.filter { languages.isEmpty() || it.language in languages }
             if (model.role == ModelRole.ASR) {
                 val appLanguage = resources.configuration.locales[0].toLanguageTag().substringBefore('-')
