@@ -229,8 +229,10 @@ class DashboardInstrumentedTest {
         val afterWord = args.getString("manualModelsAfterWord") == "true"
         val webInput = args.getString("manualModelsWebInput") == "true"
         val auditOrukeet = args.getString("manualModelsOrukeetAudit") == "true"
+        val tailAudit = args.getString("manualModelsTailAudit") == "true"
         val fromRouting = args.getString("manualModelsFromRouting") == "true"
         require(!auditOrukeet || acoustic)
+        require(!tailAudit || auditOrukeet)
         require(!fromRouting || !auditOrukeet)
         require(!webInput || !afterWord) { "The WebView fixture inserts between two words" }
         val rounds = args.getString("manualModelsAuditRounds", "1").toInt()
@@ -249,6 +251,14 @@ class DashboardInstrumentedTest {
             checkNotNull(ModelCatalog.byId(it)).also { model -> check(repository.isInstalled(model)) { "Install ${model.name}" } }
         }
         val audio = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val auditTails = if (tailAudit) {
+            val rate = AudioCapture.SAMPLE_RATE
+            val noise = kotlin.random.Random(42)
+            listOf(
+                "quiet" to FloatArray(12 * rate),
+                "noise" to (FloatArray(4 * rate) + FloatArray(8 * rate) { (noise.nextFloat() * 2f - 1f) * 0.045f }),
+            )
+        } else emptyList()
         val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val key = SpeakSettings.CONFIGURATION_KEY
         val original = prefs.getString(key, null)
@@ -279,6 +289,7 @@ class DashboardInstrumentedTest {
             val mismatches = mutableListOf<Throwable>()
             val selections = if (fromRouting) models.reversed() else List(rounds * models.size + 1) { models[it % models.size] }
             for ((take, model) in selections.withIndex()) {
+                val tail = if (tailAudit) auditTails[take / models.size % auditTails.size] else null
                 val restoreRoutes = routed != null && take > 0
                 if (routed != null) {
                     val direct = routed.copy(activeModelId = models.last().id, language = "en", routingEnabled = false,
@@ -322,7 +333,7 @@ class DashboardInstrumentedTest {
                             })) { "The WebView could not place the caret between the fixture words" }
                         }
                         exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord,
-                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID, detector.takeIf { restoreRoutes }, webInput)
+                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID, detector.takeIf { restoreRoutes }, webInput, tail)
                         if (webInput) {
                             automation.tap(automation.awaitWebFixtureNode(owner, "Check fixture"))
                             automation.awaitWebFixtureNode(owner, webFixtureCheckResult(take + 1))
@@ -356,10 +367,12 @@ class DashboardInstrumentedTest {
     private suspend fun exerciseExternalModel(
         automation: UiAutomation, context: Context, owner: String, model: ModelSpec, audio: FloatArray,
         acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean, detector: String?, webInput: Boolean,
+        tail: Pair<String, FloatArray>?,
     ) {
         val start = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
         val original = if (afterWord) "Before" else "Before After"
+        val suffix = if (afterWord) "" else " After"
         val caret = if (afterWord) original.length else original.indexOf("After")
         fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
             field.textSelectionStart == caret && field.textSelectionEnd == caret
@@ -393,6 +406,11 @@ class DashboardInstrumentedTest {
             automation.awaitControl(stop, editorOwner = owner, editorId = editorId)
             if (acoustic) playPublicFixture(audio)
             else withTimeout(pcm.size * 1_000L / AudioCapture.SAMPLE_RATE + 5_000) { finished.await() }
+            val preview = tail?.let { (_, samples) ->
+                playPublicFixture(samples)
+                checkNotNull(automation.windows.focusedTestEditor(owner, editorId)).text.toString()
+                    .removePrefix("Before").removeSuffix(suffix).wordsOnly()
+            }
             automation.tap(automation.awaitControl(stop, editorOwner = owner, editorId = editorId))
             val revert = automation.awaitControl(undo, editorOwner = owner, editorId = editorId)
             val field = checkNotNull(automation.windows.focusedTestEditor(owner, editorId))
@@ -402,18 +420,24 @@ class DashboardInstrumentedTest {
             automation.tap(revert)
             automation.awaitControl(start, editorOwner = owner, editorId = editorId, editorMatches = ::restored)
             assertTrue("${model.name} must separate the preceding word from dictation: '$actual'", actual.startsWith("Before "))
-            val suffix = if (afterWord) "" else " After"
             assertTrue("${model.name} must preserve the text after the caret: '$actual'", actual.endsWith(suffix))
             val words = actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly()
             assertEquals(actual.length - suffix.length, selectionStart)
             assertEquals(selectionStart, selectionEnd)
             assertEquals("Verified speech and detector files during this recording", setOfNotNull(model.id, detector), verified.toSet())
+            val reference = ENGLISH_REFERENCE.wordsOnly()
+            if (tail != null && preview != null) {
+                Log.i("SeliaSpeakQA", "manual_tail model=${model.id} tail=${tail.first} " +
+                    "preview_edits=${wordEdits(reference, preview)} final_edits=${wordEdits(reference, words)} " +
+                    "preview_matches_final=${preview == words} undo=true")
+            }
             if (captured != null) {
                 val (choice, speech) = withTimeout(1_000) { captured.await() }
                 assertEquals(model, choice.model)
                 auditManualOrukeet(context, choice, speech, words)
             }
-            assertEquals(ENGLISH_REFERENCE.wordsOnly(), words)
+            assertEquals(reference, words)
+            if (preview != null) assertEquals(reference, preview)
             Log.i("SeliaSpeakQA", "manual_external model=${model.id} detector=$detector acoustic=$acoustic after_word=$afterWord words=17 undo=true")
         } finally {
             VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)

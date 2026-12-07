@@ -7105,6 +7105,14 @@ adb -s DEVICE shell am instrument -w -e parakeetSplitOverlay true -e routedPcmRe
 
 Omit `-e routedPcmReplay true` for the speaker and microphone test.
 
+On the Preview 114 source, the offline Huawei repeated both microphone
+orders with the one-second pause. Each inserted all 28 words and Undo
+restored the text and caret. Stop to Ready took 3.506 s for Czech first
+and 6.442 s for English first. The English-first preview showed the
+English quote using Zipformer. The first detector check after the pause
+labeled the ending Japanese. The retry identified Czech, and Stop
+switched to Parakeet v3. Czech appeared in that editor only after Stop.
+
 #### Short gaps in routed Czech and English
 
 An offline Huawei YAL-L21 sweep joined the same two public phrases after
@@ -9680,6 +9688,20 @@ volume 10/15. The first attempt stopped after three correct takes because
 the benchmark tried to select the model that was already active. The
 final test alternates the model on every switch. The test APK SHA-256 was
 `c7bc87331b7f46a585f3a6ccaa7b938c73693814b7231fa9a920f17ba4dee`.
+
+The Preview 114 source repeated model switching with a 12-second hold
+in the external editor. The first pair heard the English quote and silence.
+The second pair heard the quote, four seconds of silence and eight seconds
+of seeded noise. The last take repeated the quiet Orukeet control. Orukeet
+and Zipformer preserved all 17 reference words in the last preview and
+after commit in all five takes. Undo restored the text and caret each time.
+Both Orukeet decodes of each captured range matched the editor, and the
+omission retry added no words. In the noisy Orukeet take the decode range
+included most of the hold. The reported extra words did not recur.
+
+Add `-e manualModelsTailAudit true -e manualModelsAuditRounds 2` to the
+manual model command above. The offline USB-powered Huawei completed the
+test in 114.665 s at media volume 10/15.
 
 #### Routing with an unavailable default model
 
