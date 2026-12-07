@@ -3181,13 +3181,16 @@ class FloatingDictationPowerInstrumentedTest {
             val gapMs = auditArguments.getString("parakeetJunctionMs")?.toInt()
             val edge = auditArguments.getString("parakeetEdgeOverlay") == "true"
             val requireLiveBilingual = auditArguments.getString("requireLiveBilingual") == "true"
+            val requireCzechFirstLive = auditArguments.getString("requireCzechFirstLive") == "true"
             val causalAudit = auditArguments.getString("parakeetCausalPreviewAudit") == "true"
             val cachedAudit = auditArguments.getString("parakeetCachedOpeningAudit") == "true"
+            val seamAudit = auditArguments.getString("parakeetAcousticSeamAudit") == "true"
             require(gapMs == null || gapMs in 0..1_000)
             require(!edge || gapMs == 0)
-            require(!requireLiveBilingual || edge)
+            require(!requireCzechFirstLive || !edge && !requireLiveBilingual)
             require(!causalAudit || edge && !replayRoutingAudio)
             require(!cachedAudit || causalAudit)
+            require(!seamAudit || causalAudit)
             val originalCzech = FloatArray(rate * 88 / 10) { source[it] * gain }
             val originalEnglish = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
             val trim = SpeechGate(paddingMs = 20)
@@ -3195,16 +3198,20 @@ class FloatingDictationPowerInstrumentedTest {
             val english = if (gapMs == null) originalEnglish else trim.trim(originalEnglish, rate)
             val gap = FloatArray(rate * (gapMs ?: 1_000) / 1_000)
             val missingLiveBilingual = mutableListOf<String>()
+            val compareLive = requireLiveBilingual || requireCzechFirstLive
             for (czechFirst in listOf(true, false)) {
-                val samples = if (czechFirst) czech + gap + english else english + gap + czech
+                val mixed = if (czechFirst) czech + gap + english else english + gap + czech
+                // Leave time for an end-of-phrase pause before observing Stop.
+                val samples = if (compareLive && !edge) mixed + FloatArray(rate * 3 / 2) else mixed
+                val expectBilingual = requireLiveBilingual || czechFirst && requireCzechFirstLive
                 val reference = if (czechFirst) "$czechReference $LOOPBACK_ENGLISH_REFERENCE"
                     else "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
                 val fixture = "parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}"
                 var previewDeadline = 0L
-                val observePreview: ((String) -> Unit)? = if (requireLiveBilingual || causalAudit) {
+                val observePreview: ((String) -> Unit)? = if (expectBilingual || causalAudit) {
                     { words ->
                         previewDeadline = SystemClock.elapsedRealtime()
-                        if (requireLiveBilingual && wordEdits(reference, words) > 2) missingLiveBilingual += fixture
+                        if (expectBilingual && wordEdits(reference, words) > 2) missingLiveBilingual += fixture
                     }
                 } else null
                 val before = System.currentTimeMillis()
@@ -3223,9 +3230,9 @@ class FloatingDictationPowerInstrumentedTest {
                 try {
                     record(fixture, samples, stopLabel,
                         matches = { false }, matchesFinal = {
-                            if (edge) wordEdits(reference, it.trim()) <= 2 else it.trim() == reference
+                            if (edge || compareLive) wordEdits(reference, it.trim()) <= 2 else it.trim() == reference
                         }, previewExpected = false, routedReference = reference,
-                        expectedPreviewWords = LOOPBACK_ENGLISH_REFERENCE.takeIf { !czechFirst && gapMs == null },
+                        expectedPreviewWords = LOOPBACK_ENGLISH_REFERENCE.takeIf { !czechFirst && !expectBilingual && gapMs == null },
                         onPreviewWords = observePreview)
                 } finally {
                     if (causalAudit) {
@@ -3238,16 +3245,23 @@ class FloatingDictationPowerInstrumentedTest {
                     check(choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID)
                     auditCausalParakeetPreview(context, config, choice, speech, arrivals.toList(),
                         previewDeadline, fixture, if (czechFirst) "cs" else "en", reference,
-                        (if (czechFirst) czech.size else english.size).takeIf { cachedAudit })
+                        (if (czechFirst) czech.size else english.size).takeIf { cachedAudit }, seamAudit)
                 }
                 if (routedMismatches.isEmpty()) {
-                    val evidence = if (edge) "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
-                        else "Parakeet language pause"
-                    automation.awaitRoutingLog(before, evidence, matchPrefix = true)
+                    val recoveredEdge = "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
+                    val evidence = if (edge) recoveredEdge else "Parakeet language pause"
+                    automation.awaitRoutingLog(before, evidence, matchPrefix = true,
+                        alternative = recoveredEdge.takeIf { compareLive && !edge })
                     automation.awaitRoutingLog(before, "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID}", matchPrefix = true)
                 }
+                if (czechFirst && requireCzechFirstLive && missingLiveBilingual.isEmpty()) {
+                    record("${fixture}_cancel", samples, cancelLabel,
+                        matches = { wordEdits(reference, it.trim()) <= 2 }, previewExpected = true,
+                        onPreviewWords = { check(wordEdits(reference, it) <= 2) })
+                    Log.i("SeliaSpeakQA", "parakeet_bilingual_cancel original_text_and_caret=true")
+                }
             }
-            if (edge) {
+            if (edge || compareLive) {
                 val control = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 var committed: String? = null
                 check(DictationRecognition.observeBatchAudioForTest == null)
@@ -3279,6 +3293,10 @@ class FloatingDictationPowerInstrumentedTest {
                         matchesFinal = { wordEdits(reference, it.trim()) <= 2 }, previewExpected = false,
                         routedReference = reference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
                 }
+            }
+            if (seamAudit) {
+                auditMonolingualSeams(context, config, "cs", czech + czech)
+                auditMonolingualSeams(context, config, "en", english + english + english)
             }
             check(routedMismatches.isEmpty()) { "Bilingual Parakeet transcript mismatches: $routedMismatches" }
             check(missingLiveBilingual.isEmpty()) { "Both languages must appear before Stop: $missingLiveBilingual" }
@@ -4527,7 +4545,7 @@ class FloatingDictationPowerInstrumentedTest {
     private suspend fun auditCausalParakeetPreview(
         context: Context, config: SpeakConfig, choice: RecognitionChoice, speech: CapturedSpeech,
         arrivals: List<Pair<Int, Long>>, deadline: Long, fixture: String, openingLanguage: String, reference: String,
-        fixtureOpeningSamples: Int?,
+        fixtureOpeningSamples: Int?, seamAudit: Boolean,
     ) {
         val rate = AudioCapture.SAMPLE_RATE
         val gate = SpeechGate()
@@ -4545,6 +4563,30 @@ class FloatingDictationPowerInstrumentedTest {
                 recognition.openSpeechModel(choice).use { engine ->
                     val openMs = SystemClock.elapsedRealtime() - openingAt
                     engine.withVoxLinguaDetector(detector) { detect ->
+                        if (seamAudit) {
+                            val seam = findTimedLanguageSeam(speech.samples, arrivals, deadline, config.routes.keys, openMs, detect)
+                            Log.i("SeliaSpeakQA", "acoustic_seam fixture=$fixture open_ms=$openMs " +
+                                "start=${seam?.sample} before=${seam?.before} after=${seam?.after} " +
+                                "decision_slack_ms=${seam?.let { deadline - it.readyAt }}")
+                            if (seam != null) {
+                                val openingAt = SystemClock.elapsedRealtime()
+                                val openingWords = engine.transcribe(speech.samples.copyOf(seam.sample),
+                                    splitOrukeetAtPauses = false).text.wordsOnly()
+                                val openingMs = SystemClock.elapsedRealtime() - openingAt
+                                for ((count, arrival) in available) {
+                                    if (count < seam.sample + rate / 2) continue
+                                    val ending = speech.samples.copyOfRange(seam.sample, count)
+                                    val tailAt = SystemClock.elapsedRealtime()
+                                    val endingWords = engine.transcribe(ending, splitOrukeetAtPauses = false).text.wordsOnly()
+                                    val tailMs = SystemClock.elapsedRealtime() - tailAt
+                                    val completeAt = maxOf(arrival, seam.readyAt + openingMs) + tailMs
+                                    val edits = wordEdits(reference, "$openingWords $endingWords".trim())
+                                    Log.i("SeliaSpeakQA", "acoustic_seam_decode fixture=$fixture samples=$count " +
+                                        "opening_ms=$openingMs suffix_ms=$tailMs slack_ms=${deadline - completeAt} edits=$edits")
+                                }
+                            }
+                            return@withVoxLinguaDetector
+                        }
                         val first = speech.samples.copyOfRange(0, 3 * rate)
                         val measuredOpening = detect(first)
                         Log.i("SeliaSpeakQA", "causal_parakeet fixture=$fixture open_ms=$openMs " +
@@ -4610,6 +4652,87 @@ class FloatingDictationPowerInstrumentedTest {
                                 "edits=${wordEdits(reference, edge)}")
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private data class TimedLanguageSeam(val sample: Int, val before: String, val after: String, val readyAt: Long)
+
+    private fun findTimedLanguageSeam(
+        audio: FloatArray, arrivals: List<Pair<Int, Long>>, deadline: Long, routes: Set<String>,
+        recognizerOpenMs: Long, detect: (FloatArray) -> String?,
+    ): TimedLanguageSeam? {
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val onset = gate.findSpeechRange(audio, rate, endExclusive = minOf(3 * rate, audio.size))?.routingStart
+            ?: return null
+        val openingEnd = onset + 3 * rate
+        val initialArrival = arrivals.firstOrNull { it.first >= openingEnd }?.second ?: return null
+        if (openingEnd > audio.size || initialArrival >= deadline) return null
+        val initialAt = SystemClock.elapsedRealtime()
+        val opening = detect(audio.copyOfRange(onset, openingEnd))?.takeIf { it in routes } ?: return null
+        var readyAt = initialArrival + (SystemClock.elapsedRealtime() - initialAt) + recognizerOpenMs
+        var openingCenter = onset + 3 * rate / 2
+        var alternative: String? = null
+        var alternativeCenter = 0
+        var next = openingEnd + rate / 2
+        val window = 3 * rate / 2
+        for ((end, received) in arrivals) {
+            if (end < next || end > audio.size || received >= deadline) continue
+            val start = end - window
+            next = end + rate / 2
+            if (gate.findSpeechRange(audio, rate, endExclusive = end, startInclusive = start) == null) {
+                alternative = null
+                continue
+            }
+            val callAt = SystemClock.elapsedRealtime()
+            val language = detect(audio.copyOfRange(start, end))
+            readyAt = maxOf(readyAt, received) + SystemClock.elapsedRealtime() - callAt
+            if (readyAt >= deadline) break
+            val center = (start + end) / 2
+            if (language in routes && language != opening && language == alternative) {
+                val middle = (openingCenter + alternativeCenter) / 2
+                val frame = rate / 50
+                val lower = maxOf(onset, middle - rate * 160 / 1_000)
+                val upper = minOf(end - frame, middle + rate * 160 / 1_000)
+                val split = (lower..upper step frame).minBy { index ->
+                    var sum = 0.0
+                    var energy = 0.0
+                    for (sample in index until index + frame) {
+                        val value = audio[sample].toDouble()
+                        sum += value
+                        energy += value * value
+                    }
+                    energy - sum * sum / frame
+                } + frame / 2
+                return TimedLanguageSeam(split, opening, checkNotNull(language), readyAt)
+            }
+            if (language == opening) openingCenter = center
+            alternative = language?.takeIf { it in routes && it != opening }
+            alternativeCenter = center
+        }
+        return null
+    }
+
+    private suspend fun auditMonolingualSeams(context: Context, config: SpeakConfig, language: String, fixture: FloatArray) {
+        val arrivals = ConcurrentLinkedQueue<Pair<Int, Long>>()
+        var received = 0
+        val captured = recordPublicFixture(context, fixture, onChunk = { count ->
+            received += count
+            arrivals.add(received to SystemClock.elapsedRealtime())
+        })
+        val deadline = SystemClock.elapsedRealtime()
+        val spec = requireNotNull(ModelCatalog.byId(config.detectorModelId))
+        DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+            val recognition = DictationRecognition(context)
+            recognition.nativeWork.withLock {
+                files.verify(spec)
+                SpeechLanguageDetector(context, spec).use { detector ->
+                    detector.prepareVoxLingua()
+                    val seam = findTimedLanguageSeam(captured, arrivals.toList(), deadline, config.routes.keys, 0, detector::detect)
+                    Log.i("SeliaSpeakQA", "acoustic_seam_control language=$language start=${seam?.sample} after=${seam?.after}")
+                    check(seam == null) { "A monolingual microphone capture produced a language change" }
                 }
             }
         }

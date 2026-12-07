@@ -1369,6 +1369,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             text.append(separator).append(part)
             val cleanupLanguage = if (liveCleanup) (detectedLanguage ?: routeLanguage).orEmpty() else null
             withContext(Dispatchers.Main.immediate) {
+                if (!running.needsPreviewSamples()) return@withContext
                 if (state == State.LISTENING && session === running) running.quietWindow = quietWindow
                 applyPreview(running, text.toString(), cleanupLanguage, detectedLanguage ?: routeLanguage)
             }
@@ -1631,10 +1632,14 @@ class VoiceAccessibilityService : AccessibilityService() {
             running.previewRouteLanguage = choice?.language?.takeUnless { checkedLongerWindow || shortChoice != null }
             if (choice != null && ModelCatalog.supportsRoutedBatchPreparation(choice.model.id) &&
                 canPrepareRoutedBatch(running.config)) {
-                val previewOpening = routedPrefix?.previewAudio.takeIf {
-                    BuildConfig.DEBUG && parakeetPhraseProbeForTest.get() && choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID
-                }
-                return prepareRoutedBatch(running, choice, ::stillListening, previewOpening)
+                val parakeet = choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID
+                val bilingualPhrases = parakeet && !running.cleanupEnabled && choice.language != null &&
+                    running.config.routingFallbackOnLanguageChange &&
+                    SpeakSettings.automaticFallbackModel(running.config)?.id == choice.model.id
+                val probe = BuildConfig.DEBUG && parakeetPhraseProbeForTest.get() && parakeet
+                val previewOpening = routedPrefix?.previewAudio.takeIf { bilingualPhrases || probe }
+                return prepareRoutedBatch(running, choice, ::stillListening, previewOpening,
+                    firstPreviewPhraseOnly = !bilingualPhrases)
             }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
@@ -1802,6 +1807,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private suspend fun prepareRoutedBatch(
         running: DictationSession, choice: RecognitionChoice, stillListening: suspend () -> Boolean,
         previewOpening: FloatArray? = null,
+        firstPreviewPhraseOnly: Boolean = true,
     ): SessionRecognition? {
         val finalAudio = running.batchAudio ?: return null
         try {
@@ -1828,7 +1834,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (listening) {
                         val phrases = speechGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
                         publishBatchPhrases(running, recognizer, phrases, phrases.accept(previewOpening), choice.language,
-                            firstOnly = true)
+                            firstOnly = firstPreviewPhraseOnly)
                     }
                     running.stopPreviewInput()
                     if (running.overflow) return null

@@ -7293,6 +7293,70 @@ to include the fixture-seam comparison. The Huawei stayed offline and
 connected to USB. These replays leave live editor insertion, unknown-seam
 accuracy, and battery drain unverified.
 
+The follow-up estimated a seam without using fixture lengths. After a
+three-second opening check, VoxLingua classified 1.5-second windows about
+every half-second. Two consecutive labels on a different configured
+route triggered a split near the quietest frame between the windows.
+The timing model included the measured Parakeet open time and both
+decodes. Each attempt used only PCM received by its cutoff. It did not
+publish the experimental result to the editor.
+
+On one offline Huawei microphone take per order, the estimated switch
+decisions were ready 2.49 and 2.82 seconds before the editor was sampled
+for Stop. The best estimates within the deadline still had 5 of 28 word
+edits for Czech first and 22 of 28 for English first. The best later
+results had 3 and 20 edits, respectively. Neither met the two-edit
+limit. Separate Czech-only and English-only detector controls found no
+switch. The real editor still showed a wrong-language ending during
+the English-first preview. After Stop, both orders committed through
+Parakeet with one and zero edits, respectively, and passed Undo.
+
+Run the zero-gap microphone audit with `-e parakeetAcousticSeamAudit true`
+to reproduce the experiment. The direction labels alone cannot place the
+split accurately enough on these captures. The Huawei stayed connected
+to USB.
+
+#### Live phrases when the opening route is Parakeet v3
+
+The local overlay test played the same public Czech and English clips in
+both orders through the offline Huawei's speaker and microphone. It used
+a one-second gap between clips and 1.5 seconds of ending silence, then
+read the actual editor before tapping Stop. It configured VoxLingua,
+Czech Parakeet v3, English Zipformer, Parakeet v3 as the language-change
+fallback, live preview on and cleanup off.
+
+The previous build left the Czech-first preview empty and showed only
+English in the other order. Opening Parakeet for both routes produced
+both languages before Stop, but increased Stop to ready for the short
+English control from 1.60 to 4.71 seconds. That approach was discarded.
+
+The change uses the Parakeet instance already selected for the opening.
+In the Czech-first take the editor contained both languages before Stop
+with one word edit out of 28. Stop committed all 28 words and Undo
+restored the text and caret. A second Czech-first take displayed both
+languages and Cancel restored the text and caret. The next recording
+committed successfully. The English-first preview showed the English
+opening and the final text contained both languages with zero edits.
+The short English control kept Zipformer and matched all 17 words.
+
+Czech-first Stop to ready was 3.77 seconds in the previous build and
+3.56 seconds with phrase preview. The app process used 9.05 and 11.02
+CPU seconds across recording and Stop, respectively. These are single
+microphone takes per build, including instrumentation in the same process.
+The phone was connected to USB.
+
+Use the floating-mic command above with `-e parakeetJunctionMs 1000`,
+`-e requireCzechFirstLive true` and `-e auditEditorUpdates true`. The
+test checks the editor at the end of playback with Stop still visible,
+then verifies full final text, Undo and Cancel. It also checks the
+configured English route and the Czech final result against a separate
+decode of the same captured PCM.
+
+With the same clips joined without inserted silence, the Czech-first
+preview showed the Czech clause. The English-first preview still
+appended incorrect words from the Czech audio. Both final transcripts
+kept the two languages with one and zero edits, respectively.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,

@@ -94,6 +94,9 @@ Advanced settings are collapsed by default:
   preview text after a pause while it verifies the resumed language. When
   the streaming model cannot handle the new language, the complete transcript
   appears after Stop.
+  When VoxLingua routes the opening to Parakeet v3 and it is also the fallback
+  for language changes, live preview can show both languages as phrases end.
+  This preview requires text cleanup to be off. Stop checks the full recording.
 * **Add Czech + English** shows which installed models will handle Czech and
   English and which detector will choose the language. It keeps existing
   assignments and fills missing routes, preferring Orukeet for Czech and
