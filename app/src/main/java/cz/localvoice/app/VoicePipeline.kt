@@ -9,8 +9,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
-import android.speech.tts.TextToSpeech
-import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -24,11 +22,6 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
-import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflineRecognizer
-import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -275,49 +268,6 @@ class AudioCapture internal constructor(
         private val microphoneInUse = AtomicBoolean(false)
         private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
         private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
-    }
-}
-
-class WhisperEngine(context: Context, language: String = UserSettings.load(context).locale.language) : AutoCloseable {
-    private val recognizer: OfflineRecognizer
-
-    init {
-        val config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
-            modelConfig = OfflineModelConfig(
-                whisper = OfflineWhisperModelConfig(
-                    encoder = ModelPack.file(context, "whisper-encoder.int8.onnx").path,
-                    decoder = ModelPack.file(context, "whisper-decoder.int8.onnx").path,
-                    language = language,
-                    task = "transcribe",
-                ),
-                tokens = ModelPack.file(context, "whisper-tokens.txt").path,
-                numThreads = min(Runtime.getRuntime().availableProcessors(), 4),
-                provider = "cpu",
-                modelType = "whisper",
-            ),
-        )
-        recognizer = OfflineRecognizer(config = config)
-    }
-
-    fun transcribe(samples: FloatArray): String {
-        val text = AudioChunks.ranges(samples.size, MAX_WHISPER_SAMPLES).joinToString(" ") { range ->
-            val stream = recognizer.createStream()
-            try {
-                stream.acceptWaveform(samples.copyOfRange(range.first, range.last + 1), AudioCapture.SAMPLE_RATE)
-                recognizer.decode(stream)
-                recognizer.getResult(stream).text.trim()
-            } finally {
-                stream.release()
-            }
-        }
-        return text.trim().also { check(it.isNotEmpty()) { "No speech detected" } }
-    }
-
-    override fun close() = recognizer.release()
-
-    companion object {
-        private const val MAX_WHISPER_SAMPLES = AudioCapture.SAMPLE_RATE * 29
     }
 }
 
@@ -939,45 +889,5 @@ Dictionary entries map a spoken form to an exact written form; use them only whe
             Message.user("""{"language":"en-US","style":"casual","selected_text":"","spoken_input":"Meeting is at five, actually six."}"""),
             Message.model("""{"action":"insert","text":"Meeting is at six.","reason":"latest correction"}"""),
         )
-    }
-}
-
-class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener, AutoCloseable {
-    private val applicationContext = context.applicationContext
-    private val tts = TextToSpeech(applicationContext, this)
-    @Volatile private var initialized = false
-    private var pendingText: String? = null
-
-    override fun onInit(status: Int) {
-        initialized = status == TextToSpeech.SUCCESS
-        if (!initialized) {
-            pendingText = null
-            return
-        }
-        pendingText?.let {
-            pendingText = null
-            speak(it)
-        }
-    }
-
-    fun speak(text: String): Boolean {
-        if (text.isBlank()) return false
-        if (!initialized) {
-            pendingText = text
-            return true
-        }
-        val language = UserSettings.load(applicationContext).locale.language
-        val voice = tts.voices
-            ?.filter { it.locale.language == language }
-            ?.filterNot { it.isNetworkConnectionRequired }
-            ?.filterNot { TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED in it.features }
-            ?.maxByOrNull { it.quality } ?: return false
-        if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return false
-        return tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "local-voice") == TextToSpeech.SUCCESS
-    }
-
-    override fun close() {
-        pendingText = null
-        tts.shutdown()
     }
 }
