@@ -28,7 +28,9 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.ParagraphStyle
 import android.text.style.SuggestionSpan
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -814,7 +816,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         alternative: Pair<Int, OverlayDecision>? = null, @StringRes title: Int = R.string.cloud_review_title,
     ): OverlayDecision {
         val decision = CompletableDeferred<OverlayDecision>()
-        val dialog = AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(dialogContext())
             .setTitle(title)
             .setMessage(message)
             .setPositiveButton(accept) { _, _ -> decision.complete(OverlayDecision.ACCEPT) }
@@ -2479,8 +2481,13 @@ class VoiceAccessibilityService : AccessibilityService() {
         .orEmpty()
 
     private fun setState(value: State) {
+        val previous = state
         state = value
         if (!::bubble.isInitialized) return
+        // A short tick confirms that the microphone started or stopped.
+        if (value == State.LISTENING && previous != State.LISTENING || value == State.PROCESSING && previous == State.LISTENING) {
+            bubble.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
         when (value) {
             State.HIDDEN -> {
                 hideCancel()
@@ -2514,10 +2521,16 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (state == State.PLACING) bubble.contentDescription = getString(R.string.appearance_move_microphone)
     }
 
+    // Overlay dialogs follow the app's light, dark or system theme.
+    private fun dialogContext() = ContextThemeWrapper(this,
+        if (appearance.theme.isDark(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)) {
+            android.R.style.Theme_Material_Dialog_Alert
+        } else android.R.style.Theme_Material_Light_Dialog_Alert)
+
     internal fun offerCopy(text: String, originalTranscript: String? = null) {
         dismissCopy()
         val original = originalTranscript?.takeIf { it.isNotBlank() && it != text }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(dialogContext())
             .setTitle(R.string.copy_result_title)
             .setMessage(getString(R.string.copy_result_message) + "\n\n" + text)
             .setIcon(R.drawable.ic_copy)

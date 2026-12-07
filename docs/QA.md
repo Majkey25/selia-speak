@@ -13956,3 +13956,23 @@ These reviews did not measure power, prove native inference can be interrupted,
 or exercise every editor.
 
 Languages beyond the measured samples are declared by the models.
+
+## Microphone capability on Android 16
+
+The review asked whether the accessibility service keeps microphone access
+on Android 11 and later without a foreground service. On an Android 16
+(API 36) `google_apis` x86_64 emulator, the debug app was installed with
+microphone access granted, the service enabled and Android Settings in the
+foreground. `dumpsys activity processes` reported the app process at
+`curProcState=5` with `curCapability=LCMNFUAT`. `M` is the foreground
+microphone capability. The emulator could not show the floating microphone
+in the device panel, so recording through it on Android 16 remains
+unverified. TalkBack, edge-to-edge insets and OEM keyboards also remain
+unverified on Android 11 and later.
+
+```powershell
+adb -s EMULATOR shell settings put secure enabled_accessibility_services com.majkeylab.seliaspeak/cz.localvoice.app.VoiceAccessibilityService
+adb -s EMULATOR shell settings put secure accessibility_enabled 1
+adb -s EMULATOR shell am start -a android.settings.SETTINGS
+adb -s EMULATOR shell dumpsys activity processes com.majkeylab.seliaspeak
+```
