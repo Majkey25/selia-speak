@@ -98,6 +98,8 @@ Advanced settings are collapsed by default:
   language-change fallback, Selia also checks recent audio between pauses
   before showing new words. After it confirms a change, it keeps the
   verified English text visible and uses the full recording at Stop.
+  With Orukeet as the fallback and cleanup off, Selia can prepare Orukeet
+  during recording to shorten the wait after Stop.
   With Parakeet v3 selected as the fallback, FastConformer assigned to Czech
   and cleanup off,
   live preview can add the first Czech phrase after detecting a language

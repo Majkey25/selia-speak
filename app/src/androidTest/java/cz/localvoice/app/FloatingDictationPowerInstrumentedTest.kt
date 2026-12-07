@@ -56,6 +56,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
@@ -3230,9 +3231,32 @@ class FloatingDictationPowerInstrumentedTest {
                         "$LOOPBACK_ENGLISH_REFERENCE pacient byl v Nigérii, kde se vyskytlo několik případů viru ebola."
                 } else shortBilingualRecoveryFixture(context)
                 val reference = transcript.wordsOnly()
+                val preparedLog = "prepared model=$finalModel language=null"
+                val cancelWarmOrukeet = orukeetRecovery && auditArguments.getString("cancelWarmOrukeet") == "true"
+                if (cancelWarmOrukeet) {
+                    record("orukeet_warm_cancel", mixed, cancelLabel, matches = String::isNotBlank, previewExpected = false,
+                        routingLogBeforeEnd = preparedLog, onPreviewWords = {
+                            val memory = ActivityManager.MemoryInfo()
+                            context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+                            Log.i("SeliaSpeakQA", "orukeet_warm pss_kib=${Debug.getPss()} " +
+                                "available_kib=${memory.availMem / 1024} low_memory=${memory.lowMemory}")
+                        })
+                }
+                val failWarmDetector = orukeetRecovery && auditArguments.getString("failWarmDetector") == "true"
+                val refuseDetection = AtomicBoolean()
+                val detectorRefused = CompletableDeferred<Unit>()
                 val observed = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 check(DictationRecognition.observeBatchAudioForTest == null)
+                check(DictationRecognition.observeFinalTailForTest == null)
+                check(VoxLinguaDetector.observeScoresForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, captured -> observed.complete(choice to captured) }
+                if (auditEditorUpdates) DictationRecognition.observeFinalTailForTest = { _, _ -> }
+                if (failWarmDetector) VoxLinguaDetector.observeScoresForTest = { _, _, _ ->
+                    if (refuseDetection.getAndSet(false)) {
+                        detectorRefused.complete(Unit)
+                        error("Injected failure in the prepared language detector")
+                    }
+                }
                 val logStart = System.currentTimeMillis()
                 try {
                     val fixture = when {
@@ -3244,6 +3268,8 @@ class FloatingDictationPowerInstrumentedTest {
                     record(fixture, mixed, stopLabel, matches = { false },
                         previewExpected = false, routedReference = reference,
                         expectedPreviewWords = englishPreview.takeIf { orukeetRecovery },
+                        routingLogBeforeEnd = preparedLog.takeIf { failWarmDetector },
+                        onPreviewWords = if (failWarmDetector) { _ -> refuseDetection.set(true) } else null,
                         matchesFinal = { text ->
                             val words = text.trim()
                             if (unmatchedPause) words == reference
@@ -3253,6 +3279,8 @@ class FloatingDictationPowerInstrumentedTest {
                         routingLogAfterEnd = "final model=$finalModel language=null")
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
+                    DictationRecognition.observeFinalTailForTest = null
+                    if (failWarmDetector) VoxLinguaDetector.observeScoresForTest = null
                 }
                 val (choice, captured) = withTimeout(5_000) { observed.await() }
                 val pcm = publicFixturePcm16(mixed).normalizedPcm16()
@@ -3282,6 +3310,12 @@ class FloatingDictationPowerInstrumentedTest {
                 } else {
                     val model = if (orukeetRecovery) "Orukeet" else "Parakeet"
                     automation.awaitRoutingLog(logStart, "$model recovered blank transcript", matchPrefix = true)
+                    if (failWarmDetector) {
+                        check(detectorRefused.isCompleted)
+                        automation.awaitRoutingLog(logStart, "final detector language=en")
+                    } else if (cancelWarmOrukeet) {
+                        automation.awaitRoutingLog(logStart, "final VoxLingua with Orukeet open language=cs")
+                    }
                 }
                 return
             }

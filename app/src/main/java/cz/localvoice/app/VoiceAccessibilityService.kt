@@ -354,7 +354,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                     SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID)
         val routedBatch = routedOrukeet || transcription == null && original.selectedText.isEmpty() &&
             canPrepareRoutedBatch(config)
-        val batchAudio = if (directOrukeet || routedBatch) {
+        val warmOrukeet = previewNeeded && config.routingEnabled && config.routingFallbackOnLanguageChange &&
+            !config.semanticEnabled && cleanup == null &&
+            SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID
+        val batchAudio = if (directOrukeet || routedBatch || warmOrukeet) {
             CompletableDeferred<CapturedSpeech>()
         } else null
         val running = DictationSession(
@@ -373,7 +376,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (previewNeeded || routedBatch) {
                 running.recognition = scope.async(Dispatchers.Default) {
                     if (previewNeeded) dictationRecognition.nativeWork.withLock {
-                        recognizeWhileRecording(running, previewNeeded = true)
+                        recognizeWhileRecording(running, previewNeeded = true, finishUncertainPreview = routedBatch)
                     } else recognizeWhileRecording(running, previewNeeded = false)
                 }
                 running.recognition?.invokeOnCompletion { error ->
@@ -1389,7 +1392,9 @@ class VoiceAccessibilityService : AccessibilityService() {
         null // A failed preview can still leave a usable full recording.
     }
 
-    private suspend fun recognizeWhileRecording(running: DictationSession, previewNeeded: Boolean): SessionRecognition? {
+    private suspend fun recognizeWhileRecording(
+        running: DictationSession, previewNeeded: Boolean, finishUncertainPreview: Boolean = false,
+    ): SessionRecognition? {
         suspend fun stillListening() = withContext(Dispatchers.Main.immediate) {
             session === running && state == State.LISTENING
         }
@@ -1705,7 +1710,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             val liveCleanup = running.cleanup.worker != null && dictationRecognition.allowsLiveCleanup(running.config, choice.model)
             var lastText = ""
             val finishDeferred: (suspend (LocalRecognizer, SessionRecognition) -> SessionRecognition)? =
-                running.batchAudio?.takeIf { choice.model.id == "zipformer-en-streaming" }?.let { finalAudio ->
+                running.batchAudio?.takeIf { finishUncertainPreview && choice.model.id == "zipformer-en-streaming" }?.let { finalAudio ->
                     { recognizer, deferred ->
                         dictationRecognition.finishWithOpenModel(
                             running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
@@ -1714,7 +1719,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         )
                     }
                 }
-            return dictationRecognition.recognizeStreamingPreview(
+            val preview = dictationRecognition.recognizeStreamingPreview(
                 choice, routedPrefix, running.input, { running.overflow },
                 { verifyModel(running, it, invalidateOnMismatch = routedPrefix == null) },
                 config = running.config,
@@ -1735,6 +1740,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                     lastText = partial.text
                 }
             }.takeUnless { routedPrefix?.quiet == true }
+            val warmFallback = preview?.warmFallback ?: return preview
+            if (running.cleanupEnabled || running.quietWindow != null) return preview
+            // The streaming recognizer is closed and the capture retains all remaining samples.
+            running.stopPreviewInput()
+            return prepareRoutedBatch(running, warmFallback, ::stillListening,
+                streamingPreview = preview) ?: preview
         } finally {
             try {
                 try {
@@ -1805,11 +1816,12 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Both prefix paths own nativeWork before opening a batch recognizer.
+    // Callers own nativeWork before opening a batch recognizer.
     private suspend fun prepareRoutedBatch(
         running: DictationSession, choice: RecognitionChoice, stillListening: suspend () -> Boolean,
         previewOpening: FloatArray? = null,
         firstPreviewPhraseOnly: Boolean = true,
+        streamingPreview: SessionRecognition? = null,
     ): SessionRecognition? {
         val finalAudio = running.batchAudio ?: return null
         try {
@@ -1822,6 +1834,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             // The full capture continues after the prefix reader closes.
             if (previewOpening == null) running.stopPreviewInput()
             if (running.overflow) return null
+            if (BuildConfig.DEBUG && streamingPreview != null) {
+                Log.d("SeliaSpeakRouting", "opening model=${choice.model.id} after live language change")
+            }
             return dictationRecognition.openSpeechModel(choice).use { recognizer ->
                 if (!dictationRecognition.canCheckVoxLinguaWithBatchModel()) return null
                 if (BuildConfig.DEBUG && stillListening()) {
@@ -1842,7 +1857,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (running.overflow) return null
                 }
                 dictationRecognition.finishWithOpenModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
-                    verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language)
+                    checkedOpening = running.checkedUnmatchedOpening.takeIf { streamingPreview != null },
+                    verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language,
+                    streamingPreview = streamingPreview)
             }
         } catch (error: CancellationException) {
             throw error

@@ -7507,6 +7507,36 @@ For the microphone controls, run
 with `-e englishRoutingEditor true -e englishTailAudit orukeet
 -e auditEditorUpdates true`.
 
+#### Preparing Orukeet after a live language change
+
+When the continuous preview confirms a different assigned language and the
+live route would choose Orukeet, the worker closes Zipformer and can open
+Orukeet while capture continues. Cleanup and insufficient memory disable
+this preparation. Stop routes the full recording and either uses the
+open model or releases it before opening the final model. The same
+confirmed speech range governs blank recovery in both paths. The recovery
+search reuses VoxLingua results for identical two-second windows that
+occur on opposite sides of different candidate cuts.
+
+On the Huawei, the two Preview 121 PCM replays took 8.477 and 8.577 s
+from Stop to ready. The first two warm preparation runs took 5.325 and
+5.348 s. After limiting preparation to installed routes and isolating
+the uncertain preview path, the same replay took 5.462 s. Every run
+used cut 90,400 and inserted the same text with five edits across 33
+reference words. App process CPU across both stages was 17.47 and
+17.54 s on Preview 121 and 16.57 s in the final build. The three
+English microphone controls kept Zipformer and committed all 68 reference
+words. The Parakeet control kept the same 10 edits and passed Undo.
+These are USB results.
+
+The Orukeet replay accepts `-e cancelWarmOrukeet true` to cancel with
+Orukeet loaded, check restoration of the editor and run the same dictation
+again. With `-e failWarmDetector true`, the test rejects the first
+prepared routing check and verifies that the full Stop path recovers the
+transcript. The combined run restored the editor on Cancel, prepared a
+new model, and inserted the same transcript after the injected detector
+failure. The process used 812 MiB PSS while Orukeet was prepared.
+
 #### Protecting the live English preview between pauses
 
 The guard applies to a routed English Zipformer preview with VoxLingua,

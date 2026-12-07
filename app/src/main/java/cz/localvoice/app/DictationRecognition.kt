@@ -122,6 +122,7 @@ internal data class SessionRecognition(
     val bilingualLanguages: Pair<String, String>? = null,
     val confirmedSwitch: DictationRecognition.ConfirmedSwitch? = null,
     val confirmedLiveEnding: ConfirmedLiveEnding? = null,
+    val warmFallback: RecognitionChoice? = null,
 )
 
 internal data class ConfirmedLiveEnding(val language: String, val span: IntRange, val samples: FloatArray)
@@ -389,6 +390,12 @@ internal class DictationRecognition(
                         released?.let { publishOpening(it) }
                         if (activeHold.confirmedSwitch && stillListening() &&
                             tryPreview { confirmTailSpeech(activeHold.window, activeHold.window.indices) } == true) {
+                            if (fallback?.id == ModelCatalog.ORUKEET_MODEL_ID) {
+                                val warm = tryPreview {
+                                    selectModel(config, activeHold.lastVoicedLanguage, previewLanguage = choice.language)
+                                }?.takeIf { it.model == fallback && it.language == null }
+                                deferred = deferred.copy(warmFallback = warm)
+                            }
                             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for continuous language change")
                             return false
                         }
@@ -696,8 +703,6 @@ internal class DictationRecognition(
                         null
                     }
                 } else null
-                val orukeetHandoffLead = quiet == null && preview?.choice?.model?.streaming == true &&
-                    preview.choice.model.id != choice.model.id && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
                 val decodeBounds = if (quiet != null) {
                     // The detector saw the original audio. Boost only the confirmed opening for decoding.
                     for (from in quiet step 4_096) {
@@ -705,16 +710,22 @@ internal class DictationRecognition(
                         samples.amplifyQuietAudio(from, minOf(from + 4_096, quiet.last + 1))
                     }
                     bounds.copy(audio = quiet.first..bounds.audio.last)
-                } else if (orukeetHandoffLead) {
-                    // The full capture retains the quiet opening even if the preview queue overflows.
-                    val start = (bounds.audio.first - ORUKEET_HANDOFF_LEAD_SAMPLES).coerceAtLeast(0)
-                    bounds.copy(audio = start..bounds.audio.last)
-                } else bounds
-                transcribe(route, verifyModel, measure = measure, recoveryStart = bounds.audio.first.takeIf { orukeetHandoffLead }) {
+                } else orukeetHandoffBounds(bounds, preview, choice)
+                val recoveryStart = bounds.audio.first.takeIf { quiet == null && decodeBounds != bounds }
+                transcribe(route, verifyModel, measure = measure, recoveryStart = recoveryStart) {
                     CapturedSpeech(samples, decodeBounds)
                 }
             }
         }
+    }
+
+    private fun orukeetHandoffBounds(
+        bounds: SpeechGate.Bounds, preview: SessionRecognition?, choice: RecognitionChoice,
+    ): SpeechGate.Bounds {
+        if (preview?.choice?.model?.streaming != true || choice.model.id != ModelCatalog.ORUKEET_MODEL_ID) return bounds
+        // The full capture retains the quiet opening even if the preview queue overflows.
+        val start = (bounds.audio.first - ORUKEET_HANDOFF_LEAD_SAMPLES).coerceAtLeast(0)
+        return bounds.copy(audio = start..bounds.audio.last)
     }
 
     // The preview worker holds nativeWork and closes the prepared model before any switch.
@@ -771,9 +782,10 @@ internal class DictationRecognition(
         }
         val choice = route.choice
         val contextSamples = minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES)
-        // Keep the preview choice for streaming-to-batch padding. Stop can use the completed
-        // route once the former recognizer has closed.
-        if (streamingPreview != null && streamingPreview.choice != choice) {
+        if (detectorFailed && streamingPreview != null && !recognizer.spec.streaming) return streamingPreview
+        // Keep the preview choice for streaming-to-batch padding when Stop must open another model.
+        if (streamingPreview != null && (route.retryEnding != null || choice.model != recognizer.spec ||
+                recognizer.spec.streaming && streamingPreview.choice != choice)) {
             // Confirmed language evidence survives a failed optional pause check.
             if (detectorFailed && route.bilingualLanguages == null) return streamingPreview
             return streamingPreview.copy(confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
@@ -790,7 +802,10 @@ internal class DictationRecognition(
                 splitAt = route.splitAt, bilingualLanguages = route.bilingualLanguages)
         }
         val routed = if (measure) SystemClock.elapsedRealtime() else 0L
-        val result = transcribe(route, recognizer, speech, verifyDetector = verifyDetector)
+        val decodeBounds = orukeetHandoffBounds(speech.bounds, streamingPreview, choice)
+        val recoveryStart = speech.bounds.audio.first.takeIf { decodeBounds != speech.bounds }
+        val result = transcribe(route, recognizer, speech.copy(bounds = decodeBounds),
+            verifyDetector = verifyDetector, recoveryStart = recoveryStart)
         if (measure) Log.d("SeliaSpeakRouting", "final open model timing model=${choice.model.id} " +
             "route_ms=${routed - started} decode_ms=${SystemClock.elapsedRealtime() - routed}")
         return if (streamingPreview == null) result else result.copy(languageContextSamples = contextSamples)
@@ -1359,15 +1374,20 @@ internal class DictationRecognition(
                 // Rank no more than 15 cuts by the weaker of the two expected language scores.
                 val step = maxOf(AudioCapture.SAMPLE_RATE / 4, (lastCut - firstCut + 13) / 14)
                 val radius = VOX_MIN_ROUTING_TAIL_SAMPLES
+                val endingWindows = mutableMapOf<Int, Pair<String?, Float>>()
                 var bestCut: Int? = null
                 var bestScore = Float.NEGATIVE_INFINITY
                 for (cut in firstCut..lastCut step step) {
                     caller.ensureActive()
-                    if (detect(samples.copyOfRange(cut - radius, cut)) != languages.first) continue
-                    val openingScore = score
+                    // A previous ending window can be the identical opening window of this cut.
+                    val (opening, openingScore) = endingWindows[cut - radius]
+                        ?: (detect(samples.copyOfRange(cut - radius, cut)) to score)
+                    if (opening != languages.first) continue
                     caller.ensureActive()
-                    if (detect(samples.copyOfRange(cut, cut + radius)) != languages.second) continue
-                    val confidence = minOf(openingScore, score)
+                    val ending = detect(samples.copyOfRange(cut, cut + radius)) to score
+                    endingWindows[cut] = ending
+                    if (ending.first != languages.second) continue
+                    val confidence = minOf(openingScore, ending.second)
                     if (confidence > bestScore) {
                         bestScore = confidence
                         bestCut = cut
