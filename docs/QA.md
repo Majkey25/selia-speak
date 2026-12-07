@@ -7695,7 +7695,8 @@ the editor text and the English and Czech controls.
 When a routing window has no assigned language, Selia can still confirm
 the opening and ending languages separately. If a live preview already
 identified the opening and routing selects the Parakeet v3 fallback,
-Selia also checks for a pause near the transition. It uses the pause
+Selia also checks the longest pause in a bounded window before the
+ending. It uses the pause
 only when the adjacent audio confirms both expected languages. If the
 split fails, the same full recording still goes through Parakeet's edge
 and blank recovery.
@@ -7705,9 +7706,11 @@ identified English in the preview and labeled the combined opening
 Polish at Stop. The previous build then confirmed English and Czech
 at the edges, but made four word edits in the final 28-word transcript.
 The new route confirmed the pause at sample 79,360 and committed all
-28 words in the editor on both candidate runs. Undo restored the text
-and caret. Stop to ready took 7.343 s on the previous build and 6.775 s
-and 7.689 s on the candidate runs over USB.
+28 words in the editor on each candidate run. Undo restored the text
+and caret. Stop to ready took 7.343 s on the previous build and 7.572 s
+on the final candidate. The same test injects a failure during the
+optional pause check and verifies that the confirmed edge route stays
+available. These were individual USB runs.
 
 The no-pause regression still used the blank-recovery grid at sample
 90,400 and kept its previous ten edits across 33 words. Undo passed.

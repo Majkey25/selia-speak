@@ -774,8 +774,8 @@ internal class DictationRecognition(
         // Keep the preview choice for streaming-to-batch padding. Stop can use the completed
         // route once the former recognizer has closed.
         if (streamingPreview != null && streamingPreview.choice != choice) {
-            // Optional routing probes can fall back if the open model leaves too little memory.
-            if (detectorFailed) return streamingPreview
+            // A confirmed bilingual edge route can survive a failed optional pause check.
+            if (detectorFailed && route.parakeetLanguageChange == null) return streamingPreview
             return streamingPreview.copy(confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
         }
         if (route.retryEnding != null) {

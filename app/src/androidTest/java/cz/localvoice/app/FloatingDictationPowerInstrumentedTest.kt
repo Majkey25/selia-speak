@@ -3245,8 +3245,29 @@ class FloatingDictationPowerInstrumentedTest {
                 check(pcm.size <= captured.samples.size && pcm.indices.all { pcm[it] == captured.samples[it] })
                 check(choice == RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID)), null))
                 check(routedMismatches.isEmpty()) { "Parakeet recovery mismatches: $routedMismatches" }
-                val recovery = if (unmatchedPause) "language pause" else "Parakeet recovered blank transcript"
-                automation.awaitRoutingLog(logStart, recovery, matchPrefix = true)
+                if (unmatchedPause) {
+                    automation.awaitRoutingLog(logStart, "language pause sample=79360 before=en after=cs")
+                    val recognition = DictationRecognition(context)
+                    val english = checkNotNull(ModelCatalog.byId(checkNotNull(config.routes["en"])))
+                    val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
+                        requiresFinalLanguageCheck = true)
+                    val labels = listOf("pl", "cs", "en").iterator()
+                    val handoff = recognition.nativeWork.withLock {
+                        checkNotNull(ModelRepository(context).acquireVerified(english)).use {
+                            recognition.openSpeechModel(preview.choice).use { open ->
+                                recognition.finishWithOpenModel(config, open, captured, "en", streamingPreview = preview,
+                                    detectLanguage = {
+                                        if (labels.hasNext()) labels.next()
+                                        else throw LanguageDetectorException(IllegalStateException("Pause probe failed"))
+                                    })
+                            }
+                        }
+                    }
+                    check(handoff.confirmedSwitch?.route ==
+                        DictationRecognition.FinalRoute(choice, parakeetLanguageChange = "en" to "cs"))
+                } else {
+                    automation.awaitRoutingLog(logStart, "Parakeet recovered blank transcript", matchPrefix = true)
+                }
                 return
             }
             val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
