@@ -100,8 +100,7 @@ Advanced settings are collapsed by default:
   verified English text visible and uses the full recording at Stop.
   With Orukeet as the fallback and cleanup off, Selia can prepare Orukeet
   during recording to shorten the wait after Stop.
-  With Parakeet v3 selected as the fallback, FastConformer assigned to Czech
-  and cleanup off,
+  With either fallback, FastConformer assigned to Czech and cleanup off,
   live preview can add the first Czech phrase after detecting a language
   change across a pause.
   When VoxLingua routes the opening to Parakeet v3 and it is also the fallback

@@ -911,6 +911,68 @@ class SpeakSettingsTest {
             samples = audio.copyOfRange(crossesEndingStart.first, crossesEndingStart.last + 1)), expectRetry = false))
     }
 
+    @Test fun anUnassignedStopTailCanReuseTheExactConfirmedSixSecondLiveWindow() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, fallback.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, livePreview = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val czechStart = 11 * rate / 2
+        val audio = FloatArray(14 * rate) { index ->
+            when {
+                index < 5 * rate -> if (index % 2 == 0) 0.1f else -0.1f
+                index in czechStart until 11 * rate -> if (index % 2 == 0) 0.2f else -0.2f
+                else -> 0f
+            }
+        }
+        val span = czechStart until czechStart + ROUTING_PREVIEW_RETRY_SAMPLES
+        val live = ConfirmedLiveEnding("cs", span, audio.copyOfRange(span.first, span.last + 1))
+        val bounds = SpeechGate().speechRange(audio, rate)
+        assertTrue(bounds.routingSamples in ROUTING_FINAL_SAMPLES + 1 until 12 * rate)
+        assertTrue(bounds.audio.last < span.last)
+        class Selected(val model: ModelSpec) : RuntimeException()
+
+        suspend fun choose(
+            evidence: ConfirmedLiveEnding? = live, captured: FloatArray = audio,
+            ending: String = "sk", leading: String = "en", overflow: Boolean = false,
+        ): ModelSpec {
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
+            val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
+                confirmedLiveEnding = evidence)
+            return assertFailsWith<Selected> {
+                recognition.finish(config, preview, overflow, captured, SpeechGate().speechRange(captured, rate),
+                    verifyModel = { throw Selected(it) }, detectLanguage = { window ->
+                        when {
+                            window.size == ROUTING_FINAL_SAMPLES -> "en"
+                            window.any { it == 0.1f } -> leading
+                            else -> ending
+                        }
+                    }, previewLanguage = "en", retireLiveCleanup = {})
+            }.model
+        }
+        assertEquals(fallback, choose())
+        assertEquals(english, choose(evidence = null))
+        assertEquals(english, choose(ending = "en"))
+        assertEquals(english, choose(leading = "sk"))
+        assertEquals(english, choose(overflow = true))
+        assertEquals(english, choose(captured = audio.copyOf().apply { this[span.last] = 0.01f }))
+        assertEquals(english, choose(captured = audio.copyOf().apply {
+            for (index in span.last + 1 until lastIndex) this[index] = if (index % 2 == 0) 0.2f else -0.2f
+        }))
+        val padded = audio.copyOf().apply {
+            for (index in 11 * rate..span.last) this[index] = if (index % 2 == 0) 0.2f else -0.2f
+        }
+        val throughLastWord = live.copy(samples = padded.copyOfRange(span.first, span.last + 1))
+        assertTrue(SpeechGate().speechRange(padded, rate).audio.last > span.last)
+        assertEquals(fallback, choose(evidence = throughLastWord, captured = padded))
+        assertEquals(english, choose(evidence = throughLastWord, captured = padded.copyOf().apply {
+            for (index in span.last + 1..span.last + rate / 50) this[index] = if (index % 2 == 0) 0.2f else -0.2f
+        }))
+    }
+
     @Test fun aNemotronSplitRequiresAPauseWithBothLanguagesConfirmed() = runBlocking<Unit> {
         val orukeet = ModelCatalog.ORUKEET_MODEL_ID
         val nemotron = requireNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))

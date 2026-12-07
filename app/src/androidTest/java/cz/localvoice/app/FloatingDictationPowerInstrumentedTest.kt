@@ -1427,7 +1427,9 @@ class FloatingDictationPowerInstrumentedTest {
     fun keepsBothLanguagesAcrossAParakeetPauseInTheEditor() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("parakeetSplitOverlay") == "true")
-        val czech = if (arguments.getString("requireFastConformerPausePreview") == "true") {
+        val fastConformerPreview = arguments.getString("requireFastConformerPausePreview") == "true"
+        require(arguments.getString("orukeetPauseHandoff") != "true" || fastConformerPreview)
+        val czech = if (fastConformerPreview) {
             ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
         } else ModelCatalog.PARAKEET_V3_MODEL_ID
         checkConfiguredOverlay(routes = mapOf("cs" to czech, "en" to "zipformer-en-streaming"))
@@ -2340,7 +2342,8 @@ class FloatingDictationPowerInstrumentedTest {
                             detectorModelId = detector,
                             routingAutomaticFallback = fallbackModelId != null,
                             routingFallbackModelId = when {
-                                parakeetSplit && InstrumentationRegistry.getArguments().getString("orukeetBlankRecovery") == "true" ->
+                                parakeetSplit && (InstrumentationRegistry.getArguments().getString("orukeetBlankRecovery") == "true" ||
+                                    InstrumentationRegistry.getArguments().getString("orukeetPauseHandoff") == "true") ->
                                     ModelCatalog.ORUKEET_MODEL_ID
                                 parakeetSplit -> ModelCatalog.PARAKEET_V3_MODEL_ID
                                 englishTailFallback != null -> englishTailFallback
@@ -3326,6 +3329,9 @@ class FloatingDictationPowerInstrumentedTest {
             val requireLiveBilingual = auditArguments.getString("requireLiveBilingual") == "true"
             val requireCzechFirstLive = auditArguments.getString("requireCzechFirstLive") == "true"
             val requireFastConformerPausePreview = auditArguments.getString("requireFastConformerPausePreview") == "true"
+            val orukeetPauseHandoff = auditArguments.getString("orukeetPauseHandoff") == "true"
+            val fallback = if (orukeetPauseHandoff) ModelCatalog.ORUKEET_MODEL_ID else ModelCatalog.PARAKEET_V3_MODEL_ID
+            check(SpeakSettings.automaticFallbackModel(config)?.id == fallback)
             val causalAudit = auditArguments.getString("parakeetCausalPreviewAudit") == "true"
             val cachedAudit = auditArguments.getString("parakeetCachedOpeningAudit") == "true"
             val seamAudit = auditArguments.getString("parakeetAcousticSeamAudit") == "true"
@@ -3408,10 +3414,12 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 if (checkContinuousGuard || requireFastConformerPausePreview) {
                     val (choice, speech) = withTimeout(5_000) { capture.await() }
-                    check(choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && choice.language == null)
+                    check(choice.model.id == fallback && choice.language == null)
                     if (requireFastConformerPausePreview && replayRoutingAudio) {
                         val pcm = publicFixturePcm16(samples).normalizedPcm16()
                         check(pcm.size <= speech.samples.size && pcm.indices.all { pcm[it] == speech.samples[it] })
+                        if (orukeetPauseHandoff) automation.awaitRoutingLog(before,
+                            "confirmed late route from matching live samples language=cs")
                     }
                 } else if (routedMismatches.isEmpty()) {
                     val recoveredEdge = "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"

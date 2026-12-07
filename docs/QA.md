@@ -7765,6 +7765,34 @@ PCM. The Czech FastConformer model must be installed. The test observes
 both languages before Stop and checks the actual final recognition route,
 the editor text and the English and Czech controls.
 
+#### Keeping a confirmed Czech phrase with Orukeet at Stop
+
+With Orukeet as the fallback, the English preview can now publish the
+first confirmed Czech phrase using FastConformer. If the final language
+window has no assigned route, Stop can reuse a confirmed six-second live
+window. The full window must match the captured samples, cover the
+remaining voiced audio and follow a pause with independently confirmed
+English speech. End padding does not count as new speech. Stop still
+decodes the complete recording with the selected model.
+
+On the offline Huawei, Preview 122 identified Czech during the live
+retry. Stop labelled its shorter window Slovak and committed the mixed
+recording through English Zipformer, with 13 edits in 28 reference words.
+The same PCM with the change showed all 28 words 992 ms before Stop. Stop
+verified the live samples, selected Orukeet and committed both languages
+with one Czech spelling edit. Stop to ready was 3.701 s on Preview 122
+and 6.368 s with the bilingual decode. Recording CPU was 5.694 and
+7.035 s respectively. The Cancel repeat restored the text and caret.
+On the speaker-to-microphone take, all 28 words appeared 609 ms before
+Stop. The final Czech label was assigned directly, and Orukeet committed
+both languages with the same spelling edit in 6.184 s. Both runs used USB.
+
+Add `-e orukeetPauseHandoff true` to the FastConformer pause replay
+above. It checks the complete live text, the Orukeet route, the
+matching-samples event and the final text in the editor. The JVM test
+also rejects changed samples, preview overflow, an assigned Stop
+language, an unconfirmed opening and speech beyond the live window.
+
 #### Keeping a confirmed pause when the combined language is unassigned
 
 When a routing window has no assigned language, Selia can still confirm
