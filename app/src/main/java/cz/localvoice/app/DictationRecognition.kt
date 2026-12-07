@@ -242,6 +242,7 @@ internal class DictationRecognition(
         config: SpeakConfig? = null,
         requiresFinalLanguageCheck: Boolean = false,
         finishDeferred: (suspend (LocalRecognizer, SessionRecognition) -> SessionRecognition)? = null,
+        stillListening: suspend () -> Boolean = { true },
         publish: suspend (RecognitionResult) -> Unit,
     ): SessionRecognition {
         val contextSamples = routedPrefix?.let { it.previewAudio.size - it.languageOffset } ?: 0
@@ -279,21 +280,27 @@ internal class DictationRecognition(
             )
         } else null
         var deferred = incomplete.copy(requiresFinalLanguageCheck = true)
-        val result = recognizer.use { activeRecognizer ->
-            val stream = tryPreview { activeRecognizer.openStream() } ?: return incomplete
-            var needsFinalDecode = false
+        var needsFinalDecode = false
+        suspend fun consume(detectContinuously: ((FloatArray) -> String?)? = null): SessionRecognition {
+            val hold = detectContinuously?.let {
+                ContinuousPreviewHold(checkNotNull(choice.language), alternateLanguages)
+            }
+            val stream = tryPreview { recognizer.openStream() } ?: return incomplete
             val streamed = stream.use streamUse@{
                 if (BuildConfig.DEBUG && routedPrefix != null) {
                     Log.d("SeliaSpeakRouting", "preview model=${choice.model.id} language=${choice.language}")
                 }
                 suspend fun acceptPreview(samples: FloatArray): Boolean {
+                    hold?.observe(samples)
                     val window = pauseCheck?.accept(samples)
                     if (window != null) {
                         if (!canCheckVoxLinguaWithBatchModel()) return false
                         val language = tryPreview {
                             val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
                             verifyModel(detector)
-                            activeRecognizer.checkLanguageWithVoxLingua(detector, window.samples).orEmpty()
+                            val detected = if (detectContinuously != null) detectContinuously(window.samples)
+                                else recognizer.checkLanguageWithVoxLingua(detector, window.samples)
+                            detected.orEmpty()
                         }?.takeIf(String::isNotEmpty) ?: return false
                         coroutineContext.ensureActive()
                         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview after pause language=$language samples=${window.samples.size}")
@@ -319,10 +326,30 @@ internal class DictationRecognition(
                     }
                     if (pauseCheck?.checking == true) {
                         // Keep the correct preview visible while the resumed speech is being classified.
+                        hold?.clearLanguageVotes()
                         return tryPreview { stream.feed(samples) } != null
                     }
                     val partial = tryPreview { stream.accept(samples) } ?: return false
-                    publish(partial)
+                    val activeHold = hold
+                    if (activeHold == null) publish(partial)
+                    else {
+                        var released: RecognitionResult? = null
+                        val checked = tryPreview {
+                            released = activeHold.approve(partial, stream.lastRawHypothesis()) { window ->
+                                if (stillListening()) {
+                                    check(canCheckVoxLinguaWithBatchModel())
+                                    checkNotNull(detectContinuously)(window)
+                                } else null
+                            }
+                        }
+                        if (checked == null) return false
+                        released?.let { publish(it) }
+                        if (activeHold.confirmedSwitch && stillListening() &&
+                            tryPreview { confirmTailSpeech(activeHold.window, activeHold.window.indices) } == true) {
+                            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for continuous language change")
+                            return false
+                        }
+                    }
                     return true
                 }
                 if (routedPrefix != null) {
@@ -362,13 +389,95 @@ internal class DictationRecognition(
                 }
                 if (quiet || overflow()) null else tryPreview { stream.finish() }
             }
-            if (needsFinalDecode) {
-                // Close the live stream before final routing can decode the trimmed recording.
-                return finishDeferred?.let { finalize -> tryPreview { finalize(activeRecognizer, deferred) } } ?: deferred
-            }
-            streamed
+            return incomplete.copy(result = streamed)
         }
-        return incomplete.copy(result = result)
+        return recognizer.use {
+            val result = if (choice.model.id == "zipformer-en-streaming" &&
+                fallback?.id == ModelCatalog.PARAKEET_V3_MODEL_ID && alternateLanguages.isNotEmpty() &&
+                !quiet && canCheckVoxLinguaWithBatchModel() && stillListening()) {
+                val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+                if (tryPreview { verifyModel(detector) } != null) {
+                    recognizer.withVoxLinguaDetector(detector) { consume(it) }
+                } else consume()
+            } else consume()
+            if (needsFinalDecode) {
+                // Close the live stream and its language detector before the final route decodes.
+                finishDeferred?.let { finalize -> tryPreview { finalize(recognizer, deferred) } } ?: deferred
+            } else result
+        }
+    }
+
+    // Keep an unverified tail out of the editor while the rolling window identifies its language.
+    internal class ContinuousPreviewHold(
+        private val opening: String, private val alternatives: List<String>,
+    ) {
+        private val rate = AudioCapture.SAMPLE_RATE
+        val window = FloatArray(rate * 3 / 2)
+        private val gate = SpeechGate()
+        private data class Hypothesis(val through: Int, val raw: String, val result: RecognitionResult)
+
+        private val pending = ArrayDeque<Hypothesis>()
+        private var samplesRead = 0
+        private var nextCheck = window.size
+        private val votes = ArrayDeque<String?>()
+        private var lastOpeningHypothesis: Hypothesis? = null
+        private var lastCheckedHypothesis: Hypothesis? = null
+        private var releasedThrough = 0
+        private var releasedText: String? = null
+        var confirmedSwitch = false
+            private set
+
+        fun clearLanguageVotes() = votes.clear()
+
+        fun observe(samples: FloatArray) {
+            val count = minOf(samples.size, window.size)
+            window.copyInto(window, startIndex = count)
+            samples.copyInto(window, window.size - count, startIndex = samples.size - count)
+            samplesRead += samples.size
+        }
+
+        suspend fun approve(partial: RecognitionResult, raw: String, detect: suspend (FloatArray) -> String?): RecognitionResult? {
+            confirmedSwitch = false
+            lastCheckedHypothesis = lastCheckedHypothesis?.takeIf { it.raw == raw }
+            fun stillPresent(older: Hypothesis): Boolean {
+                if (older.through <= releasedThrough || older.through < samplesRead - 2 * window.size ||
+                    older.raw.isBlank() || !raw.startsWith(older.raw)) return false
+                val next = raw.getOrNull(older.raw.length)
+                return next == null || next.isWhitespace() || next in ".?!,;:"
+            }
+            lastOpeningHypothesis = lastOpeningHypothesis?.takeIf(::stillPresent)
+            pending.removeAll { !stillPresent(it) }
+            pending.addLast(Hypothesis(samplesRead, raw, partial))
+            if (samplesRead < nextCheck) return null
+            nextCheck = samplesRead + window.size / 2
+            if (votes.isEmpty() && partial.text == releasedText) return null
+            val hasSpeech = gate.findSpeechRange(window, rate) != null
+            val language = if (hasSpeech) detect(window) else null
+            val alternate = language?.takeIf { it in alternatives }
+            val approved = if (language == opening) {
+                lastCheckedHypothesis = pending.last()
+                lastOpeningHypothesis = pending.lastOrNull { it.through <= samplesRead - rate / 4 && stillPresent(it) }
+                pending.lastOrNull { it.through <= samplesRead - rate / 2 && stillPresent(it) }
+            } else {
+                // A whole hypothesis that has remained unchanged since the English check is ready now.
+                val earlier = lastCheckedHypothesis?.takeIf {
+                    it.raw == raw && it.through <= samplesRead - rate / 2
+                } ?: lastOpeningHypothesis
+                lastCheckedHypothesis = null
+                lastOpeningHypothesis = null
+                earlier?.takeIf(::stillPresent)
+            }?.also {
+                releasedThrough = it.through
+                releasedText = it.result.text
+            }
+            if (language == opening || !hasSpeech) clearLanguageVotes()
+            else {
+                votes.addLast(alternate)
+                if (votes.size > 3) votes.removeFirst()
+            }
+            confirmedSwitch = alternate != null && votes.count { it == alternate } >= 2
+            return approved?.result
+        }
     }
 
     // The preview worker owns nativeWork so detection and preparation share one native slot.

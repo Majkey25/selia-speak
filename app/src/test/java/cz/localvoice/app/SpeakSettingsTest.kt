@@ -28,6 +28,65 @@ class SpeakSettingsTest {
         context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    @Test
+    fun previewHoldsWordsTheStreamingRecognizerRetracted() = runBlocking {
+        val rate = AudioCapture.SAMPLE_RATE
+        val hold = DictationRecognition.ContinuousPreviewHold("en", listOf("cs"))
+        val speech = FloatArray(rate / 4) { if (it % 2 == 0) 0.04f else -0.04f }
+        suspend fun feed(text: String, raw: String, language: String = "en") = hold.run {
+            observe(speech)
+            approve(RecognitionResult(text, "en"), raw) { language }
+        }
+
+        repeat(5) { assertNull(feed("Send four.", "send four")) }
+        assertNull(feed("Send more.", "send more"))
+        repeat(2) { assertNull(feed("Send more.", "send more")) }
+        assertEquals(RecognitionResult("Send more.", "en"), feed("Send more today.", "send more today"))
+        assertNull(feed("Send more today.", "send more today"))
+        assertNull(feed("Send more today, please.", "send more today please"))
+        assertEquals(RecognitionResult("Send more today.", "en"), feed("Send more today, please.", "send more today please"))
+        repeat(2) { assertNull(feed("Send more today, please.", "send more today please")) }
+        assertEquals(RecognitionResult("Send more today, please.", "en"),
+            feed("Send more today, please. Call.", "send more today please call", "ko"))
+    }
+
+    @Test
+    fun previewReleasesAnUnchangedVerifiedTailDuringAnAmbiguousLanguageCheck() = runBlocking {
+        val rate = AudioCapture.SAMPLE_RATE
+        val speech = FloatArray(rate / 4) { if (it % 2 == 0) 0.04f else -0.04f }
+        for (retracted in listOf(false, true)) {
+            val hold = DictationRecognition.ContinuousPreviewHold("en", listOf("cs"))
+            suspend fun feed(text: String, raw: String, language: String = "en") = hold.run {
+                observe(speech)
+                approve(RecognitionResult(text, "en"), raw) { language }
+            }
+
+            repeat(4) { assertNull(feed("Send.", "send")) }
+            assertNull(feed("Send later.", "send later"))
+            assertEquals(RecognitionResult("Send.", "en"), feed("Send later.", "send later"))
+            if (retracted) assertNull(feed("Send.", "send")) else assertNull(feed("Send later.", "send later"))
+            assertNull(feed("Send later.", "send later"))
+            val expected = if (retracted) null else RecognitionResult("Send later.", "en")
+            assertEquals(expected, feed("Send later.", "send later", "ko"))
+        }
+    }
+
+    @Test
+    fun previewDoesNotCombineLanguageVotesAcrossSilence() = runBlocking {
+        val samples = AudioCapture.SAMPLE_RATE * 3 / 2
+        val hold = DictationRecognition.ContinuousPreviewHold("en", listOf("cs"))
+        val speech = FloatArray(samples) { if (it % 2 == 0) 0.04f else -0.04f }
+        val result = RecognitionResult("Send.", "en")
+        hold.observe(speech)
+        hold.approve(result, "send") { "cs" }
+        assertFalse(hold.confirmedSwitch)
+        hold.observe(FloatArray(samples))
+        hold.approve(result, "send") { error("Silence must not reach the detector") }
+        hold.observe(speech)
+        hold.approve(result, "send") { "cs" }
+        assertFalse(hold.confirmedSwitch)
+    }
+
     @Test fun correctionCuePersistsIndependentlyOfContextualCleanup() {
         val original = SpeakConfig(livePreview = false)
         SpeakSettings.save(context, original)

@@ -7462,6 +7462,49 @@ service in the test editor, and use the bilingual selector with
 -e routedPcmReplay true`. The test checks the actual inserted editor
 text, route, recovery event and Undo.
 
+#### Protecting the live English preview between pauses
+
+The guard applies to a routed English Zipformer preview with VoxLingua,
+an installed Parakeet v3 language-change fallback and an assigned
+alternate language. It checks rolling 1.5-second speech windows at
+roughly 750 ms intervals. It releases short, retained hypotheses from
+English windows. An unchanged hypothesis from the preceding English
+check can still be released after an ambiguous window. A revision
+invalidates the discarded words. Two matching alternate labels among
+the last three checks, plus confirmed speech, suspend the English
+preview. A pause resets the votes. Stop uses the full capture for
+final routing.
+
+On the offline Huawei YAL-L21 no-pause replay, the original code
+wrote nine editor updates with an incorrect suffix and showed four
+extra words just before Stop. With the guard enabled in ordinary
+configuration, all observed preview writes were English prefixes.
+The complete 17-word opening appeared at 6.563 s, compared with
+6.287 s originally. The speaker-to-microphone take also showed the
+complete opening before Stop with zero incorrect suffix updates.
+Parakeet's final text had one edit in 28 words on each take. Undo
+restored the editor text and caret.
+With a one-second pause, the microphone controls kept both languages
+in the final text in each order. Cancel restored the Czech-first
+editor. The Czech control and the short and long English controls
+matched their references.
+
+An intermediate 1-second schedule consumed less recording CPU on
+the long English replay but lost four words of the English opening
+on the bilingual replay. The 750 ms experiment's long English
+preview showed 48 correct words before Stop, compared with 50
+originally. For those 48 shared words, the observed delay was
+605 ms at the median and 1,132 ms at p95. The final result matched
+all 51 words. Recording CPU was 7.043 s compared with 5.809 s.
+These are individual replay runs on USB.
+
+The editor regression uses `FloatingDictationPowerInstrumentedTest#keepsBothLanguagesAcrossAParakeetPauseInTheEditor`
+with `-e parakeetSplitOverlay true -e zipformerContinuousGuard true
+-e parakeetEdgeOverlay true -e parakeetJunctionMs 0
+-e auditEditorUpdates true`. The English preview, full bilingual
+commit, chosen model, and restored editor are checked. Add
+`-e routedPcmReplay true` to replay the same samples.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,

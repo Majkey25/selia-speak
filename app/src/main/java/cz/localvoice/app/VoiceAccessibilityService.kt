@@ -1721,6 +1721,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 // An alternate opening window is provisional until Stop checks the whole recording.
                 requiresFinalLanguageCheck = checkedLongerWindow || shortChoice != null,
                 finishDeferred = finishDeferred,
+                stillListening = ::stillListening,
             ) { partial ->
                 if (partial.text.isNotBlank() && partial.text != lastText) {
                     withContext(Dispatchers.Main.immediate) {

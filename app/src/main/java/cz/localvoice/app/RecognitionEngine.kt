@@ -523,6 +523,11 @@ class LocalRecognizer internal constructor(
             result()
         }
 
+        internal fun lastRawHypothesis(): String = synchronized(lock) {
+            ensureActive()
+            checkNotNull(previousRaw)
+        }
+
         fun finish(): RecognitionResult = synchronized(lock) {
             ensureActive()
             check(!finished) { "Streaming dictation is already finished" }

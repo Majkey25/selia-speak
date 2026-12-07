@@ -94,6 +94,10 @@ Advanced settings are collapsed by default:
   preview text after a pause while it verifies the resumed language. When
   the streaming model cannot handle the new language, the complete transcript
   appears after Stop.
+  With English Zipformer, VoxLingua and Parakeet v3 selected as the
+  language-change fallback, Selia also checks recent audio between pauses
+  before showing new words. After it confirms a change, it keeps the
+  verified English text visible and uses the full recording at Stop.
   When VoxLingua routes the opening to Parakeet v3 and it is also the fallback
   for language changes, live preview can show both languages as phrases end.
   This preview requires text cleanup to be off. Stop checks the full recording.

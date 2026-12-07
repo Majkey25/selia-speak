@@ -3227,12 +3227,14 @@ class FloatingDictationPowerInstrumentedTest {
             val causalAudit = auditArguments.getString("parakeetCausalPreviewAudit") == "true"
             val cachedAudit = auditArguments.getString("parakeetCachedOpeningAudit") == "true"
             val seamAudit = auditArguments.getString("parakeetAcousticSeamAudit") == "true"
+            val checkContinuousGuard = auditArguments.getString("zipformerContinuousGuard") == "true"
             require(gapMs == null || gapMs in 0..1_000)
             require(!edge || gapMs == 0)
             require(!requireCzechFirstLive || !edge && !requireLiveBilingual)
             require(!causalAudit || edge && !replayRoutingAudio)
             require(!cachedAudit || causalAudit)
             require(!seamAudit || causalAudit)
+            require(!checkContinuousGuard || edge && auditEditorUpdates)
             val originalCzech = FloatArray(rate * 88 / 10) { source[it] * gain }
             val originalEnglish = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
             val trim = SpeechGate(paddingMs = 20)
@@ -3241,7 +3243,7 @@ class FloatingDictationPowerInstrumentedTest {
             val gap = FloatArray(rate * (gapMs ?: 1_000) / 1_000)
             val missingLiveBilingual = mutableListOf<String>()
             val compareLive = requireLiveBilingual || requireCzechFirstLive
-            for (czechFirst in listOf(true, false)) {
+            for (czechFirst in if (checkContinuousGuard) listOf(false) else listOf(true, false)) {
                 val mixed = if (czechFirst) czech + gap + english else english + gap + czech
                 // Leave time for an end-of-phrase pause before observing Stop.
                 val samples = if (compareLive && !edge) mixed + FloatArray(rate * 3 / 2) else mixed
@@ -3250,10 +3252,13 @@ class FloatingDictationPowerInstrumentedTest {
                     else "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
                 val fixture = "parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}"
                 var previewDeadline = 0L
-                val observePreview: ((String) -> Unit)? = if (expectBilingual || causalAudit) {
+                val observePreview: ((String) -> Unit)? = if (expectBilingual || causalAudit || checkContinuousGuard) {
                     { words ->
                         previewDeadline = SystemClock.elapsedRealtime()
                         if (expectBilingual && wordEdits(reference, words) > 2) missingLiveBilingual += fixture
+                        if (checkContinuousGuard && words != LOOPBACK_ENGLISH_REFERENCE) {
+                            missingLiveBilingual += "incomplete_or_wrong_english_opening"
+                        }
                     }
                 } else null
                 val before = System.currentTimeMillis()
@@ -3265,8 +3270,10 @@ class FloatingDictationPowerInstrumentedTest {
                     arrivals.add(received to SystemClock.elapsedRealtime())
                 }
                 if (causalAudit) {
-                    check(DictationRecognition.observeBatchAudioForTest == null)
                     check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, observeChunk))
+                }
+                if (causalAudit || checkContinuousGuard) {
+                    check(DictationRecognition.observeBatchAudioForTest == null)
                     DictationRecognition.observeBatchAudioForTest = { choice, speech -> capture.complete(choice to speech) }
                 }
                 try {
@@ -3279,6 +3286,8 @@ class FloatingDictationPowerInstrumentedTest {
                 } finally {
                     if (causalAudit) {
                         VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(observeChunk, null)
+                    }
+                    if (causalAudit || checkContinuousGuard) {
                         DictationRecognition.observeBatchAudioForTest = null
                     }
                 }
@@ -3289,7 +3298,10 @@ class FloatingDictationPowerInstrumentedTest {
                         previewDeadline, fixture, if (czechFirst) "cs" else "en", reference,
                         (if (czechFirst) czech.size else english.size).takeIf { cachedAudit }, seamAudit)
                 }
-                if (routedMismatches.isEmpty()) {
+                if (checkContinuousGuard) {
+                    val (choice, _) = withTimeout(5_000) { capture.await() }
+                    check(choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && choice.language == null)
+                } else if (routedMismatches.isEmpty()) {
                     val recoveredEdge = "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
                     val evidence = if (edge) recoveredEdge else "Parakeet language pause"
                     automation.awaitRoutingLog(before, evidence, matchPrefix = true,
@@ -3333,6 +3345,18 @@ class FloatingDictationPowerInstrumentedTest {
                     val reference = List(3) { LOOPBACK_ENGLISH_REFERENCE }.joinToString(" ")
                     record("parakeet_edge_control_en_long", english + english + english, stopLabel, matches = { false },
                         matchesFinal = { wordEdits(reference, it.trim()) <= 2 }, previewExpected = false,
+                        routedReference = reference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en",
+                        onPreviewWords = if (checkContinuousGuard) {
+                            { words -> check(wordEdits(reference, words) <= 6) { "The English preview fell behind" } }
+                        } else null)
+                }
+                if (checkContinuousGuard) {
+                    val seed = kotlin.random.Random(42)
+                    val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
+                    val reference = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
+                    record("parakeet_edge_control_en_noise",
+                        english + FloatArray(rate / 2) + english + FloatArray(4 * rate) + noise, stopLabel,
+                        matches = { false }, matchesFinal = { it.trim() == reference }, previewExpected = false,
                         routedReference = reference, routingLogAfterEnd = "final model=zipformer-en-streaming language=en")
                 }
             }
