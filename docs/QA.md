@@ -7357,6 +7357,70 @@ preview showed the Czech clause. The English-first preview still
 appended incorrect words from the Czech audio. Both final transcripts
 kept the two languages with one and zero edits, respectively.
 
+#### Holding an English preview at a continuous language change
+
+The Preview 115 baseline digital replay showed the complete 17-word
+English opening at 6.255 seconds. Without a pause before Czech, Zipformer
+then added a wrong-language suffix starting at 8.064 seconds. Nine editor
+updates carried some of the suffix. Four extra words remained before Stop.
+
+A debug-only experiment checked rolling 1.5-second audio windows with
+VoxLingua. It initially held back the last English word as well as the
+incorrect suffix. Checking that a recent, whole English hypothesis also
+appeared at the next checkpoint recovered the last word. On the same
+digital replay, all 17 words appeared by 6.681 seconds and none of the
+observed editor updates contained the suffix. Two Czech labels among
+three consecutive non-English windows, with confirmed speech, suspended
+Zipformer 3.226 seconds before Stop. This experiment kept the English
+preview visible through Stop. Parakeet then inserted both languages with
+one word edit, the same count as the original final route.
+
+The microphone repeat showed all 17 English words in the editor before
+Stop and committed all 28 words after Stop. The English test with trailing
+noise stayed on Zipformer and committed all 34 words in both the digital
+and microphone runs. The long digital English control retained 48 of 51
+words in the last preview and all 51 after Stop. Its app process used
+5.688 CPU seconds during recording before the change and 7.027 with the
+guard. These are individual runs with instrumentation in the app process.
+The phone stayed offline on USB. Battery-only cost remains unmeasured.
+
+#### Trying a local recognizer handoff while the mic is open
+
+The next debug variant closed Zipformer at the confirmed language
+change and used the last released token timestamp to start FastConformer
+Czech on the captured audio. The first FastConformer pass used 47,744
+samples and took 49 ms after a 988 ms model open. Czech appeared in the
+editor 2.443 seconds before Stop on the digital replay. The last preview
+before Stop kept all 17 English words and 10 of 11 Czech words. It
+omitted “Kácení”. Parakeet committed both languages with one word edit
+and Undo restored the field. The app process used 7.702 CPU seconds
+during recording compared with 4.940 in the original digital run.
+
+On one speaker-to-microphone take the Czech preview appeared 1.402
+seconds before Stop. Its last text had two word substitutions, “count”
+for “country” and “kcení” for “Kácení”. The final editor text matched
+all 28 reference words and Undo restored the field. The test stopped
+before running the acoustic controls because it required Parakeet to log
+opening recovery and the recognizer logged ending recovery instead.
+Neither handoff experiment is enabled in the release build.
+
+On a separate, level-matched FLEURS replay, both the original and the
+preview guard chose Parakeet v3 after Stop and left the editor empty.
+A fresh Parakeet decode over the captured speech range returned zero
+characters on both runs. The capture matched the replayed PCM
+sample for sample over the fixture. Splitting at the known fixture
+junction returned text with nine word edits across 33 reference words.
+The application cannot use that junction during a recording.
+The guard reduced the mixed preview's distance from the English opening
+from 20 to 10 word edits. A separate 34-word English recording finished
+with nine edits in both modes. Its preview went from nine to eleven
+edits, and recording CPU time rose from 5.320 to 6.352 seconds.
+
+A repeat still left the editor empty after Stop. In direct decodes of
+that capture, adding 20 or 120 ms of silence to each end kept the
+result empty. Adding 320 ms yielded 94 characters with 20 word edits.
+Splitting at the audio midpoint also returned an empty result.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,
