@@ -1351,7 +1351,9 @@ class FloatingDictationPowerInstrumentedTest {
     @Test
     fun transcribesBothLanguageOrdersWithoutAnInsertedPause() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("continuousBilingualOverlay") == "true")
-        checkConfiguredOverlay()
+        val modelId = InstrumentationRegistry.getArguments().getString("continuousBilingualModel", ModelCatalog.ORUKEET_MODEL_ID)
+        require(modelId == ModelCatalog.ORUKEET_MODEL_ID || modelId == "nemotron-3-5-streaming-560ms-int8")
+        checkConfiguredOverlay(directModelId = modelId)
     }
 
     @Test
@@ -2287,6 +2289,7 @@ class FloatingDictationPowerInstrumentedTest {
         unavailableModelId: String? = null,
         livePreview: Boolean = true,
         implicitFallback: Boolean = false,
+        directModelId: String = ModelCatalog.ORUKEET_MODEL_ID,
     ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
@@ -2340,7 +2343,7 @@ class FloatingDictationPowerInstrumentedTest {
                             routes = routes,
                         )
                     } else current.copy(
-                        activeModelId = ModelCatalog.ORUKEET_MODEL_ID, enabled = true, language = null,
+                        activeModelId = directModelId, enabled = true, language = null,
                         livePreview = true, routingEnabled = previewAfterStop, semanticEnabled = cleanup,
                         semanticModelId = "qwen3-17b-editing",
                         // A batch route keeps the editor unchanged before Stop in this test.
@@ -2396,6 +2399,8 @@ class FloatingDictationPowerInstrumentedTest {
         val englishRoutingEditor = routed && auditArguments.getString("englishRoutingEditor") == "true"
         val parakeetSplit = routed && auditArguments.getString("parakeetSplitOverlay") == "true"
         val continuousBilingual = auditArguments.getString("continuousBilingualOverlay") == "true"
+        val continuousModel = auditArguments.getString("continuousBilingualModel", ModelCatalog.ORUKEET_MODEL_ID)
+        val streamingBilingual = continuousBilingual && continuousModel != ModelCatalog.ORUKEET_MODEL_ID
         require(!continuousBilingual || !routed && !recoverRaw && !previewAfterStop && maxFieldLength == null)
         val replayRoutingAudio = auditArguments.getString("routedPcmReplay") == "true"
         val handoffTiming = auditArguments.getString("handoffTiming")
@@ -2429,11 +2434,11 @@ class FloatingDictationPowerInstrumentedTest {
                 config.routes.values.toSet().size == 2 && !config.semanticEnabled)
         }
         if (!routed && maxFieldLength == null) {
-            val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+            val model = checkNotNull(ModelCatalog.byId(continuousModel.takeIf { continuousBilingual } ?: ModelCatalog.ORUKEET_MODEL_ID))
             check(config.enabled && config.activeModelId == model.id && config.language == null &&
                 config.livePreview && config.routingEnabled == previewAfterStop && !config.semanticEnabled &&
                 ModelRepository(context).isInstalled(model)) {
-                "The test requires Orukeet in Automatic mode, live preview on, and cleanup off for the control"
+                "The test requires the installed ${model.name} in Automatic mode, live preview on, and cleanup off"
             }
         }
         check(!contextualFixture || config.semanticModelId == "qwen3-17b-editing" &&
@@ -2463,7 +2468,7 @@ class FloatingDictationPowerInstrumentedTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val atSnapshotLimit = maxFieldLength == MAX_ACCESSIBILITY_TEXT_CHARS
         val auditEditorUpdates = auditArguments.getString("auditEditorUpdates") == "true" &&
-            (parakeetSplit || englishRoutingEditor && auditArguments.getString("englishTailAudit") != null)
+            (parakeetSplit || streamingBilingual || englishRoutingEditor && auditArguments.getString("englishTailAudit") != null)
         if (auditEditorUpdates) {
             editorIntent.putExtra(OverlayPowerEditorActivity.AUDIT_TEXT, true)
         }
@@ -2580,7 +2585,7 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val start = automation.awaitControl(startLabel, without = undoLabel, editorMatches = ::restored)
             val started = SystemClock.elapsedRealtime()
-            val auditBilingual = auditEditorUpdates && parakeetSplit
+            val auditBilingual = auditEditorUpdates && (parakeetSplit || streamingBilingual)
             val measureCpu = routedCorpus || phraseProbe != null || auditBilingual || handoffTiming != null
             val interruptPhrase = phraseProbe == "interrupt" && language == "cs"
             val decoding = if (interruptPhrase) CompletableDeferred<Long>() else null
@@ -2908,7 +2913,7 @@ class FloatingDictationPowerInstrumentedTest {
                             "prefix=${text.startsWith(prefix)} suffix=${text.endsWith(suffix)} before_suffix=$beforeSuffix"
                     }
                     onCommittedWords?.invoke(words.trim())
-                    if (parakeetSplit || englishRoutingEditor) {
+                    if (parakeetSplit || streamingBilingual || englishRoutingEditor) {
                         captureEditorForAudit(language, "final")
                         val inserted = editor.text.toString().substring(prefix.length, editor.textSelectionEnd)
                         Log.i("SeliaSpeakQA", "public_fixture_text fixture=$language text=$inserted")
@@ -3172,6 +3177,30 @@ class FloatingDictationPowerInstrumentedTest {
                 } else Log.i("SeliaSpeakQA", "public_fixture_comparison fixture=$file speech_admitted=false")
             }
             check(routedMismatches.isEmpty()) { "English dictation mismatches: $routedMismatches" }
+        }
+
+        suspend fun recordStreamingBilingual() {
+            val (english, czech) = continuousBilingualFixtures(context)
+            val cases = mutableListOf(
+                Triple("nemotron_en_cs", english + czech, "$ENGLISH_REFERENCE $CZECH_REFERENCE"),
+                Triple("nemotron_cs_en", czech + english, "$CZECH_REFERENCE $ENGLISH_REFERENCE"),
+                Triple("nemotron_en", english, ENGLISH_REFERENCE),
+                Triple("nemotron_cs", czech, CZECH_REFERENCE),
+            )
+            if (auditArguments.getString("nemotronHeldOut") == "true") {
+                val (samples, transcript) = shortBilingualRecoveryFixture(context)
+                cases.add(Triple("nemotron_held_out", samples, transcript))
+            }
+            for ((name, samples, transcript) in cases) {
+                val reference = transcript.wordsOnly()
+                record(name, samples, stopLabel, matches = { it.isNotBlank() }, previewExpected = false,
+                    routedReference = reference, onPreviewWords = { words ->
+                        Log.i("SeliaSpeakQA", "nemotron_live fixture=$name edits=${wordEdits(reference, words)}")
+                    })
+            }
+            record("nemotron_silence", FloatArray(3 * AudioCapture.SAMPLE_RATE), stopLabel, matches = { false },
+                previewExpected = false, expectNoText = true)
+            check(routedMismatches.isEmpty()) { "Unexpected editor state: $routedMismatches" }
         }
 
         suspend fun recordParakeetBilingual() {
@@ -4385,6 +4414,8 @@ class FloatingDictationPowerInstrumentedTest {
                 check(SpeakSettings.load(context) == config) { "Dictation settings changed during the test" }
             } else if (batchRouteOnly) {
                 recordBatchRoute()
+            } else if (streamingBilingual) {
+                recordStreamingBilingual()
             } else if (continuousBilingual) {
                 val (english, czech) = continuousBilingualFixtures(context)
                 val expectedChoice = RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)), null)

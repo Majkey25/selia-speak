@@ -419,6 +419,7 @@ internal class DictationRecognition(
         private val pending = ArrayDeque<Hypothesis>()
         private var samplesRead = 0
         private var nextCheck = window.size
+        private var lastSpeechCheck = 0
         private val votes = ArrayDeque<String?>()
         private var lastOpeningHypothesis: Hypothesis? = null
         private var lastCheckedHypothesis: Hypothesis? = null
@@ -450,9 +451,13 @@ internal class DictationRecognition(
             pending.addLast(Hypothesis(samplesRead, raw, partial))
             if (samplesRead < nextCheck) return null
             nextCheck = samplesRead + window.size / 2
-            if (votes.isEmpty() && partial.text == releasedText) return null
+            // A language change may never produce new words in the old recognizer.
+            if (votes.isEmpty() && partial.text == releasedText && samplesRead - lastSpeechCheck < 2 * window.size) return null
             val hasSpeech = gate.findSpeechRange(window, rate) != null
-            val language = if (hasSpeech) detect(window) else null
+            val language = if (hasSpeech) {
+                lastSpeechCheck = samplesRead
+                detect(window)
+            } else null
             val alternate = language?.takeIf { it in alternatives }
             val approved = if (language == opening) {
                 lastCheckedHypothesis = pending.last()

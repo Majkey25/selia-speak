@@ -87,6 +87,30 @@ class SpeakSettingsTest {
         assertFalse(hold.confirmedSwitch)
     }
 
+    @Test
+    fun previewKeepsCheckingNewSpeechWhenEnglishStopsProducingWords() = runBlocking {
+        val rate = AudioCapture.SAMPLE_RATE
+        val hold = DictationRecognition.ContinuousPreviewHold("en", listOf("cs"))
+        val speech = FloatArray(rate * 3 / 2) { if (it % 2 == 0) 0.04f else -0.04f }
+        val result = RecognitionResult("Send.", "en")
+        repeat(2) { index ->
+            hold.observe(speech)
+            assertEquals(if (index == 1) result else null, hold.approve(result, "send") { "en" })
+        }
+
+        val quarterSecond = speech.copyOf(rate / 4)
+        var switchDetected = false
+        repeat(20) {
+            if (!switchDetected) {
+                hold.observe(quarterSecond)
+                val approved = hold.approve(result, "send") { "cs" }
+                assertTrue(approved == null || approved == result)
+                switchDetected = hold.confirmedSwitch
+            }
+        }
+        assertTrue(switchDetected, "A new spoken language can leave the English hypothesis unchanged")
+    }
+
     @Test fun correctionCuePersistsIndependentlyOfContextualCleanup() {
         val original = SpeakConfig(livePreview = false)
         SpeakSettings.save(context, original)

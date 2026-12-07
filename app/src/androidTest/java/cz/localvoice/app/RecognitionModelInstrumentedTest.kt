@@ -759,6 +759,38 @@ internal class BatteryConnectionMonitor : BroadcastReceiver() {
 @RunWith(AndroidJUnit4::class)
 class RecognitionModelInstrumentedTest {
     @Test
+    fun comparesFreshNemotronStreamsAtTheFixtureLanguageBoundary() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("nemotronFreshStream") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = checkNotNull(ModelCatalog.byId("nemotron-3-5-streaming-560ms-int8"))
+        val (english, czech) = continuousBilingualFixtures(context)
+        val samples = publicFixturePcm16(english + czech).normalizedPcm16()
+        val rate = AudioCapture.SAMPLE_RATE
+        val expectedEnglish = ENGLISH_REFERENCE.wordsOnly()
+        val expectedCzech = CZECH_REFERENCE.wordsOnly()
+        val expected = "$expectedEnglish $expectedCzech"
+        DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+            files.verify(model)
+            LocalRecognizer(context, model, null).use { engine ->
+                val joined = engine.transcribe(samples).text.wordsOnly()
+                Log.i("SeliaSpeakQA", "nemotron_fresh joined_edits=${wordEdits(expected, joined)} text=$joined")
+                val opening = engine.transcribe(samples, splitOrukeetAtPauses = false, span = 0 until english.size)
+                    .text.wordsOnly()
+                for (offsetMs in listOf(-640, -320, 0, 160)) {
+                    val start = english.size + offsetMs * rate / 1_000
+                    val before = SystemClock.elapsedRealtime()
+                    val ending = engine.transcribe(samples, splitOrukeetAtPauses = false, span = start..samples.lastIndex)
+                        .text.wordsOnly()
+                    val elapsed = SystemClock.elapsedRealtime() - before
+                    Log.i("SeliaSpeakQA", "nemotron_fresh offset_ms=$offsetMs " +
+                        "english_edits=${wordEdits(expectedEnglish, opening)} czech_edits=${wordEdits(expectedCzech, ending)} " +
+                        "elapsed_ms=$elapsed text=$ending")
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesCompactBilingualRecognitionOnAudioPrefixes() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("psyOfflinePreview") == "true")

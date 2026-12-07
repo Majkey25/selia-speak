@@ -7582,6 +7582,72 @@ The opt-in model lives in the test catalog only. The comparison measures
 native inference on Huawei over USB. Live publication, microphone
 accuracy, and battery-only use remain open.
 
+#### Automatic Nemotron in the editor
+
+The direct Automatic Nemotron route used the existing streaming engine
+on the offline Huawei. The test read the editor near Stop, then checked
+the committed text and verified that Undo restored the text and caret.
+It used the same continuous clips in both language orders, plus the
+level-matched FLEURS recording from the blank-result regression.
+
+| Input | PCM preview / final edits | Microphone preview / final edits | Reference words |
+| --- | ---: | ---: | ---: |
+| English then Czech | 6 / 5 | 6 / 5 | 28 |
+| Czech then English | 4 / 4 | 15 / 15 | 28 |
+| English | 1 / 0 | 1 / 0 | 17 |
+| Czech | 4 / 5 | 5 / 3 | 11 |
+| Mixed FLEURS | 11 / 11 | 10 / 10 | 33 |
+
+These are preview reads taken before the Stop tap. The next editor
+write could still finish a word in that interval. Both languages
+appeared before Stop in each bilingual capture. The PCM English-first
+preview omitted the first five Czech words. In the microphone
+Czech-first run, the recognizer omitted the first English sentence.
+Stop to ready for the Czech-first microphone take was 1,065 ms.
+The English-first microphone take took 1,505 ms. All runs used USB.
+Silence left the field empty in both test modes.
+
+Run `transcribesBothLanguageOrdersWithoutAnInsertedPause` below with
+`-e continuousBilingualModel nemotron-3-5-streaming-560ms-int8
+-e auditEditorUpdates true`. Add `-e routedPcmReplay true` for PCM.
+`-e nemotronHeldOut true` adds the pinned FLEURS fixture from
+`shortBilingualRecoveryFixture`. This measures recognition quality
+separately from successful commit and Undo.
+
+With the same PCM and the already-loaded model, the native test
+opened fresh streams on either side of the known fixture junction.
+The intact English-first recording had five edits in 28 words.
+The separate English opening had one edit, and the fresh Czech
+streams had eight, six, seven and five edits in 11 words from
+offsets of −640, −320, 0 and +160 ms. Opening a fresh stream
+recovered some omitted Czech words and increased the combined edit
+count. The Czech passes took 3.58 to 3.86 s. The intact stream
+produced the fewest combined edits at the tested cuts.
+
+Run `RecognitionModelInstrumentedTest#comparesFreshNemotronStreamsAtTheFixtureLanguageBoundary`
+with `-e nemotronFreshStream true` and the same two public files.
+
+#### Rechecking the language of ongoing speech
+
+The Zipformer preview skipped VoxLingua indefinitely when its words
+stayed the same after publication and no competing language vote
+was pending. The regression keeps the recognized English words
+constant while voiced audio continues and the detector reports Czech.
+An unchanged preview becomes eligible for another language check
+three seconds after the last voiced check. The existing speech gate,
+language votes and speech confirmation still govern a suspension.
+Short utterances can end before a second vote.
+
+The no-pause Huawei editor regression still kept the complete
+17-word English opening visible before Stop. The final Parakeet
+commit had one edit in 28 words on PCM and no edits on the
+microphone take. Undo restored the text and caret.
+Short and long English and English with trailing noise matched their
+references after Stop in both runs. The Czech-only microphone
+control had 12 edits across 11 reference words. It took the direct
+Czech Parakeet path, and replaying its captured PCM through that
+model returned the same words.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,
