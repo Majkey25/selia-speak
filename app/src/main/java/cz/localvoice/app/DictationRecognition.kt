@@ -6,7 +6,9 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
@@ -201,6 +203,8 @@ internal class DictationRecognition(
         val previewLanguage: String?,
     )
 
+    internal data class EndingRetry(val choice: RecognitionChoice, val samples: FloatArray, val span: IntRange)
+
     val nativeWork: Mutex get() = recognitionWork
 
     fun selectModel(
@@ -291,6 +295,11 @@ internal class DictationRecognition(
         var czechAudio: FloatArray? = null
         var deferred = incomplete.copy(requiresFinalLanguageCheck = true)
         var needsFinalDecode = false
+        suspend fun warmFallbackFor(language: String?): RecognitionChoice? {
+            if (fallback?.id != ModelCatalog.ORUKEET_MODEL_ID || stopPreviewAfterHandoff == null) return null
+            return tryPreview { selectModel(config, language, previewLanguage = choice.language) }
+                ?.takeIf { it.model == fallback && it.language == null }
+        }
         suspend fun consume(detectContinuously: ((FloatArray) -> String?)? = null): SessionRecognition {
             val hold = detectContinuously?.let {
                 ContinuousPreviewHold(checkNotNull(choice.language), alternateLanguages)
@@ -358,6 +367,9 @@ internal class DictationRecognition(
                                             samples.copyInto(audio, leading.size + window.samples.size, samples.size - remainder)
                                         }
                                         if (openingBeforePause.isNotBlank()) openingText = openingBeforePause
+                                        if (fallback?.id == ModelCatalog.ORUKEET_MODEL_ID && stillListening()) {
+                                            deferred = deferred.copy(warmFallback = warmFallbackFor(language))
+                                        }
                                     }
                                 }
                                 if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for language=$language")
@@ -391,12 +403,7 @@ internal class DictationRecognition(
                         released?.let { publishOpening(it) }
                         if (activeHold.confirmedSwitch && stillListening() &&
                             tryPreview { confirmTailSpeech(activeHold.window, activeHold.window.indices) } == true) {
-                            if (fallback?.id == ModelCatalog.ORUKEET_MODEL_ID) {
-                                val warm = tryPreview {
-                                    selectModel(config, activeHold.lastVoicedLanguage, previewLanguage = choice.language)
-                                }?.takeIf { it.model == fallback && it.language == null }
-                                deferred = deferred.copy(warmFallback = warm)
-                            }
+                            deferred = deferred.copy(warmFallback = warmFallbackFor(activeHold.lastVoicedLanguage))
                             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview suspended for continuous language change")
                             return false
                         }
@@ -467,21 +474,29 @@ internal class DictationRecognition(
             phrase = phrases.acceptFirst(chunk.normalizedPcm16())
         }
         val audio = phrase ?: return englishPreview
-        if (stillListening() && !overflow() && canCheckVoxLinguaWithBatchModel(model.totalBytes)) tryPreview {
+        val verified = if (stillListening() && !overflow() && canCheckVoxLinguaWithBatchModel(model.totalBytes)) tryPreview {
             checkNotNull(stopPreviewAfterHandoff).invoke()
             verifyModel(model)
-            if (!stillListening() || overflow()) return@tryPreview Unit
-            openSpeechModel(RecognitionChoice(model, "cs")).use { czech ->
-                if (!stillListening() || overflow()) return@use
-                val ending = czech.transcribe(audio).text
-                if (ending.isNotBlank() && openingText.length + 1 + ending.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS &&
-                    stillListening() && !overflow()) {
-                    if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview resumed model=${model.id} samples=${audio.size}")
-                    publish(RecognitionResult("$openingText $ending", null))
+            if (!stillListening() || overflow()) return@tryPreview false
+            coroutineScope {
+                val verification = englishPreview.warmFallback?.let { warm ->
+                    // Hash the fallback files while FastConformer produces the Czech preview.
+                    async { tryPreview { verifyModel(warm.model) } != null }
                 }
+                openSpeechModel(RecognitionChoice(model, "cs")).use { czech ->
+                    if (!stillListening() || overflow()) return@use
+                    val ending = czech.transcribe(audio).text
+                    if (ending.isNotBlank() && openingText.length + 1 + ending.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS &&
+                        stillListening() && !overflow()) {
+                        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview resumed model=${model.id} samples=${audio.size}")
+                        publish(RecognitionResult("$openingText $ending", null))
+                    }
+                }
+                verification?.await() ?: true
             }
-        }
-        return englishPreview
+        } else false
+        return if (verified == true || englishPreview.warmFallback == null) englishPreview
+        else englishPreview.copy(warmFallback = null)
     }
 
     // Keep an unverified tail out of the editor while the rolling window identifies its language.
@@ -739,6 +754,7 @@ internal class DictationRecognition(
         verifyDetector: (suspend (ModelSpec) -> Unit)? = null,
         preparedParakeetLanguage: String? = null,
         streamingPreview: SessionRecognition? = null,
+        captureEndingRetry: ((EndingRetry) -> Unit)? = null,
         detectLanguage: (suspend (FloatArray) -> String?)? = null,
     ): SessionRecognition {
         val spec = requireNotNull(ModelCatalog.byId(config.detectorModelId))
@@ -784,14 +800,15 @@ internal class DictationRecognition(
         val choice = route.choice
         val contextSamples = minOf(speech.bounds.routingSamples, ROUTING_FINAL_SAMPLES)
         if (detectorFailed && streamingPreview != null && !recognizer.spec.streaming) return streamingPreview
+        val deferEndingRetry = route.retryEnding != null && (captureEndingRetry == null || choice.model != recognizer.spec)
         // Keep the preview choice for streaming-to-batch padding when Stop must open another model.
-        if (streamingPreview != null && (route.retryEnding != null || choice.model != recognizer.spec ||
+        if (streamingPreview != null && (deferEndingRetry || choice.model != recognizer.spec ||
                 recognizer.spec.streaming && streamingPreview.choice != choice)) {
             // Confirmed language evidence survives a failed optional pause check.
             if (detectorFailed && route.bilingualLanguages == null) return streamingPreview
             return streamingPreview.copy(confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
         }
-        if (route.retryEnding != null) {
+        if (deferEndingRetry) {
             // Stop can retry the empty ending only after the prepared recognizer releases its native slot.
             return SessionRecognition(choice, null, contextSamples,
                 confirmedSwitch = ConfirmedSwitch(route, speech, config, previewLanguage))
@@ -806,7 +823,7 @@ internal class DictationRecognition(
         val decodeBounds = orukeetHandoffBounds(speech.bounds, streamingPreview, choice)
         val recoveryStart = speech.bounds.audio.first.takeIf { decodeBounds != speech.bounds }
         val result = transcribe(route, recognizer, speech.copy(bounds = decodeBounds),
-            verifyDetector = verifyDetector, recoveryStart = recoveryStart)
+            verifyDetector = verifyDetector, recoveryStart = recoveryStart, captureEndingRetry = captureEndingRetry)
         if (measure) Log.d("SeliaSpeakRouting", "final open model timing model=${choice.model.id} " +
             "route_ms=${routed - started} decode_ms=${SystemClock.elapsedRealtime() - routed}")
         return if (streamingPreview == null) result else result.copy(languageContextSamples = contextSamples)
@@ -1118,7 +1135,7 @@ internal class DictationRecognition(
                 ?.takeIf { it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && (streamedOpening || reused == null) }
                 ?.takeIf { liveEnding == null || liveEnding.span.first in ending.audio && liveEnding.span.last in ending.audio }
                 ?.let { RecognitionChoice(it, after) to retrySpan }
-            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second)
+            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second, liveEnding != null)
             FinalRoute(choice, retryEnding = retry)
         } catch (error: LanguageDetectorException) {
             if (propagateDetectorFailure) throw error
@@ -1308,24 +1325,30 @@ internal class DictationRecognition(
         verifyModel(choice.model)
         coroutineContext.ensureActive()
         val verified = if (measure) SystemClock.elapsedRealtime() else 0L
-        val retry = route.retryEnding
-        var ending: FloatArray? = null
+        var ending: EndingRetry? = null
         val primary = openSpeechModel(choice).use {
             val opened = if (measure) SystemClock.elapsedRealtime() else 0L
             val speech = awaitAudio(it) ?: return SessionRecognition(choice, null)
             val decoding = if (measure) SystemClock.elapsedRealtime() else 0L
-            transcribe(route, it, speech, onEmptyOrukeetEnding = retry?.let { (_, expected) ->
-                { actual -> if (actual == expected) ending = speech.samples }
-            }, verifyDetector = verifyModel, recoveryStart = recoveryStart).also {
+            transcribe(route, it, speech, verifyDetector = verifyModel, recoveryStart = recoveryStart,
+                captureEndingRetry = { retry -> ending = retry }).also {
                 if (measure) Log.d("SeliaSpeakRouting", "final batch timing model=${choice.model.id} " +
                     "verify_ms=${verified - started} open_ms=${opened - verified} " +
                     "decode_ms=${SystemClock.elapsedRealtime() - decoding} " +
                     "gated_samples=${speech.bounds.audio.last - speech.bounds.audio.first + 1}")
             }
         }
+        return recoverEmptyEnding(primary, ending, verifyModel)
+    }
+
+    // Both final paths release the primary recognizer before opening the alternate.
+    suspend fun recoverEmptyEnding(
+        primary: SessionRecognition,
+        ending: EndingRetry?,
+        verifyModel: suspend (ModelSpec) -> Unit,
+    ): SessionRecognition {
         val original = primary.result ?: return primary
-        val audio = ending ?: return primary
-        val (alternateChoice, span) = requireNotNull(retry)
+        val (alternateChoice, audio, span) = ending ?: return primary
         val recovered = try {
             verifyModel(alternateChoice.model)
             coroutineContext.ensureActive()
@@ -1348,9 +1371,9 @@ internal class DictationRecognition(
         route: FinalRoute,
         recognizer: LocalRecognizer,
         speech: CapturedSpeech,
-        onEmptyOrukeetEnding: ((IntRange) -> Unit)? = null,
         verifyDetector: (suspend (ModelSpec) -> Unit)? = null,
         recoveryStart: Int? = null,
+        captureEndingRetry: ((EndingRetry) -> Unit)? = null,
     ): SessionRecognition {
         val (choice, splitAt, bilingualLanguages) = route
         val caller = coroutineContext
@@ -1365,9 +1388,12 @@ internal class DictationRecognition(
             else -> speech.bounds.audio
         }
         val result = transcribeRoutedAudio(span, splitAt) { range ->
+            val retry = route.retryEnding
             recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = range,
                 recoverParakeetEdge = range == span && bilingualLanguages != null,
-                onEmptyOrukeetEnding = onEmptyOrukeetEnding)
+                onEmptyOrukeetEnding = if (retry != null && captureEndingRetry != null) { actual ->
+                    if (actual == retry.second) captureEndingRetry(EndingRetry(retry.first, speech.samples, actual))
+                } else null)
         }
         val recovered = if (result.text.isBlank() && bilingualLanguages != null && verifyDetector != null) {
             // Orukeet may try extra lead-in first. Retry the split over the original speech range.
@@ -1448,6 +1474,6 @@ internal class DictationRecognition(
         private val recognitionWork = Mutex()
         @Volatile internal var observeBatchAudioForTest: ((RecognitionChoice, CapturedSpeech) -> Unit)? = null
         @Volatile internal var observeFinalTailForTest: ((Int, Int) -> Unit)? = null
-        @Volatile internal var observeConfirmedPauseForTest: ((Int, IntRange?) -> Unit)? = null
+        @Volatile internal var observeConfirmedPauseForTest: ((Int, IntRange?, Boolean) -> Unit)? = null
     }
 }

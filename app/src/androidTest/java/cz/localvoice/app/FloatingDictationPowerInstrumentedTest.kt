@@ -2585,6 +2585,7 @@ class FloatingDictationPowerInstrumentedTest {
             expectNoText: Boolean = false,
             expectedPreviewWords: String? = null,
             onPreviewWords: ((String) -> Unit)? = null,
+            awaitBeforeEnd: (suspend () -> Unit)? = null,
         ) = coroutineScope {
             fun announcement(action: String, event: AccessibilityEvent): Boolean =
                 event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
@@ -2689,6 +2690,7 @@ class FloatingDictationPowerInstrumentedTest {
                     alternative = alternativeRoutingLogBeforeEnd)
             }
             playback.await()
+            awaitBeforeEnd?.invoke()
             if (firstPhraseMs != null) {
                 Log.i("SeliaSpeakQA", "parakeet_phrase first_matching_preview_ms=${firstPhraseMs.await()}")
             }
@@ -3330,6 +3332,8 @@ class FloatingDictationPowerInstrumentedTest {
             val requireCzechFirstLive = auditArguments.getString("requireCzechFirstLive") == "true"
             val requireFastConformerPausePreview = auditArguments.getString("requireFastConformerPausePreview") == "true"
             val orukeetPauseHandoff = auditArguments.getString("orukeetPauseHandoff") == "true"
+            val requireWarmPause = auditArguments.getString("requireWarmOrukeetPause") == "true"
+            require(!requireWarmPause || orukeetPauseHandoff)
             val fallback = if (orukeetPauseHandoff) ModelCatalog.ORUKEET_MODEL_ID else ModelCatalog.PARAKEET_V3_MODEL_ID
             check(SpeakSettings.automaticFallbackModel(config)?.id == fallback)
             val causalAudit = auditArguments.getString("parakeetCausalPreviewAudit") == "true"
@@ -3376,6 +3380,11 @@ class FloatingDictationPowerInstrumentedTest {
                 } else null
                 val before = System.currentTimeMillis()
                 val capture = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                val finalDecodes = AtomicInteger()
+                val preparedResult = AtomicBoolean()
+                val endingRetrySpan = AtomicReference<IntRange?>()
+                val reusedLivePause = AtomicBoolean()
+                val observePause = orukeetPauseHandoff && replayRoutingAudio
                 val observeFinal = causalAudit || checkContinuousGuard || requireFastConformerPausePreview
                 val arrivals = ConcurrentLinkedQueue<Pair<Int, Long>>()
                 var received = 0
@@ -3388,7 +3397,24 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 if (observeFinal) {
                     check(DictationRecognition.observeBatchAudioForTest == null)
-                    DictationRecognition.observeBatchAudioForTest = { choice, speech -> capture.complete(choice to speech) }
+                    DictationRecognition.observeBatchAudioForTest = { choice, speech ->
+                        finalDecodes.incrementAndGet()
+                        capture.complete(choice to speech)
+                    }
+                }
+                if (requireWarmPause) {
+                    check(DictationRecognition.observeFinalTailForTest == null)
+                    DictationRecognition.observeFinalTailForTest = { _, _ -> }
+                    check(VoiceAccessibilityService.orukeetWarmupForTest.compareAndSet(null) { decoded ->
+                        preparedResult.set(decoded)
+                    })
+                }
+                if (observePause) {
+                    check(DictationRecognition.observeConfirmedPauseForTest == null)
+                    DictationRecognition.observeConfirmedPauseForTest = { _, retry, reusedLive ->
+                        endingRetrySpan.set(retry)
+                        reusedLivePause.set(reusedLive)
+                    }
                 }
                 try {
                     record(fixture, samples, stopLabel,
@@ -3404,6 +3430,11 @@ class FloatingDictationPowerInstrumentedTest {
                     if (observeFinal) {
                         DictationRecognition.observeBatchAudioForTest = null
                     }
+                    if (requireWarmPause) {
+                        DictationRecognition.observeFinalTailForTest = null
+                        VoiceAccessibilityService.orukeetWarmupForTest.set(null)
+                    }
+                    if (observePause) DictationRecognition.observeConfirmedPauseForTest = null
                 }
                 if (causalAudit) {
                     val (choice, speech) = withTimeout(5_000) { capture.await() }
@@ -3415,11 +3446,19 @@ class FloatingDictationPowerInstrumentedTest {
                 if (checkContinuousGuard || requireFastConformerPausePreview) {
                     val (choice, speech) = withTimeout(5_000) { capture.await() }
                     check(choice.model.id == fallback && choice.language == null)
+                    if (requireWarmPause) {
+                        check(preparedResult.get()) { "Stop should use the result from the prepared Orukeet" }
+                        check(finalDecodes.get() == 1) { "A prepared Orukeet capture should decode once" }
+                        if (replayRoutingAudio) check(endingRetrySpan.get() != null) {
+                            "The confirmed pause should retain its empty ending retry"
+                        }
+                    }
                     if (requireFastConformerPausePreview && replayRoutingAudio) {
                         val pcm = publicFixturePcm16(samples).normalizedPcm16()
                         check(pcm.size <= speech.samples.size && pcm.indices.all { pcm[it] == speech.samples[it] })
-                        if (orukeetPauseHandoff) automation.awaitRoutingLog(before,
-                            "confirmed late route from matching live samples language=cs")
+                        if (orukeetPauseHandoff) check(reusedLivePause.get()) {
+                            "The final route should use the matching live Czech ending"
+                        }
                     }
                 } else if (routedMismatches.isEmpty()) {
                     val recoveredEdge = "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
@@ -3429,9 +3468,18 @@ class FloatingDictationPowerInstrumentedTest {
                     automation.awaitRoutingLog(before, "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID}", matchPrefix = true)
                 }
                 if ((czechFirst && requireCzechFirstLive || requireFastConformerPausePreview) && missingLiveBilingual.isEmpty()) {
-                    record("${fixture}_cancel", samples, cancelLabel,
-                        matches = { wordEdits(reference, it.trim()) <= previewEdits }, previewExpected = true,
-                        onPreviewWords = { check(wordEdits(reference, it) <= previewEdits) })
+                    val warming = CompletableDeferred<Unit>()
+                    if (requireWarmPause) check(VoiceAccessibilityService.orukeetWarmupForTest.compareAndSet(null) { decoded ->
+                        if (!decoded) warming.complete(Unit)
+                    })
+                    try {
+                        record("${fixture}_cancel", samples, cancelLabel,
+                            matches = { wordEdits(reference, it.trim()) <= previewEdits }, previewExpected = true,
+                            onPreviewWords = { check(wordEdits(reference, it) <= previewEdits) },
+                            awaitBeforeEnd = if (requireWarmPause) { { withTimeout(5_000) { warming.await() } } } else null)
+                    } finally {
+                        if (requireWarmPause) VoiceAccessibilityService.orukeetWarmupForTest.set(null)
+                    }
                     Log.i("SeliaSpeakQA", "parakeet_bilingual_cancel original_text_and_caret=true")
                 }
             }
@@ -3613,7 +3661,7 @@ class FloatingDictationPowerInstrumentedTest {
                     DictationRecognition.observeBatchAudioForTest = { choice, audio -> captured.complete(choice to audio) }
                 }
                 if (auditPause || !baseline && config.livePreview) {
-                    DictationRecognition.observeConfirmedPauseForTest = { pause, range -> paused.set(pause to range) }
+                    DictationRecognition.observeConfirmedPauseForTest = { pause, range, _ -> paused.set(pause to range) }
                     LocalRecognizer.observeOrukeetClauseForTest = { range, empty -> nativeClauses.add(range to empty) }
                 }
                 try {

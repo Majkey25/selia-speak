@@ -1834,10 +1834,13 @@ class VoiceAccessibilityService : AccessibilityService() {
             // The full capture continues after the prefix reader closes.
             if (previewOpening == null) running.stopPreviewInput()
             if (running.overflow) return null
+            val observeWarmup = if (BuildConfig.DEBUG && streamingPreview != null) orukeetWarmupForTest.get() else null
             if (BuildConfig.DEBUG && streamingPreview != null) {
                 Log.d("SeliaSpeakRouting", "opening model=${choice.model.id} after live language change")
             }
-            return dictationRecognition.openSpeechModel(choice).use { recognizer ->
+            var endingRetry: DictationRecognition.EndingRetry? = null
+            observeWarmup?.invoke(false)
+            val primary = dictationRecognition.openSpeechModel(choice).use { recognizer ->
                 if (!dictationRecognition.canCheckVoxLinguaWithBatchModel()) return null
                 if (BuildConfig.DEBUG && stillListening()) {
                     Log.d("SeliaSpeakRouting", "prepared model=${choice.model.id} language=${choice.language}")
@@ -1859,8 +1862,11 @@ class VoiceAccessibilityService : AccessibilityService() {
                 dictationRecognition.finishWithOpenModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
                     checkedOpening = running.checkedUnmatchedOpening.takeIf { streamingPreview != null },
                     verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language,
-                    streamingPreview = streamingPreview)
+                    streamingPreview = streamingPreview,
+                    captureEndingRetry = if (streamingPreview != null) { retry -> endingRetry = retry } else null)
             }
+            if (primary.result != null) observeWarmup?.invoke(true)
+            return dictationRecognition.recoverEmptyEnding(primary, endingRetry) { verifyModel(running, it) }
         } catch (error: CancellationException) {
             throw error
         } catch (error: MissingLanguageRouteException) {
@@ -2742,6 +2748,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val parakeetPhraseProbeForTest = AtomicBoolean(false)
         internal val parakeetPhraseEventForTest = AtomicReference<((String, Long) -> Unit)?>(null)
+        internal val orukeetWarmupForTest = AtomicReference<((decoded: Boolean) -> Unit)?>(null)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)
         internal val shortenedFinalCleanupForTest = AtomicReference<String?>(null)

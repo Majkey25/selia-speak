@@ -7793,6 +7793,42 @@ matching-samples event and the final text in the editor. The JVM test
 also rejects changed samples, preview overflow, an assigned Stop
 language, an unconfirmed opening and speech beyond the live window.
 
+#### Preparing Orukeet during the confirmed Czech preview
+
+After confirming the pause-based English-to-Czech handoff, the app verifies
+the selected Orukeet fallback while FastConformer prepares the Czech
+preview. It opens Orukeet after FastConformer releases the native slot.
+Stop still routes and decodes the complete recording. A prepared Orukeet
+can decode even when the route has an optional Czech retry. FastConformer
+reopens only after Orukeet closes and only if the confirmed ending range
+matches an actual empty final clause.
+
+On the offline USB-powered Huawei YAL-L21, the reference build took
+6.121 and 6.124 seconds from Stop to editor ready. The prepared build
+took 4.624 and 4.631 seconds. The runs alternated builds in ABBA order
+with the same replayed PCM. Both builds displayed the same preview
+about 12.75 seconds after recording began and committed identical
+bilingual text with one spelling edit in 28 words. The prepared runs logged one final decode
+with Orukeet already open and retained the eligible Czech retry. The
+nonempty ending did not trigger that retry. Cancel restored the text
+and caret after Orukeet startup began.
+
+The two reference runs used 15.143 and 15.050 process CPU seconds during
+recording and Stop. The prepared runs used 14.929 and 14.875 seconds.
+The model preparation moved CPU work into recording. The second reference
+test's log lookup timed out after the editor commit. Its separately
+captured trace contains the expected matching-samples event. The prepared
+test now checks the pause and warmup events directly in the app process.
+A repeat with these checks took 4.663 seconds and used the same route
+and transcript.
+
+Run the preceding pause test with an explicit one-second gap and add
+`-e requireWarmOrukeetPause true` on the prepared build. The PCM arm
+checks the exact recording and the armed ending retry. The test samples
+the first Stop on its normal schedule, then waits for the warmup event
+only in the separate Cancel check. These timings do not measure battery
+discharge.
+
 #### Keeping a confirmed pause when the combined language is unassigned
 
 When a routing window has no assigned language, Selia can still confirm

@@ -872,7 +872,7 @@ class SpeakSettingsTest {
                 span == evidence?.span || leading && span.last < czechStart
             })
             var confirmed: Pair<Int, IntRange?>? = null
-            DictationRecognition.observeConfirmedPauseForTest = { pause, range -> confirmed = pause to range }
+            DictationRecognition.observeConfirmedPauseForTest = { pause, range, _ -> confirmed = pause to range }
             val selected = try {
                 assertFailsWith<Selected> {
                     recognition.finish(config, preview, overflow, captured, bounds,
