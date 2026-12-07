@@ -4,11 +4,14 @@ from check_power_report import check_report
 
 RUN = "run_id=00000000-0000-0000-0000-000000000001"
 ENGLISH = "zipformer-en-streaming"
-CZECH = "parakeet-tdt-v3-int8"
+CZECH = "fastconformer-cs-ctc-int8"
 DETECTOR = "voxlingua107-ecapa-int8-lid"
+FALLBACK = "orukeet-v0-1-0-int8"
 DIRECT = f"overlay_dictation_{ENGLISH}"
 ROUTING_EN = f"overlay_routed_{DETECTOR}_{ENGLISH}"
 ROUTING_CS = f"overlay_routed_{DETECTOR}_{CZECH}"
+MIXED_SPEAKER = "overlay_speaker_only_en_cs"
+MIXED = "overlay_routed_en_cs"
 
 
 def report(
@@ -17,6 +20,7 @@ def report(
     zero_current: bool = False,
     current_divisor: int = 1,
     charge_delta: int = -2000,
+    mixed: bool = False,
 ) -> str:
     power = f"battery_only={str(battery_only).lower()}"
     gauge_state = "0/3/4114/280" if battery_only else "2/4/4114/280"
@@ -39,6 +43,13 @@ def report(
         -690_000,
     ]
     lines = [f"{RUN} event=started {power} stages=0"]
+    if mixed:
+        first.extend([MIXED_SPEAKER, MIXED])
+        current_by_stage.extend([-480_000, -720_000])
+        lines.append(
+            f"{RUN} event=overlay_conditions live_preview=true media_volume=10 maximum_media_volume=15 "
+            "mixed_playback_ms=13160"
+        )
     for index, name in enumerate(first + first[::-1], start=1):
         mean = current_by_stage[first.index(name)]
         if index > len(first) and name == ROUTING_CS:
@@ -48,10 +59,15 @@ def report(
         mean //= current_divisor
         integral = round(mean * 19_600 / 3_600)
         stage = f"{RUN} for_stage={index}"
-        if name in (DIRECT, ROUTING_EN, ROUTING_CS):
-            language, words, model = (
-                ("cs", 11, CZECH) if name == ROUTING_CS else ("en", 17, ENGLISH)
-            )
+        work_ms = {MIXED_SPEAKER: " work_ms=13270", MIXED: " work_ms=18700"}.get(
+            name, ""
+        )
+        if name in (DIRECT, ROUTING_EN, ROUTING_CS, MIXED):
+            language, words, model = {
+                ROUTING_CS: ("cs", 11, CZECH),
+                MIXED: ("en-cs", 28, FALLBACK),
+            }.get(name, ("en", 17, ENGLISH))
+            recording_ms, stop_ms = (13370, 4950) if name == MIXED else (5100, 537)
             lines.extend(
                 [
                     (
@@ -59,27 +75,89 @@ def report(
                         "first_word_matches=true last_word_matches=true"
                     ),
                     (
-                        f"{stage} event=dictation_timing {power} recording_ms=5100 recording_cpu_ms=3111 "
-                        "stop_ms=537 stop_cpu_ms=424 undo_verified=true"
+                        f"{stage} event=dictation_timing {power} recording_ms={recording_ms} recording_cpu_ms=3111 "
+                        f"stop_ms={stop_ms} stop_cpu_ms=424 undo_verified=true"
                     ),
                 ]
             )
-            models = f"{DETECTOR},{model}" if name != DIRECT else model
+            if name == MIXED:
+                models = f"{DETECTOR},{model},{ENGLISH},{CZECH}"
+            else:
+                models = f"{DETECTOR},{model}" if name != DIRECT else model
             lines.append(f"{stage} event=recent_model_verification models={models}")
             if name != DIRECT:
-                lines.append(
-                    f"{stage} event=verified_route model={model} language={language}"
-                )
+                route = f"model={model} language={language}"
+                if name == MIXED:
+                    route = f"model={model} language=auto opening_model={ENGLISH} preview_model={CZECH}"
+                lines.append(f"{stage} event=verified_route {route}")
         lines.append(
-            f"{RUN} round={(index - 1) // 7} stage={name} {power} stage_index={index} wall_ms=20000 "
+            f"{RUN} round={(index - 1) // len(first)} stage={name} {power} stage_index={index} wall_ms=20000{work_ms} "
             f"samples=40 coverage_ms=19600 mean_ua={mean} current_integral_nah={integral} "
             f"charge_delta_uah={charge_delta} initial={gauge_state}/710000/null "
             f"final={gauge_state}/{710000 + charge_delta}/null",
         )
-    return "\n".join([*lines, f"{RUN} event=completed {power} stages=14"])
+    return "\n".join([*lines, f"{RUN} event=completed {power} stages={2 * len(first)}"])
 
 
 class PowerReportTest(unittest.TestCase):
+    def test_expanded_report_verifies_mixed_language_work_and_playback(self) -> None:
+        baseline = report(mixed=True)
+        summary = check_report(baseline, usb_diagnostic=False)
+        self.assertIn("18 stages verified", summary)
+        self.assertIn(
+            "Mixed English-Czech dictation vs playback: -240000 / -240000", summary
+        )
+        for expected, invalid in (
+            ("pinned", baseline.replace(CZECH, "parakeet-tdt-v3-int8")),
+            ("route", baseline.replace(f" preview_model={CZECH}", "", 1)),
+            ("route", baseline.replace(f" opening_model={ENGLISH}", "", 1)),
+            ("playback duration", baseline.replace(" mixed_playback_ms=13160", "", 1)),
+            ("mixed playback", baseline.replace("work_ms=13270", "work_ms=0", 1)),
+            (
+                "mixed dictation timing",
+                baseline.replace("recording_ms=13370", "recording_ms=0", 1),
+            ),
+            (
+                "mixed dictation timing",
+                baseline.replace("stop_ms=4950", "stop_ms=6000", 1),
+            ),
+            (
+                "model files",
+                baseline.replace(
+                    f"{FALLBACK},{ENGLISH},{CZECH}", f"{FALLBACK},{ENGLISH}", 1
+                ),
+            ),
+            (
+                "transcript",
+                baseline.replace(
+                    "language=en-cs reference_words=28",
+                    "language=en reference_words=17",
+                    1,
+                ),
+            ),
+            (
+                "transcript",
+                baseline.replace(
+                    "language=en-cs reference_words=28 word_edits=0 first_word_matches=true",
+                    "language=en-cs reference_words=28 word_edits=0 first_word_matches=false",
+                    1,
+                ),
+            ),
+            (
+                "complete first round",
+                baseline.replace(MIXED_SPEAKER, "overlay_speaker_only_cs", 1),
+            ),
+            (
+                "live preview",
+                baseline.replace("live_preview=true", "live_preview=false", 1),
+            ),
+        ):
+            with (
+                self.subTest(expected=expected),
+                self.assertRaisesRegex(ValueError, expected),
+            ):
+                check_report(invalid, usb_diagnostic=False)
+
     def test_complete_report_retains_the_coverage_and_charge(self) -> None:
         summary = check_report(report(), usb_diagnostic=False)
         self.assertIn("minimum current coverage 98.0%", summary)
@@ -158,6 +236,23 @@ class PowerReportTest(unittest.TestCase):
         summary = check_report(wired, usb_diagnostic=True)
         self.assertTrue(summary.startswith("USB diagnostic only."))
         self.assertNotIn("Mean current differences", summary)
+
+    def test_report_retains_overlay_conditions_when_present(self) -> None:
+        baseline = report()
+        start, rest = baseline.split("\n", 1)
+        conditions = f"{RUN} event=overlay_conditions live_preview=true media_volume=10 maximum_media_volume=15"
+        with_conditions = f"{start}\n{conditions}\n{rest}"
+        self.assertIn(
+            "Live preview true, media volume 10/15.",
+            check_report(with_conditions, usb_diagnostic=False),
+        )
+        for invalid in (
+            conditions.replace("live_preview=true", "live_preview=unknown"),
+            conditions.replace("media_volume=10 ", "media_volume=16 "),
+            f"{conditions}\n{conditions}",
+        ):
+            with self.assertRaisesRegex(ValueError, "overlay conditions"):
+                check_report(f"{start}\n{invalid}\n{rest}", usb_diagnostic=False)
 
     def test_battery_comparison_requires_current_across_the_stage(self) -> None:
         baseline = report()

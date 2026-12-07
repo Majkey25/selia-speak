@@ -1,4 +1,4 @@
-"""Check the saved 14-stage bilingual keyboard benchmark report."""
+"""Check a saved bilingual keyboard benchmark report."""
 
 import argparse
 from pathlib import Path
@@ -9,7 +9,12 @@ STAGE_WINDOW_MS = 20_000
 GAUGE_SAMPLE_INTERVAL_MS = 500
 # Allow one 500 ms sampling interval at each stage boundary.
 STAGE_TIMING_TOLERANCE_MS = 2 * GAUGE_SAMPLE_INTERVAL_MS
+# Playback completion is timed in Android wall time and the fixture on the audio clock.
+PLAYBACK_TIMING_TOLERANCE_MS = 100
 MICROAMP_MILLISECONDS_PER_NANOAMP_HOUR = 3_600
+MIXED_PLAYBACK = "overlay_speaker_only_en_cs"
+MIXED_DICTATION = "overlay_routed_en_cs"
+MIXED_FALLBACK = "orukeet-v0-1-0-int8"
 
 
 def require(condition: bool, message: str) -> None:
@@ -48,20 +53,23 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         == {"run_id": run_id, "event": "started", "battery_only": power, "stages": "0"},
         "The report did not start in the requested power mode",
     )
+    stages = [row for row in records[1:-1] if "stage_index" in row]
+    stage_count = len(stages)
+    mixed = stage_count == 18
+    require(stage_count in (14, 18), "Missing, repeated or unexpected stages")
     require(
         end
         == {
             "run_id": run_id,
             "event": "completed",
             "battery_only": power,
-            "stages": "14",
+            "stages": str(stage_count),
         },
-        "The 14-stage run did not complete in the requested power mode",
+        "The run did not complete in the requested power mode",
     )
 
-    stages = [row for row in records[1:-1] if "stage_index" in row]
     require(
-        [int(row["stage_index"]) for row in stages] == list(range(1, 15)),
+        [int(row["stage_index"]) for row in stages] == list(range(1, stage_count + 1)),
         "Missing, repeated or reordered stages",
     )
     names = [row["stage"] for row in stages]
@@ -89,16 +97,45 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         "overlay_speaker_only_cs",
         routed_czech,
     ]
+    if mixed:
+        require(
+            (english, detector_model, czech)
+            == (
+                "zipformer-en-streaming",
+                "voxlingua107-ecapa-int8-lid",
+                "fastconformer-cs-ctc-int8",
+            ),
+            "The mixed benchmark requires its pinned English and Czech routes and detector",
+        )
+        forward.extend((MIXED_PLAYBACK, MIXED_DICTATION))
     require(
         names == forward + forward[::-1]
-        and [row["round"] for row in stages] == ["0"] * 7 + ["1"] * 7,
+        and [row["round"] for row in stages]
+        == ["0"] * len(forward) + ["1"] * len(forward),
         "The second round must repeat the complete first round in reverse order",
     )
 
     evidence: dict[tuple[int, str], Record] = {}
+    conditions: str | None = None
+    live_preview = False
+    mixed_playback_ms = 0
     for row in records[1:-1]:
         if "stage_index" in row:
             require("event" not in row, "A stage record must not contain a run event")
+            continue
+        if row.get("event") == "overlay_conditions":
+            preview = row.get("live_preview")
+            volume = int(row.get("media_volume", "-1"))
+            maximum = int(row.get("maximum_media_volume", "-1"))
+            require(
+                conditions is None
+                and preview in ("true", "false")
+                and 0 < volume <= maximum,
+                "Missing, repeated or invalid overlay conditions",
+            )
+            live_preview = preview == "true"
+            mixed_playback_ms = int(row.get("mixed_playback_ms", "0")) if mixed else 0
+            conditions = f"Live preview {preview}, media volume {volume}/{maximum}"
             continue
         if row.get("event") == "app_network_traffic":
             require(
@@ -109,6 +146,12 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         key = (int(row["for_stage"]), row["event"])
         require(key not in evidence, "Duplicate stage evidence")
         evidence[key] = row
+    require(not mixed or live_preview, "The mixed benchmark requires live preview")
+    require(
+        not mixed
+        or PLAYBACK_TIMING_TOLERANCE_MS < mixed_playback_ms <= STAGE_WINDOW_MS,
+        "Missing or invalid mixed playback duration",
+    )
 
     coverage_fractions: list[float] = []
     mean_currents: dict[tuple[str, str], int] = {}
@@ -180,10 +223,27 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
             charge_deltas.append(recorded_delta)
 
         name = row["stage"]
-        if name not in (direct, routed_english, routed_czech):
+        if name in (MIXED_PLAYBACK, MIXED_DICTATION):
+            mixed_work_ms = int(row.get("work_ms", "-1"))
+            require(
+                mixed_playback_ms - PLAYBACK_TIMING_TOLERANCE_MS
+                <= mixed_work_ms
+                <= min(wall, STAGE_WINDOW_MS),
+                f"Stage {index} did not complete the mixed playback within its window",
+            )
+        if name not in (direct, routed_english, routed_czech, MIXED_DICTATION):
             continue
-        language = "cs" if name == routed_czech else "en"
-        model = czech if language == "cs" else english
+        if name == MIXED_DICTATION:
+            language, reference_words, max_edits, model = (
+                "en-cs",
+                "28",
+                2,
+                MIXED_FALLBACK,
+            )
+        elif name == routed_czech:
+            language, reference_words, max_edits, model = "cs", "11", 1, czech
+        else:
+            language, reference_words, max_edits, model = "en", "17", 0, english
         timing = evidence.pop((index, "dictation_timing"), {})
         require(
             timing.get("undo_verified") == "true"
@@ -199,12 +259,22 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
             ),
             f"Stage {index} is missing confirmed Undo timing",
         )
+        if name == MIXED_DICTATION:
+            recording_ms = int(timing["recording_ms"])
+            require(
+                recording_ms >= mixed_playback_ms - PLAYBACK_TIMING_TOLERANCE_MS
+                and recording_ms + int(timing["stop_ms"]) <= int(row["work_ms"]),
+                f"Stage {index} has inconsistent mixed dictation timing",
+            )
         transcript = evidence.pop((index, "dictation_transcript"), {})
         require(
             transcript.get("language") == language
-            and transcript.get("reference_words")
-            == ("11" if language == "cs" else "17")
-            and 0 <= int(transcript["word_edits"]) <= (1 if language == "cs" else 0)
+            and transcript.get("reference_words") == reference_words
+            and 0 <= int(transcript.get("word_edits", "-1")) <= max_edits
+            and (
+                name != MIXED_DICTATION
+                or transcript.get("first_word_matches") == "true"
+            )
             and all(
                 transcript.get(key) in ("true", "false")
                 for key in ("first_word_matches", "last_word_matches")
@@ -213,8 +283,15 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         )
         if name != direct:
             route = evidence.pop((index, "verified_route"), {})
+            route_language = "auto" if name == MIXED_DICTATION else language
             require(
-                route.get("model") == model and route.get("language") == language,
+                route.get("model") == model
+                and route.get("language") == route_language
+                and (
+                    name != MIXED_DICTATION
+                    or (route.get("opening_model"), route.get("preview_model"))
+                    == (english, czech)
+                ),
                 f"Stage {index} is missing the expected route",
             )
         verifications = [
@@ -227,9 +304,14 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
             f"Stage {index} is missing a single verification record",
         )
         verification = verifications[0]
-        verified = evidence.pop((index, verification))["models"].split(",")
+        verified = set(evidence.pop((index, verification))["models"].split(","))
+        expected_models = {model}
+        if name != direct:
+            expected_models.add(detector_model)
+        if name == MIXED_DICTATION:
+            expected_models.update((english, czech))
         require(
-            model in verified and (name == direct or detector_model in verified),
+            expected_models <= verified,
             f"Stage {index} did not verify the selected model files",
         )
         verification_modes.add(verification)
@@ -238,7 +320,12 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
         not evidence and len(verification_modes) == 1,
         "Unexpected or inconsistent stage evidence",
     )
-    summary = f"{run_id}: 14 stages verified, minimum current coverage {min(coverage_fractions):.1%}"
+    summary = (
+        f"{run_id}: {stage_count} stages verified, "
+        f"minimum current coverage {min(coverage_fractions):.1%}"
+    )
+    if conditions is not None:
+        summary += f". {conditions}"
     if usb_diagnostic:
         return f"USB diagnostic only. {summary}."
     # Each unplugged stage must draw from the battery, regardless of the gauge's polarity.
@@ -264,7 +351,7 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
     )
     if total_charge_delta is not None and total_charge_delta * integral < 0:
         overview += " Current and charge counter disagree on direction."
-    comparisons = (
+    comparisons = [
         ("Keyboard idle vs paused", "overlay_idle_keyboard", "overlay_idle_paused"),
         ("Direct English dictation vs playback", direct, "overlay_speaker_only"),
         (
@@ -273,7 +360,15 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
             "overlay_speaker_only",
         ),
         ("Routed Czech dictation vs playback", routed_czech, "overlay_speaker_only_cs"),
-    )
+    ]
+    if mixed:
+        comparisons.append(
+            (
+                "Mixed English-Czech dictation vs playback",
+                MIXED_DICTATION,
+                MIXED_PLAYBACK,
+            )
+        )
     lines = [
         overview,
         "Mean current differences (workload minus control, raw device units, round 1 / round 2)",
@@ -290,7 +385,7 @@ def check_report(text: str, *, usb_diagnostic: bool) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "report", type=Path, help="Saved report from the 14-stage bilingual benchmark"
+        "report", type=Path, help="Saved report from the bilingual keyboard benchmark"
     )
     parser.add_argument(
         "--usb-diagnostic",
