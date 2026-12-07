@@ -7690,6 +7690,46 @@ PCM. The Czech FastConformer model must be installed. The test observes
 both languages before Stop and checks the actual final recognition route,
 the editor text and the English and Czech controls.
 
+#### Keeping a confirmed pause when the combined language is unassigned
+
+When a routing window has no assigned language, Selia can still confirm
+the opening and ending languages separately. If a live preview already
+identified the opening and routing selects the Parakeet v3 fallback,
+Selia also checks for a pause near the transition. It uses the pause
+only when the adjacent audio confirms both expected languages. If the
+split fails, the same full recording still goes through Parakeet's edge
+and blank recovery.
+
+On Huawei YAL-L21, the same untrimmed English-to-Czech PCM replay first
+identified English in the preview and labeled the combined opening
+Polish at Stop. The previous build then confirmed English and Czech
+at the edges, but made four word edits in the final 28-word transcript.
+The new route confirmed the pause at sample 79,360 and committed all
+28 words in the editor on both candidate runs. Undo restored the text
+and caret. Stop to ready took 7.343 s on the previous build and 6.775 s
+and 7.689 s on the candidate runs over USB.
+
+The no-pause regression still used the blank-recovery grid at sample
+90,400 and kept its previous ten edits across 33 words. Undo passed.
+Speaker-to-microphone controls with a one-second pause also committed
+all 28 words in each language order and passed Undo.
+
+The earlier short-pause experiment applied an energy trim to the Czech
+fixture before recording. It removed 600 ms at the beginning and 400 ms
+at the end. Moving the final split earlier in that replay did not recover
+“Pacient” at any of the eight checked cuts on Parakeet, FastConformer or
+Orukeet. A separate Orukeet decode of the untouched Czech fixture
+matched all 11 words. The new editor regression uses the untouched Czech
+audio and compares the full normalized output.
+
+Stage the pinned `parakeet-en.wav` and
+`cs-14629680071068666837.wav` in the app's files directory. Use
+`FloatingDictationPowerInstrumentedTest#keepsBothLanguagesAcrossAParakeetPauseInTheEditor`
+with `-e parakeetSplitOverlay true -e requireFastConformerPausePreview true
+-e parakeetUnmatchedPause true -e routedPcmReplay true`. The English
+route uses Zipformer and the Czech route uses FastConformer. The final
+decode uses Parakeet v3.
+
 #### Testing a shorter language retry after a pause
 
 The Huawei window probe fed the production pause detector the same bytes
@@ -7697,7 +7737,7 @@ for every candidate duration. Each input started with the pinned English
 quote and a one-second pause. The endings were the pinned English and
 Czech fixtures and 69 FLEURS clips. The test confirmed a Czech label with
 the sustained-speech check used by live routing. Missing windows lacked
-enough gated audio for that duration.
+enough audio after onset, including the trailing silence.
 
 | Input | Endings | Completed 3 s windows | Confirmed as Czech |
 | --- | ---: | ---: | ---: |

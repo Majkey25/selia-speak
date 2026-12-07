@@ -3209,20 +3209,32 @@ class FloatingDictationPowerInstrumentedTest {
 
         suspend fun recordParakeetBilingual() {
             val rate = AudioCapture.SAMPLE_RATE
-            if (auditArguments.getString("parakeetBlankRecovery") == "true") {
+            val unmatchedPause = auditArguments.getString("parakeetUnmatchedPause") == "true"
+            if (unmatchedPause || auditArguments.getString("parakeetBlankRecovery") == "true") {
                 check(replayRoutingAudio)
-                val (mixed, transcript) = shortBilingualRecoveryFixture(context)
+                val (mixed, transcript) = if (unmatchedPause) {
+                    val trim = SpeechGate(paddingMs = 20)
+                    val english = trim.trim(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256), rate)
+                    val clip = pinnedFixture(context, "cs-14629680071068666837.wav",
+                        "b9c42a51d2035e9b89f8351e38c0f4bfa87238960d07ad9da08c7f86314aefb2")
+                    val gain = minOf(CZECH_LOOPBACK_GAIN, 0.75f / clip.maxOf(::abs))
+                    val czech = FloatArray(clip.size) { clip[it] * gain }
+                    (english + FloatArray(rate) + czech + FloatArray(3 * rate / 2)) to
+                        "$LOOPBACK_ENGLISH_REFERENCE pacient byl v Nigérii, kde se vyskytlo několik případů viru ebola."
+                } else shortBilingualRecoveryFixture(context)
                 val reference = transcript.wordsOnly()
                 val observed = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, captured -> observed.complete(choice to captured) }
                 val logStart = System.currentTimeMillis()
                 try {
-                    record("parakeet_split_blank_recovery", mixed, stopLabel, matches = { false },
+                    val fixture = if (unmatchedPause) "parakeet_split_unmatched_pause" else "parakeet_split_blank_recovery"
+                    record(fixture, mixed, stopLabel, matches = { false },
                         previewExpected = false, routedReference = reference,
                         matchesFinal = { text ->
                             val words = text.trim()
-                            "police" in words && words.endsWith("července") && wordEdits(reference, words) <= 11
+                            if (unmatchedPause) words == reference
+                            else "police" in words && words.endsWith("července") && wordEdits(reference, words) <= 11
                         },
                         routingLogAfterEnd = "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID} language=null")
                 } finally {
@@ -3232,8 +3244,9 @@ class FloatingDictationPowerInstrumentedTest {
                 val pcm = publicFixturePcm16(mixed).normalizedPcm16()
                 check(pcm.size <= captured.samples.size && pcm.indices.all { pcm[it] == captured.samples[it] })
                 check(choice == RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID)), null))
-                check(routedMismatches.isEmpty()) { "Blank Parakeet recovery mismatches: $routedMismatches" }
-                automation.awaitRoutingLog(logStart, "Parakeet recovered blank transcript", matchPrefix = true)
+                check(routedMismatches.isEmpty()) { "Parakeet recovery mismatches: $routedMismatches" }
+                val recovery = if (unmatchedPause) "language pause" else "Parakeet recovered blank transcript"
+                automation.awaitRoutingLog(logStart, recovery, matchPrefix = true)
                 return
             }
             val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)

@@ -867,12 +867,22 @@ internal class DictationRecognition(
                 throw error
             }
             val leadingSamples = if (previewLanguage == null) PARAKEET_PREPARED_OPENING_SAMPLES else MIN_ROUTING_TAIL_SAMPLES
-            return checkParakeetBilingualRoute(config, knownOpening, speech, knownLanguage, detectLanguage,
+            val bilingual = checkParakeetBilingualRoute(config, knownOpening, speech, knownLanguage, detectLanguage,
                 allowPause = false, leadingSamples = leadingSamples)
-                ?: previewLanguage?.let {
-                    recoverShortLanguageChange(config, knownOpening, speech, detectLanguage, propagateDetectorFailure)
+            if (bilingual != null) {
+                val languages = bilingual.parakeetLanguageChange
+                if (previewLanguage != null && languages != null) {
+                    // Keep the edge route available if confirming or decoding the pause fails.
+                    val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                    val split = confirmedLanguageSplit(speech, bounds.audio.first + leadingSamples,
+                        end - MIN_ROUTING_TAIL_SAMPLES, languages.first, languages.second, detectLanguage)
+                    if (split != null) return bilingual.copy(splitAt = split)
                 }
-                ?: throw error
+                return bilingual
+            }
+            return previewLanguage?.let {
+                recoverShortLanguageChange(config, knownOpening, speech, detectLanguage, propagateDetectorFailure)
+            } ?: throw error
         }
         if (previewLanguage == null && preparedParakeetLanguage != null && preparedParakeetLanguage != opening.language) {
             // A longer provisional check can prepare Czech without supplying a trusted streaming preview hint.
@@ -1314,7 +1324,8 @@ internal class DictationRecognition(
         }
         val result = transcribeRoutedAudio(span, splitAt) { range ->
             recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = range,
-                recoverParakeetEdge = parakeetLanguageChange != null, onEmptyOrukeetEnding = onEmptyOrukeetEnding)
+                recoverParakeetEdge = range == span && parakeetLanguageChange != null,
+                onEmptyOrukeetEnding = onEmptyOrukeetEnding)
         }
         val recovered = if (result.text.isBlank() && parakeetLanguageChange != null && verifyDetector != null) {
             recoverBlankParakeet(recognizer, speech.samples, span, parakeetLanguageChange, verifyDetector, result)
