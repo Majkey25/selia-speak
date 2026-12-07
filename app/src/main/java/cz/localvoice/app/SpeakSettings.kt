@@ -70,7 +70,7 @@ object SpeakSettings {
     internal const val CONFIGURATION_KEY = "configuration_v1"
     private const val MAX_CONFIGURATION_CHARS = 524_288
     private val preferredBilingualModels = mapOf(
-        "cs" to listOf(ModelCatalog.ORUKEET_MODEL_ID, "parakeet-tdt-v3-int8"),
+        "cs" to listOf(ModelCatalog.ORUKEET_MODEL_ID, ModelCatalog.PARAKEET_V3_MODEL_ID),
         "en" to listOf("zipformer-en-streaming"),
     )
 
@@ -215,6 +215,9 @@ object SpeakSettings {
         val detector = czechEnglishDetector(config, isInstalled) ?: return null
         fun speechModel(language: String): ModelSpec? {
             config.routes[language]?.let { return ModelCatalog.byId(it)?.takeIf(isInstalled) }
+            if (language == "cs" && config.activeModelId == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID) {
+                ModelCatalog.byId(config.activeModelId)?.takeIf(isInstalled)?.let { return it }
+            }
             return preferredBilingualModels.getValue(language).firstNotNullOfOrNull { id ->
                 ModelCatalog.byId(id)?.takeIf(isInstalled)
             } ?: ModelCatalog.asrModels.firstOrNull { language in it.languages && isInstalled(it) }

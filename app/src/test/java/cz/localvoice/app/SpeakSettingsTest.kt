@@ -3,6 +3,7 @@ package cz.localvoice.app
 import android.content.Context
 import java.io.File
 import java.io.RandomAccessFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -183,6 +184,42 @@ class SpeakSettingsTest {
         assertTrue(config.hasLivePreviewRoute { it.id in setOf(czech, english) })
         assertFalse(config.hasStreamingRoute { it.id in setOf(czech, english) })
         assertFalse(config.hasLivePreviewRoute { it.id == english })
+    }
+
+    @Test fun retriesAnEmptyEnglishStreamOnlyWhenTheCaptureContainsSpeech() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id))
+        val audio = FloatArray(AudioCapture.SAMPLE_RATE)
+        val bounds = SpeechGate.Bounds(audio.indices, audio.size, ordinaryOnset = true)
+
+        suspend fun finish(text: String, hasSpeech: Boolean,
+            failure: Throwable = IllegalStateException("The recognizer is unavailable"),
+        ): Pair<Int, List<ModelSpec>> {
+            var speechChecks = 0
+            val verified = mutableListOf<ModelSpec>()
+            val recognition = DictationRecognition(context, confirmTailSpeech = { samples, span ->
+                assertSame(audio, samples)
+                assertEquals(bounds.audio, span)
+                speechChecks++
+                hasSpeech
+            })
+            val preview = SessionRecognition(RecognitionChoice(english, "en"),
+                RecognitionResult(text, "en"), languageContextSamples = audio.size)
+            val result = recognition.finish(config, preview, false, audio, bounds, verifyModel = { model ->
+                verified.add(model)
+                throw failure
+            }, detectLanguage = { error("The established English route does not need another detection") },
+                retireLiveCleanup = {})
+            assertSame(preview, result)
+            return speechChecks to verified
+        }
+
+        assertEquals(1 to listOf(english), finish(" ", hasSpeech = true))
+        assertEquals(1 to emptyList<ModelSpec>(), finish("", hasSpeech = false))
+        assertEquals(0 to emptyList<ModelSpec>(), finish("A complete sentence.", hasSpeech = true))
+        assertEquals(1 to listOf(english), finish("", hasSpeech = true, failure = UnsatisfiedLinkError()))
+        assertFailsWith<CancellationException> { finish("", hasSpeech = true, failure = CancellationException()) }
     }
 
     @Test fun anInstalledVoxLinguaOrukeetFallbackCanPreviewWithOnlyBatchRoutes() {
@@ -1028,7 +1065,7 @@ class SpeakSettingsTest {
         assertNull(prepare(false, "cs", "ja", offset = 0.02f))
     }
 
-    @Test fun aPreparedParakeetRouteSurvivesOptionalLanguageDetectionFailure() = runBlocking<Unit> {
+    @Test fun preparedParakeetUsesConfirmedEdgesWhenThePauseIsInsideTheEndingLanguage() = runBlocking<Unit> {
         val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
         val english = "zipformer-en-streaming"
         markModelInstalled(parakeet.id)
@@ -1037,30 +1074,58 @@ class SpeakSettingsTest {
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet.id, "en" to english),
             routingFallbackOnLanguageChange = true)
         val rate = AudioCapture.SAMPLE_RATE
-        val audio = FloatArray(13 * rate) { index ->
-            if (index in 7 * rate until 8 * rate) 0f else if (index % 2 == 0) 0.1f else -0.1f
-        }
-        val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
         val recognition = DictationRecognition(context)
-        suspend fun prepare(tailLanguage: String?): SessionRecognition? {
-            var calls = 0
+        suspend fun prepare(
+            tailLanguage: String?, localBefore: String? = "cs", edgeLanguage: String = "en", pauseSeconds: Int = 1,
+            shortPauseLead: Boolean = false, shorterBefore: String? = null,
+        ): SessionRecognition? {
+            val audio = FloatArray((12 + pauseSeconds) * rate) { index ->
+                val level = when {
+                    shortPauseLead && index in 44 * rate / 10 until 53 * rate / 10 -> 0f
+                    index < 4 * rate -> 0.1f
+                    index < 7 * rate -> 0.2f
+                    index < (7 + pauseSeconds) * rate -> 0f
+                    else -> 0.3f
+                }
+                if (index % 2 == 0) level else -level
+            }
+            val speech = CapturedSpeech(audio, SpeechGate.Bounds(audio.indices, audio.size))
+            val pause = (14 + pauseSeconds) * rate / 2
             return recognition.prepareRoutedOrukeet(config, null, { audio.copyOf(ROUTING_FINAL_SAMPLES) },
                 verifyModel = { error("No recognizer is needed to prepare the route") },
-                detectLanguage = {
-                    when (++calls) {
-                        1, 2 -> "cs"
-                        3 -> tailLanguage ?: throw LanguageDetectorException(IllegalStateException())
+                detectLanguage = { window ->
+                    when {
+                        window.contentEquals(audio.copyOfRange(0, ROUTING_FINAL_SAMPLES)) -> "cs"
+                        window.contentEquals(audio.copyOfRange(pause - 6 * rate, pause)) -> "cs"
+                        window.contentEquals(audio.copyOfRange(pause, minOf(audio.size, pause + 6 * rate))) ->
+                            tailLanguage ?: throw LanguageDetectorException(IllegalStateException())
+                        window.contentEquals(audio.copyOfRange(pause - 3 * rate, pause)) ->
+                            localBefore ?: throw LanguageDetectorException(IllegalStateException())
+                        window.contentEquals(audio.copyOfRange(pause - 2 * rate, pause)) ->
+                            shorterBefore ?: throw LanguageDetectorException(IllegalStateException())
+                        window.contentEquals(audio.copyOfRange(audio.size - 3 * rate, audio.size)) -> edgeLanguage
+                        window.contentEquals(audio.copyOfRange(0, 3 * rate)) -> "cs"
                         else -> error("Unexpected language check")
                     }
                 },
                 verifyCandidate = { error("No speculative model is needed") },
                 finalAudio = { speech },
-            ).also { assertEquals(3, calls) }
+            )
         }
         val original = SessionRecognition(RecognitionChoice(parakeet, "cs"), null, ROUTING_FINAL_SAMPLES)
         assertEquals(original, prepare(null))
         assertEquals(original, prepare("cs"))
-        assertEquals(original.copy(splitAt = 15 * rate / 2), prepare("en"))
+        val split = original.copy(splitAt = 15 * rate / 2)
+        assertEquals(split, prepare("en"))
+        assertEquals(split, prepare("en", localBefore = "sk"))
+        assertEquals(split, prepare("en", localBefore = null))
+        assertEquals(split, prepare("en", localBefore = "en", edgeLanguage = "cs"))
+        assertEquals(original.copy(splitAt = 19 * rate / 2), prepare("en", localBefore = "en", pauseSeconds = 5))
+        val edges = original.copy(choice = RecognitionChoice(parakeet, null), bilingualLanguages = "cs" to "en")
+        assertEquals(edges, prepare("en", localBefore = "en"))
+        assertEquals(split, prepare("en", localBefore = "en", shortPauseLead = true, shorterBefore = "cs"))
+        assertEquals(split, prepare("en", localBefore = "en", shortPauseLead = true))
+        assertEquals(edges, prepare("en", localBefore = "en", shortPauseLead = true, shorterBefore = "en"))
     }
 
     @Test fun failedFirstSegmentGoesStraightToTheCompleteRecording() = runBlocking<Unit> {
@@ -1150,6 +1215,112 @@ class SpeakSettingsTest {
         assertEquals(listOf(10..19, 20..29), calls)
     }
 
+    @Test fun checksAShortEndingAfterAConfirmedBatchOpening() = runBlocking<Unit> {
+        val english = "zipformer-en-streaming"
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val fallback = ModelCatalog.ORUKEET_MODEL_ID
+        listOf(english, czech, fallback).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to czech, "en" to english),
+            routingFallbackModelId = fallback, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val opening = FloatArray(4 * rate) { if (it % 2 == 0) 0.1f else -0.1f }
+        val ending = FloatArray(3 * rate) { if (it % 2 == 0) 0.2f else -0.2f }
+        val audio = opening + FloatArray(rate) + ending
+        val overlapping = audio + ending
+        val afterLongGap = audio + FloatArray(5 * rate) + ending.copyOf(rate / 20)
+        class Selected(val modelId: String) : RuntimeException()
+
+        suspend fun choose(
+            endingLanguage: String = "en", previewLanguage: String? = "cs",
+            fallbackEnabled: Boolean = true, confirmedSpeech: Boolean = true, previewEnabled: Boolean = true,
+            detectorFailsOnEnding: Boolean = false, samples: FloatArray = audio,
+            isolatedOpeningLanguage: String = "cs", confirmedOpeningSpeech: Boolean = true, detectorFailsOnOpening: Boolean = false,
+            combinedLanguage: String = "cs",
+        ): String {
+            val bounds = SpeechGate().speechRange(samples, rate)
+            val recognition = DictationRecognition(context, confirmTailSpeech = { captured, span ->
+                confirmedSpeech && (confirmedOpeningSpeech || span.none { captured[it] == 0.1f })
+            })
+            return assertFailsWith<Selected> {
+                recognition.finish(
+                    config.copy(routingFallbackOnLanguageChange = fallbackEnabled, livePreview = previewEnabled),
+                    null, false, samples, bounds,
+                    verifyModel = { throw Selected(it.id) },
+                    detectLanguage = { window ->
+                        if (window.any { it == 0.1f }) {
+                            when {
+                                window.any { it == 0.2f } -> combinedLanguage
+                                detectorFailsOnOpening -> throw LanguageDetectorException(IllegalStateException())
+                                else -> isolatedOpeningLanguage
+                            }
+                        }
+                        else if (detectorFailsOnEnding) throw LanguageDetectorException(IllegalStateException())
+                        else endingLanguage
+                    },
+                    previewLanguage = previewLanguage, retireLiveCleanup = {},
+                )
+            }.modelId
+        }
+
+        assertEquals(fallback, choose())
+        assertEquals(fallback, choose(isolatedOpeningLanguage = "sk"))
+        assertEquals(fallback, choose(samples = overlapping))
+        assertEquals(czech, choose(samples = overlapping, isolatedOpeningLanguage = "sk"))
+        assertEquals(czech, choose(samples = overlapping, confirmedOpeningSpeech = false))
+        assertEquals(czech, choose(samples = overlapping, detectorFailsOnOpening = true))
+        assertEquals(czech, choose(samples = overlapping, endingLanguage = "cs"))
+        assertEquals(czech, choose(samples = overlapping, previewLanguage = null))
+        assertEquals(czech, choose(samples = opening + ending + ending + ending.copyOf(rate)))
+        assertEquals(czech, choose(samples = afterLongGap))
+        assertEquals(czech, choose(endingLanguage = "cs"))
+        assertEquals(czech, choose(endingLanguage = "sk"))
+        assertEquals(fallback, choose(previewLanguage = null))
+        assertEquals(fallback, choose(previewLanguage = null, combinedLanguage = "en"))
+        assertEquals(czech, choose(previewLanguage = null, isolatedOpeningLanguage = "sk"))
+        assertEquals(czech, choose(previewLanguage = null, endingLanguage = "cs"))
+        assertEquals(czech, choose(previewLanguage = null, confirmedOpeningSpeech = false))
+        assertEquals(czech, choose(previewLanguage = null, detectorFailsOnOpening = true))
+        assertEquals(czech, choose(previewLanguage = null, detectorFailsOnEnding = true))
+        assertEquals(czech, choose(previewLanguage = null, previewEnabled = false))
+        assertEquals(czech, choose(previewLanguage = null, fallbackEnabled = false))
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        markModelInstalled(parakeet.id)
+        val speech = CapturedSpeech(audio, SpeechGate().speechRange(audio, rate))
+        val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
+        val range = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
+        val split = recognition.chooseFinalRoute(
+            config.copy(routes = mapOf("cs" to parakeet.id, "en" to english)), speech,
+            range, previewLanguage = null,
+            detectLanguage = { window -> if (window.any { it == 0.1f }) "cs" else "en" },
+            checkShortPauseWithoutPreview = true,
+        )
+        assertEquals(RecognitionChoice(parakeet, "cs"), split.choice)
+        assertTrue(checkNotNull(split.splitAt) in opening.size until opening.size + rate)
+        val unrelatedWhole = recognition.chooseFinalRoute(
+            config.copy(routes = config.routes + ("fr" to parakeet.id)), speech, range, previewLanguage = null,
+            detectLanguage = { window ->
+                when {
+                    window.any { it == 0.1f } && window.any { it == 0.2f } -> "fr"
+                    window.any { it == 0.1f } -> "cs"
+                    else -> "en"
+                }
+            },
+            checkShortPauseWithoutPreview = true,
+        )
+        assertEquals(RecognitionChoice(parakeet, "fr"), unrelatedWhole.choice)
+        assertNull(unrelatedWhole.splitAt)
+        assertEquals(czech, choose(fallbackEnabled = false))
+        assertEquals(czech, choose(confirmedSpeech = false))
+        assertEquals(czech, choose(previewEnabled = false))
+        assertEquals(czech, choose(detectorFailsOnEnding = true))
+        val englishModel = checkNotNull(ModelCatalog.byId(english))
+        assertTrue(File(ModelRepository(context).directory(englishModel), "ready").delete())
+        assertEquals(czech, choose())
+        assertEquals(czech, choose(samples = overlapping))
+        assertEquals(czech, choose(previewLanguage = null))
+    }
+
     @Test fun shortNewLanguageCanOverlapTheFinalCheckAfterAStreamingOpening() = runBlocking<Unit> {
         val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
         val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
@@ -1217,6 +1388,49 @@ class SpeakSettingsTest {
             }
             assertEquals(selected.message, verified.message)
         }
+    }
+
+    @Test fun matchingLiveEndingPreservesOrukeetRecoveryLanguagesAtStop() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val parakeet = requireNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        listOf(english, czech, orukeet, parakeet).forEach { markModelInstalled(it.id) }
+        val config = SpeakConfig(activeModelId = english.id, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech.id),
+            routingFallbackModelId = orukeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(11 * rate) { if (it < 4 * rate) 0.1f else if (it < 8 * rate) 0.2f else 0f }
+        val speech = CapturedSpeech(samples, SpeechGate.Bounds(0 until 8 * rate, 8 * rate, ordinaryOnset = true))
+        val span = 4 * rate until 10 * rate
+        val live = ConfirmedLiveEnding("cs", span, samples.copyOfRange(span.first, span.last + 1))
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
+            requiresFinalLanguageCheck = true, confirmedLiveEnding = live)
+        val recognition = DictationRecognition(context)
+        val fallback = DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null))
+
+        suspend fun route(
+            ending: ConfirmedLiveEnding?, detected: String = "cs", input: CapturedSpeech = speech,
+            fallbackModel: ModelSpec = orukeet, opening: RecognitionChoice = preview.choice,
+        ): DictationRecognition.FinalRoute =
+            recognition.chooseFinalRoute(config.copy(routingFallbackModelId = fallbackModel.id),
+                input, input.bounds.audio, "en", { detected },
+                streamingPreview = preview.copy(choice = opening, confirmedLiveEnding = ending))
+
+        assertEquals(fallback.copy(bilingualLanguages = "en" to "cs"), route(live))
+        assertEquals(fallback, route(null))
+        assertEquals(fallback, route(live.copy(language = "sk")))
+        val differentAudio = live.samples.copyOf().also { it[0] = 0f }
+        assertEquals(fallback, route(live.copy(samples = differentAudio)))
+        val outside = 8 * rate until 10 * rate
+        assertEquals(fallback, route(live.copy(span = outside, samples = samples.copyOfRange(outside.first, outside.last + 1))))
+        val earlier = speech.copy(bounds = speech.bounds.copy(routingStart = span.first + 1, routingSamples = 4 * rate - 1))
+        assertEquals(fallback, route(live, input = earlier))
+        assertEquals(fallback, route(live, input = speech.copy(bounds = speech.bounds.copy(ordinaryOnset = false))))
+        assertEquals(fallback, route(live, opening = RecognitionChoice(orukeet, "en")))
+        assertEquals(fallback, route(live, opening = RecognitionChoice(english, null)))
+        assertEquals(DictationRecognition.FinalRoute(RecognitionChoice(parakeet, null)), route(live, fallbackModel = parakeet))
+        assertEquals(DictationRecognition.FinalRoute(RecognitionChoice(english, "en")), route(live, detected = "en"))
     }
 
     @Test
@@ -1289,11 +1503,13 @@ class SpeakSettingsTest {
     @Test
     fun bilingualPresetPreservesAUserSelectedCzechModel() {
         val detector = ModelCatalog.VOXLINGUA_MODEL_ID
-        val czech = "parakeet-tdt-v3-int8"
+        val czech = ModelCatalog.PARAKEET_V3_MODEL_ID
         val english = "zipformer-en-streaming"
         val marker = markModelInstalled(czech)
-        listOf(detector, english, ModelCatalog.ORUKEET_MODEL_ID).forEach(::markModelInstalled)
-        val original = SpeakConfig(activeModelId = english, language = "en", routes = mapOf("cs" to czech))
+        listOf(detector, english, ModelCatalog.ORUKEET_MODEL_ID, ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
+            .forEach(::markModelInstalled)
+        val original = SpeakConfig(activeModelId = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID, language = "cs",
+            routes = mapOf("cs" to czech))
         SpeakSettings.save(context, original)
 
         val repository = ModelRepository(context)
@@ -1317,21 +1533,54 @@ class SpeakSettingsTest {
     @Test
     fun bilingualPresetUsesInstalledAlternativesForMissingRoutes() {
         val detector = ModelCatalog.VOXLINGUA_MODEL_ID
-        val czech = "parakeet-tdt-v3-int8"
+        val parakeet = ModelCatalog.PARAKEET_V3_MODEL_ID
         val english = "moonshine-tiny-en-quantized"
-        listOf(detector, czech, english).forEach(::markModelInstalled)
+        listOf(detector, parakeet, english, ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID, "nemotron-3-5-streaming-560ms-int8")
+            .forEach(::markModelInstalled)
         val repository = ModelRepository(context)
         val original = SpeakConfig(activeModelId = english, language = "en")
         SpeakSettings.save(context, original)
 
-        val displayed = preset(czech, english, detector)
+        val displayed = preset(parakeet, english, detector)
         assertEquals(displayed, SpeakSettings.czechEnglishPreset(original, repository::isInstalled))
         val saved = SpeakSettings.applyCzechEnglishPreset(context, displayed)
         assertEquals(original.copy(routes = displayed.routes, detectorModelId = detector), saved)
         assertNull(SpeakSettings.czechEnglishPreset(saved, repository::isInstalled))
-        assertEquals(preset(czech, czech, detector), SpeakSettings.czechEnglishPreset(original) {
-            it.id == czech || it.id == detector
+        assertEquals(preset(parakeet, parakeet, detector), SpeakSettings.czechEnglishPreset(original) {
+            it.id == parakeet || it.id == detector
         })
+        markModelInstalled(ModelCatalog.ORUKEET_MODEL_ID)
+        assertEquals(preset(ModelCatalog.ORUKEET_MODEL_ID, english, detector),
+            SpeakSettings.czechEnglishPreset(original, repository::isInstalled))
+    }
+
+    @Test
+    fun bilingualPresetCarriesAnExplicitFastConformerSelectionIntoTheMissingCzechRoute() {
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID
+        val english = "zipformer-en-streaming"
+        val fastConformer = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val marker = markModelInstalled(fastConformer)
+        listOf(detector, english, orukeet, ModelCatalog.PARAKEET_V3_MODEL_ID).forEach(::markModelInstalled)
+        val original = SpeakConfig(activeModelId = english, language = "en")
+        SpeakSettings.save(context, original)
+        val repository = ModelRepository(context)
+        val previousProposal = preset(orukeet, english, detector)
+        assertEquals(previousProposal, SpeakSettings.czechEnglishPreset(original, repository::isInstalled))
+
+        val selected = SpeakSettings.selectCatalogModel(context, checkNotNull(ModelCatalog.byId(fastConformer)))
+        val displayed = preset(fastConformer, english, detector)
+        assertEquals(displayed, SpeakSettings.czechEnglishPreset(selected, repository::isInstalled))
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.applyCzechEnglishPreset(context, previousProposal) }
+        assertEquals(selected, SpeakSettings.load(context))
+        assertEquals(selected.copy(routes = displayed.routes, detectorModelId = detector),
+            SpeakSettings.applyCzechEnglishPreset(context, displayed))
+
+        SpeakSettings.save(context, selected)
+        assertTrue(marker.delete())
+        assertEquals(previousProposal, SpeakSettings.czechEnglishPreset(selected, repository::isInstalled))
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.applyCzechEnglishPreset(context, displayed) }
+        assertEquals(selected, SpeakSettings.load(context))
     }
 
     @Test

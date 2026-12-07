@@ -372,7 +372,9 @@ class LocalRecognizer internal constructor(
                 if (rememberOrukeetPreview && isOrukeet && range == span && segment.size <= AudioCapture.SAMPLE_RATE * 6) {
                     previewPrimary = OrukeetPreview(segment.copyOf(), result)
                 }
-                val part = result.text.trim()
+                val forceEmpty = BuildConfig.DEBUG && isOrukeet && onEmptyOrukeetEnding != null &&
+                    text.isNotEmpty() && range.last == span.last && forceLastOrukeetClauseBlankForTest?.invoke(range) == true
+                val part = if (forceEmpty) "" else result.text.trim()
                 if (BuildConfig.DEBUG && isOrukeet) observeOrukeetClauseForTest?.invoke(range, part.isEmpty())
                 if (isOrukeet && part.isEmpty() && text.isNotEmpty() && range.last == span.last) {
                     onEmptyOrukeetEnding?.invoke(range)
@@ -608,6 +610,7 @@ class LocalRecognizer internal constructor(
 
     companion object {
         @Volatile internal var observeOrukeetClauseForTest: ((IntRange, Boolean) -> Unit)? = null
+        @Volatile internal var forceLastOrukeetClauseBlankForTest: ((IntRange) -> Boolean)? = null
         @Volatile internal var observeStreamingResultReadForTest: (() -> Unit)? = null
         const val MAX_TRANSCRIPT_CHARS = 50_000
         private const val MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 900

@@ -90,6 +90,10 @@ An independent opt-in uses the selected automatic fallback when the initial
 and final checks choose different configured languages. Both assigned models
 and the fallback must be installed. The fallback must support both languages.
 This applies when live preview is enabled and a streaming route is installed.
+With VoxLingua and Orukeet, Stop can confirm a language change across a pause
+in up to ten seconds of retained speech when no preview route is available.
+Both sides must contain sustained speech in distinct assigned languages.
+One side must agree with the language detected for the whole recording.
 Stop can check up to six seconds at the end of a longer recording when the
 final opening check agrees with the initial route or recovers a route after
 an inconclusive preview. A prepared opening can be reused when its samples

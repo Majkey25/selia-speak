@@ -572,6 +572,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         retryUnmatchedRoute(running, stopped.samples, range, error) ?: return@launch
                     }
                     if (BuildConfig.DEBUG && running.config.routingEnabled) {
+                        DictationRecognition.observeRoutedRecognitionChoiceForTest?.invoke(recognition.choice)
                         Log.d("SeliaSpeakRouting", "final model=${recognition.choice.model.id} language=${recognition.choice.language}")
                     }
                     val recognized = checkNotNull(recognition.result)
@@ -1830,16 +1831,16 @@ class VoiceAccessibilityService : AccessibilityService() {
             verifyModel(running, choice.model, invalidateOnMismatch = false)
             if (running.overflow || !stillListening() ||
                 !dictationRecognition.canCheckVoxLinguaWithBatchModel(choice.model.totalBytes)) return null
-            coroutineContext.ensureActive()
             // The full capture continues after the prefix reader closes.
             if (previewOpening == null) running.stopPreviewInput()
             if (running.overflow) return null
             val observeWarmup = if (BuildConfig.DEBUG && streamingPreview != null) orukeetWarmupForTest.get() else null
+            var endingRetry: DictationRecognition.EndingRetry? = null
+            observeWarmup?.invoke(false)
+            coroutineContext.ensureActive()
             if (BuildConfig.DEBUG && streamingPreview != null) {
                 Log.d("SeliaSpeakRouting", "opening model=${choice.model.id} after live language change")
             }
-            var endingRetry: DictationRecognition.EndingRetry? = null
-            observeWarmup?.invoke(false)
             val primary = dictationRecognition.openSpeechModel(choice).use { recognizer ->
                 if (!dictationRecognition.canCheckVoxLinguaWithBatchModel()) return null
                 if (BuildConfig.DEBUG && stillListening()) {

@@ -108,10 +108,12 @@ Advanced settings are collapsed by default:
   This preview requires text cleanup to be off. Stop checks the full recording.
 * **Add Czech + English** shows which installed models will handle Czech and
   English and which detector will choose the language. It keeps existing
-  assignments and fills missing routes, preferring Orukeet for Czech and
-  Zipformer for English when installed. It keeps your compatible detector
-  or prefers installed VoxLingua. Turn on language routing to use the
-  assignments per recording.
+  assignments and fills missing routes. If you have selected FastConformer
+  Czech as your speech model, the preset can carry it into a missing Czech
+  route. Otherwise it prefers installed Orukeet, then Parakeet v3 for Czech.
+  It prefers installed Zipformer for English and keeps your compatible
+  detector or selects installed VoxLingua. Turn on language routing to use
+  the assignments per recording.
 * With routing on, **Set default** changes the default model while your
   language routes still handle dictation. **Use without language routing**
   selects an installed model for direct dictation. Turn routing back on in
