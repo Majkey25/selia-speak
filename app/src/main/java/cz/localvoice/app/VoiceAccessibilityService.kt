@@ -2291,7 +2291,13 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun attachOverlay() {
         if (overlayAttached || !::bubble.isInitialized) return
-        windowManager.addView(bubble, params)
+        try {
+            windowManager.addView(bubble, params)
+        } catch (_: WindowManager.BadTokenException) {
+            return
+        } catch (_: WindowManager.InvalidDisplayException) {
+            return
+        }
         overlayAttached = true
     }
 
