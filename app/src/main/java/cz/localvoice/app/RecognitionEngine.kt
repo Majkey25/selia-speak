@@ -211,7 +211,8 @@ class LocalRecognizer internal constructor(
 
     // The route owns nativeWork and releases the detector before closing its recognizer.
     internal suspend fun <T> withVoxLinguaDetector(
-        detector: ModelSpec, route: suspend ((FloatArray) -> String?) -> T,
+        detector: ModelSpec, onWinningScore: ((Float) -> Unit)? = null,
+        route: suspend ((FloatArray) -> String?) -> T,
     ): T {
         require(detector.family == ModelFamily.VOXLINGUA && detector.role == ModelRole.LANGUAGE_DETECTOR)
         var lease: AutoCloseable? = null
@@ -226,7 +227,7 @@ class LocalRecognizer internal constructor(
                     if (lease == null) lease = repository.acquire(detector)
                     val active = vox ?: openVoxLingua(repository, detector,
                         minOf(2, Runtime.getRuntime().availableProcessors())).also { vox = it }
-                    active.detect(samples)
+                    active.detect(samples, onWinningScore)
                 }
             }
         } finally {

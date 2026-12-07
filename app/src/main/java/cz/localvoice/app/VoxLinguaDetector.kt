@@ -24,13 +24,14 @@ internal class VoxLinguaDetector(
         }
     }
 
-    fun detect(samples: FloatArray): String? {
+    fun detect(samples: FloatArray, onWinningScore: ((Float) -> Unit)? = null): String? {
         if (samples.size < AudioCapture.SAMPLE_RATE) return null
         prepare()
         val observer = if (BuildConfig.DEBUG) observeScoresForTest else null
-        val scores = observer?.let { FloatArray(labels.size) }
+        val scores = if (observer != null || onWinningScore != null) FloatArray(labels.size) else null
         val best = detectNative(handle, samples, scores)
         if (observer != null && scores != null) observer(labels, scores, samples.size)
+        if (onWinningScore != null && scores != null) onWinningScore(scores[best])
         return labels[best]
     }
 

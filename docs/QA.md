@@ -7421,6 +7421,47 @@ that capture, adding 20 or 120 ms of silence to each end kept the
 result empty. Adding 320 ms yielded 94 characters with 20 word edits.
 Splitting at the audio midpoint also returned an empty result.
 
+#### Recovering a blank bilingual transcript with a checked split
+
+The same captured FLEURS input stayed empty with 0.5×, 2× and 4×
+gain, a split at the quietest 20 ms frame, two-path Parakeet decoding
+and a full Orukeet decode. A scan of adjacent two-second VoxLingua
+windows found a split at sample 90,400. The fixture junction was at
+91,200, and the scan used no fixture position. Independent Parakeet
+decodes on the two sides yielded ten word edits across 33 reference
+words. Two lower-ranked cuts yielded 15 edits and an empty result.
+
+The final route now retains the confirmed opening and ending labels.
+When the unsplit multilingual Parakeet decode is empty and memory
+permits, the app checks up to 15 candidate cuts against those labels.
+It ranks matches by the weaker language score, checks for sustained
+speech on both sides, and retries the best cut with the same model.
+Both pieces must yield text. Cancellation and an unusable retry
+leave the existing editor recovery behavior in place.
+
+On the offline Huawei YAL-L21, the editor replay verified the same
+PCM and route and committed both languages with ten word edits.
+Undo restored the original text and caret. The extra recovery took
+3.726 s and Stop to ready took 10.462 s in that run. It applies only
+to the blank confirmed bilingual route. The English preview still
+showed an incorrect suffix while the final decode was pending. The
+phone used USB, so these timings give no battery-only measurement.
+
+With a one-second pause in the speaker-to-microphone controls, both
+language orders committed and Undo passed. Czech first had one edit
+in 28 words and English first had none. The Czech-first Cancel
+restored the text and caret. The 11-word Czech, 17-word English and
+51-word English controls matched their references. The Czech control
+also matched a separate decode of its captured PCM. The new retry
+did not run in these controls.
+
+To run the regression, stage the pinned FLEURS clips named in
+`FloatingDictationPowerInstrumentedTest.kt`, enable the accessibility
+service in the test editor, and use the bilingual selector with
+`-e parakeetSplitOverlay true -e parakeetBlankRecovery true
+-e routedPcmReplay true`. The test checks the actual inserted editor
+text, route, recovery event and Undo.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,
