@@ -1360,8 +1360,11 @@ class MainActivity : ComponentActivity() {
                                         streamingOnly = !streamingOnly
                                     }
                                 }
-                                CatalogChip(getString(R.string.compatible_filter), R.drawable.ic_shield, compatibleOnly) {
-                                    compatibleOnly = !compatibleOnly
+                                // The filter has no effect until a model in this role declares measured RAM.
+                                if (ModelCatalog.models.any { it.role == browserRole && it.minRamBytes != null }) {
+                                    CatalogChip(getString(R.string.compatible_filter), R.drawable.ic_shield, compatibleOnly) {
+                                        compatibleOnly = !compatibleOnly
+                                    }
                                 }
                             }
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
