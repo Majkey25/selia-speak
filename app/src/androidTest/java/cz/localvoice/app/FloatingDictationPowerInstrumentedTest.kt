@@ -56,9 +56,12 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.pow
@@ -589,7 +592,9 @@ class FloatingDictationPowerInstrumentedTest {
         val requestedCzechId = arguments.getString("powerOverlayCompareCzechModel")
         val batteryOnly = arguments.getString("powerBatteryOnly") == "true"
         val compareIdle = arguments.getString("powerOverlayCompareIdle") == "true"
+        val compareMixed = arguments.getString("powerOverlayCompareMixed") == "true"
         val reuseVerification = arguments.getString("powerOverlayRecentVerification") == "true"
+        val auditMixedStop = arguments.getString("powerOverlayAuditMixedStop") == "true"
         val assertLocalTraffic = arguments.getString("powerOverlayAssertLocalTraffic") == "true"
         val auditEnding = arguments.getString("routedCzechEndingAudit") == "true"
         require(!auditEnding || !batteryOnly && requestedCzechId != null) {
@@ -598,7 +603,11 @@ class FloatingDictationPowerInstrumentedTest {
         require(!reuseVerification || requestedDetectorId != null) {
             "Recent file verification requires a paired direct and routed comparison"
         }
+        require(!auditMixedStop || compareMixed && !reuseVerification && !batteryOnly) {
+            "The mixed Stop audit requires the USB mixed benchmark with full file verification"
+        }
         val reportPrefix = when {
+            compareMixed -> "floating-dictation-bilingual-mixed"
             requestedCzechId != null -> "floating-dictation-bilingual"
             compareIdle && requestedDetectorId != null -> "floating-dictation-idle-routing"
             compareIdle -> "floating-dictation-idle-control"
@@ -657,6 +666,16 @@ class FloatingDictationPowerInstrumentedTest {
             check(repository.isInstalled(spec)) { "Install the selected Czech speech model" }
             spec
         }
+        val mixedFallback = if (compareMixed) {
+            require(compareIdle && !auditEnding && model.id == "zipformer-en-streaming" &&
+                detector?.id == ModelCatalog.VOXLINGUA_MODEL_ID &&
+                czechModel?.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID) {
+                "The mixed power comparison requires idle stages, Zipformer English, VoxLingua and FastConformer Czech"
+            }
+            requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)).also {
+                check(repository.isInstalled(it)) { "Install Orukeet for the mixed power comparison" }
+            }
+        } else null
         val replayModel = if (auditEnding) {
             require(!checkNotNull(czechModel).streaming) { "The ending audit requires a batch Czech model" }
             arguments.getString("routedCzechReplayModel")?.let { id ->
@@ -668,6 +687,7 @@ class FloatingDictationPowerInstrumentedTest {
         } else null
         val config = requestedConfig.copy(
             language = if (detector == null) requestedConfig.language else "en".takeIf { model.manualLanguage },
+            livePreview = compareMixed || requestedConfig.livePreview,
             routingAutomaticFallback = false,
             routingFallbackModelId = null,
             routingFallbackOnLanguageChange = false,
@@ -690,6 +710,14 @@ class FloatingDictationPowerInstrumentedTest {
                 for (index in indices) this[index] = (this[index] * CZECH_LOOPBACK_GAIN).coerceIn(-1f, 1f)
             }
         }
+        val mixedFixture = if (compareMixed) {
+            val rate = AudioCapture.SAMPLE_RATE
+            val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+            val czech = FloatArray(rate * 88 / 10) { source[it] * CZECH_LOOPBACK_GAIN }
+            val trim = SpeechGate(paddingMs = 20)
+            trim.trim(fixture, rate) + FloatArray(rate) + trim.trim(czech, rate) + FloatArray(rate * 3 / 2)
+        } else null
+        val mixedPlaybackMs = mixedFixture?.let { publicFixturePcm16(it).size * 1_000L / AudioCapture.SAMPLE_RATE }
         val automation = checkNotNull(instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)) {
             "Run overlay instrumentation with -w so Android provides UI automation"
         }
@@ -750,12 +778,19 @@ class FloatingDictationPowerInstrumentedTest {
                 applyConfiguration(config)
                 automation.awaitControl(startLabel, 120_000)
                 Log.i("SeliaSpeakPower", "overlay_ready model=${model.id} live_preview=${config.livePreview}")
+                meter.recordOverlayConditions(config.livePreview, audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                    audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), mixedPlaybackMs)
+                var mixedTranscriptsMatched = true
+                val mixedStops = mutableListOf<OrukeetPauseStop>()
                 suspend fun play(samples: FloatArray) {
                     withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
                         playPublicFixture(samples)
                     }
                 }
-                suspend fun dictate(samples: FloatArray, language: String, onCommitted: ((String) -> Unit)? = null) {
+                suspend fun dictate(
+                    samples: FloatArray, language: String, onCommitted: ((String) -> Unit)? = null,
+                    stopEvidence: OrukeetPauseStop? = null,
+                ) {
                     val start = automation.awaitControl(startLabel)
                     val before = checkNotNull(automation.windows.focusedTestEditor(context.packageName))
                     check(before.isShowingHintText || before.text.isNullOrEmpty()) {
@@ -768,8 +803,13 @@ class FloatingDictationPowerInstrumentedTest {
                     start.click()
                     automation.awaitControl(stopLabel)
                     play(samples)
-                    val stop = automation.awaitControl(stopLabel)
+                    val stop = if (stopEvidence == null) automation.awaitControl(stopLabel)
+                    else automation.awaitControl(stopLabel, editorMatches = { field ->
+                        if (!field.isShowingHintText) stopEvidence.preview = field.text?.toString()
+                        true
+                    })
                     val stopMs = SystemClock.elapsedRealtime()
+                    if (stopEvidence != null) stopEvidence.stopAt = stopMs
                     val stopCpuMs = Process.getElapsedCpuTime()
                     stop.click()
                     val undoControl = automation.awaitControl(undoLabel)
@@ -778,13 +818,19 @@ class FloatingDictationPowerInstrumentedTest {
                     val commitMs = SystemClock.elapsedRealtime()
                     val commitCpuMs = Process.getElapsedCpuTime()
                     val text = editor.text.toString().wordsOnly()
+                    if (stopEvidence != null) stopEvidence.committed = text
                     onCommitted?.invoke(text)
-                    val reference = if (language == "cs") CZECH_REFERENCE.wordsOnly() else LOOPBACK_ENGLISH_REFERENCE
+                    val reference = when (language) {
+                        "cs" -> CZECH_REFERENCE.wordsOnly()
+                        "en-cs" -> "$LOOPBACK_ENGLISH_REFERENCE ${CZECH_REFERENCE.wordsOnly()}"
+                        else -> LOOPBACK_ENGLISH_REFERENCE
+                    }
                     val edits = wordEdits(reference, text)
                     meter.recordDictationTranscript(language, reference.count { it == ' ' } + 1, edits,
                         firstWordMatches = text.substringBefore(' ') == reference.substringBefore(' '),
                         lastWordMatches = text.substringAfterLast(' ') == reference.substringAfterLast(' '))
                     val expected = when {
+                        language == "en-cs" -> edits <= 2 && text.startsWith("$LOOPBACK_ENGLISH_REFERENCE ")
                         language == "cs" -> edits <= 1
                         routedConfig != null -> text == reference
                         else -> "country can do for you" in text && "do for your country" in text
@@ -794,8 +840,10 @@ class FloatingDictationPowerInstrumentedTest {
                         (restored.isShowingHintText || restored.text.isNullOrEmpty()) &&
                             restored.textSelectionStart == beforeStart && restored.textSelectionEnd == beforeEnd
                     })
-                    check(expected) {
-                        "The real editor did not receive the expected final dictation"
+                    if (language == "en-cs") {
+                        mixedTranscriptsMatched = mixedTranscriptsMatched && expected
+                    } else {
+                        check(expected) { "The real editor did not receive the expected final dictation" }
                     }
                     meter.recordDictationTiming(stopMs - startMs, stopCpuMs - startCpuMs,
                         commitMs - stopMs, commitCpuMs - stopCpuMs, undoVerified = true)
@@ -803,8 +851,12 @@ class FloatingDictationPowerInstrumentedTest {
                 val idle: suspend () -> Unit = { }
                 val speaker: suspend () -> Unit = { play(fixture) }
                 val speakerCzech: suspend () -> Unit = { play(checkNotNull(czechFixture)) }
+                val speakerMixed: suspend () -> Unit = { play(checkNotNull(mixedFixture)) }
                 val dictateEnglish: suspend () -> Unit = { dictate(fixture, "en") }
                 val dictateCzech: suspend () -> Unit = { dictate(checkNotNull(czechFixture), "cs") }
+                val dictateMixed: suspend () -> Unit = {
+                    dictate(checkNotNull(mixedFixture), "en-cs", stopEvidence = mixedStops.lastOrNull())
+                }
                 val phases = buildList {
                     if (compareIdle) add(Triple("overlay_idle_paused", config.copy(enabled = false), idle))
                     add(Triple("overlay_idle_keyboard", config, idle))
@@ -816,6 +868,12 @@ class FloatingDictationPowerInstrumentedTest {
                             add(Triple("overlay_speaker_only_cs", config, speakerCzech))
                             add(Triple("overlay_routed_${it.detectorModelId}_${czechModel.id}", it, dictateCzech))
                         }
+                        if (mixedFallback != null) {
+                            add(Triple("overlay_speaker_only_en_cs", config, speakerMixed))
+                            add(Triple("overlay_routed_en_cs", it.copy(
+                                routingFallbackModelId = mixedFallback.id, routingFallbackOnLanguageChange = true,
+                            ), dictateMixed))
+                        }
                     }
                 }
                 repeat(2) { round ->
@@ -825,14 +883,21 @@ class FloatingDictationPowerInstrumentedTest {
                         awaitPhaseEditor(phaseConfig, without = undoLabel)
                         check(SpeakSettings.load(context) == phaseConfig) { "Dictation settings changed before $phase" }
                         val stageStarted = System.currentTimeMillis()
+                        val mixedChoices = if (work === dictateMixed) ConcurrentLinkedQueue<RecognitionChoice>() else null
                         val speech = when (work) {
                             dictateEnglish -> model
                             dictateCzech -> czechModel
                             else -> null
                         }
-                        val checks = if (speech != null && routedConfig != null) {
-                            listOfNotNull(speech, detector.takeIf { phaseConfig.routingEnabled })
-                        } else emptyList()
+                        val checks = when {
+                            work === dictateMixed -> listOfNotNull(model, detector, czechModel, mixedFallback)
+                            speech != null && routedConfig != null ->
+                                listOfNotNull(speech, detector.takeIf { phaseConfig.routingEnabled })
+                            else -> emptyList()
+                        }
+                        val mixedStop = if (auditMixedStop && mixedChoices != null) {
+                            OrukeetPauseStop(checks).also(mixedStops::add)
+                        } else null
                         if (checks.isEmpty()) meter.measure(round, phase, work) else {
                             // Equalize each first verification. The system page cache can remain warm.
                             checks.forEach(repository::forgetRecentVerificationForTest)
@@ -847,13 +912,20 @@ class FloatingDictationPowerInstrumentedTest {
                             val firstVerificationReused = ConcurrentHashMap<String, Boolean>()
                             suspend fun measure(workload: suspend () -> Unit) {
                                 check(ModelRepository.observeVerificationForTest == null)
+                                if (mixedChoices != null) {
+                                    check(DictationRecognition.observeRoutedRecognitionChoiceForTest == null)
+                                    DictationRecognition.observeRoutedRecognitionChoiceForTest = { mixedChoices.add(it) }
+                                }
                                 ModelRepository.observeVerificationForTest = { spec, reused ->
                                     firstVerificationReused.putIfAbsent(spec.id, reused)
+                                    mixedStop?.verifications?.putIfAbsent(spec.id, reused to SystemClock.elapsedRealtime())
                                 }
                                 try {
-                                    meter.measure(round, phase, workload)
+                                    if (mixedStop == null) meter.measure(round, phase, workload)
+                                    else observeOrukeetPauseDecode(mixedStop) { meter.measure(round, phase, workload) }
                                 } finally {
                                     ModelRepository.observeVerificationForTest = null
+                                    if (mixedChoices != null) DictationRecognition.observeRoutedRecognitionChoiceForTest = null
                                 }
                             }
                             if (auditEnding && work === dictateCzech) {
@@ -876,7 +948,20 @@ class FloatingDictationPowerInstrumentedTest {
                             }
                             meter.recordModelVerification(firstVerificationReused.keys, reuseVerification)
                         }
-                        if (phaseConfig.routingEnabled) {
+                        if (mixedChoices != null) {
+                            val opening = RecognitionChoice(model, "en")
+                            val resumed = RecognitionChoice(checkNotNull(czechModel), "cs")
+                            val final = RecognitionChoice(checkNotNull(mixedFallback), null)
+                            check(mixedChoices.toList() == listOf(opening, resumed, final)) {
+                                "Mixed dictation must open on Zipformer, resume on FastConformer and finish on Orukeet"
+                            }
+                            meter.recordVerifiedRoute(final.model.id, "auto", opening.model.id to resumed.model.id)
+                            if (mixedStop != null && mixedStop.clauses.any { it.third }) {
+                                mixedStop.emptyEndingRecovered = automation.awaitRoutingLog(stageStarted,
+                                    "recovered empty ending model=${ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID}",
+                                    timeoutMs = 800, required = false)
+                            }
+                        } else if (phaseConfig.routingEnabled) {
                             val language = if (work === dictateCzech) "cs" else "en"
                             val selected = phaseConfig.routes.getValue(language)
                             automation.awaitRoutingLog(stageStarted, "final model=$selected language=$language")
@@ -890,6 +975,13 @@ class FloatingDictationPowerInstrumentedTest {
                     meter.recordLocalTraffic(TrafficStats.getUidTxBytes(uid) - sent,
                         TrafficStats.getUidRxBytes(uid) - received)
                 }
+                // Replay after both rounds so decoder work cannot change a measured phase.
+                for ((index, stopEvidence) in mixedStops.withIndex()) {
+                    val reference = "$LOOPBACK_ENGLISH_REFERENCE ${CZECH_REFERENCE.wordsOnly()}"
+                    replayOrukeetPauseStop(context, stopEvidence)
+                    check(auditOrukeetPauseStop(context, index + 1, reference, stopEvidence))
+                }
+                check(mixedTranscriptsMatched) { "The mixed editor transcript missed its accuracy target" }
             }
         } finally {
             try {
@@ -1373,6 +1465,13 @@ class FloatingDictationPowerInstrumentedTest {
         }
         val corpusFallback = arguments.getString("routedCorpusFallback") == "true"
         require(!corpusFallback || arguments.getString("routedOverlayCorpus") == "true")
+        val englishFinal = arguments.getString("routedEnglishFinal")
+        require(englishFinal == null || englishFinal in setOf("baseline", "parakeet") &&
+            arguments.getString("routedOverlayCorpus") == "true" && englishId == "zipformer-en-streaming")
+        if (englishFinal == "parakeet") {
+            val parakeet = requireNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V2_MODEL_ID))
+            check(ModelRepository(InstrumentationRegistry.getInstrumentation().targetContext).isInstalled(parakeet))
+        }
         val unavailableDefault = arguments.getString("unavailableRoutedDefault") == "true"
         val defaultModelId = "moonshine-tiny-en-quantized"
         require(!unavailableDefault || defaultModelId !in setOf(czechId, englishId))
@@ -1381,11 +1480,13 @@ class FloatingDictationPowerInstrumentedTest {
             arguments.getString("routedPcmReplay") == "true" && czechId == ModelCatalog.PARAKEET_V3_MODEL_ID)
         val enablePhrase = phraseProbe == "candidate" || phraseProbe == "interrupt"
         if (enablePhrase) check(VoiceAccessibilityService.parakeetPhraseProbeForTest.compareAndSet(false, true))
+        if (englishFinal == "parakeet") DictationRecognition.parakeetEnglishFinalForTest = true
         try {
             checkConfiguredOverlay(routes = mapOf("cs" to czechId, "en" to englishId),
                 fallbackModelId = ModelCatalog.ORUKEET_MODEL_ID.takeIf { corpusFallback },
                 unavailableModelId = defaultModelId.takeIf { unavailableDefault })
         } finally {
+            if (englishFinal == "parakeet") DictationRecognition.parakeetEnglishFinalForTest = false
             if (enablePhrase) {
                 VoiceAccessibilityService.parakeetPhraseEventForTest.set(null)
                 VoiceAccessibilityService.parakeetPhraseProbeForTest.set(false)
@@ -1423,6 +1524,43 @@ class FloatingDictationPowerInstrumentedTest {
         )
     }
 
+    private data class CapturedEnding(val name: String, val language: String, val reference: String, val pcm: ShortArray)
+
+    @Test
+    fun comparesTheSameCapturedEndingsWithAndWithoutLivePreview() = runBlocking<Unit>(Dispatchers.Default) {
+        val digest = InstrumentationRegistry.getArguments().getString("endingEditorCorpusSha256")
+        assumeTrue("The captured editor corpus is opt-in", digest != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, "short-full-routing")
+        check(sha256(File(directory, "cases.tsv")) == digest)
+        val names = setOf("cs-3881166977906690356.wav", "cs-17601571562489382698.wav", "cs-6672510053332439564.wav",
+            "cs-12893857618241686520.wav", "sl-8780872039787251091.wav")
+        val cases = loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 }).filter { it.name in names }
+        check(cases.size == names.size)
+        val rate = AudioCapture.SAMPLE_RATE
+        val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val opening = quote + FloatArray(rate / 2) + quote + FloatArray(rate * 690 / 1_000)
+        val openingWords = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
+        val gain = 10f.pow(-3f / 20f)
+        val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            cases.map { case ->
+                val playback = opening + FloatArray(case.samples.size) { case.samples[it] * gain }
+                val samples = recordPublicFixture(context, playback)
+                val pcm = ShortArray(samples.size) { (samples[it] * 32_768f).toInt().toShort() }
+                check(pcm.indices.all { i -> samples[i] == pcm[i] / 32_768f })
+                Log.i("SeliaSpeakQA", "ending_editor_capture fixture=${case.name} samples=${pcm.size}")
+                CapturedEnding(case.name, case.language, "$openingWords ${case.reference.joinToString(" ")}", pcm)
+            }
+        }
+        for (livePreview in listOf(false, true)) {
+            checkConfiguredOverlay(
+                routes = mapOf("cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID, "en" to "zipformer-en-streaming"),
+                reverseRouteChange = true, livePreview = livePreview, capturedEndings = inputs,
+            )
+        }
+    }
+
     @Test
     fun keepsBothLanguagesAcrossAParakeetPauseInTheEditor() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
@@ -1440,7 +1578,8 @@ class FloatingDictationPowerInstrumentedTest {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("englishRoutingEditor") == "true")
         val englishModel = arguments.getString("englishEditorModel", "zipformer-en-streaming")
-        require(englishModel in setOf("zipformer-en-streaming", "parakeet-tdt-v2-int8"))
+        val model = requireNotNull(ModelCatalog.byId(englishModel))
+        require(model.role == ModelRole.ASR && "en" in model.languages) { "Select an English speech model" }
         val routes = mapOf("cs" to ModelCatalog.ORUKEET_MODEL_ID, "en" to englishModel)
         val extraRoutes = if (arguments.getString("englishTailAudit") == "configured") {
             mapOf("cy" to "whisper-base-int8", "nn" to "whisper-base-int8")
@@ -2297,6 +2436,7 @@ class FloatingDictationPowerInstrumentedTest {
         livePreview: Boolean = true,
         implicitFallback: Boolean = false,
         directModelId: String = ModelCatalog.ORUKEET_MODEL_ID,
+        capturedEndings: List<CapturedEnding>? = null,
     ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(UserSettings.accessibilityDisclosureAccepted(context)) { "Read and accept the accessibility disclosure" }
@@ -2309,7 +2449,7 @@ class FloatingDictationPowerInstrumentedTest {
                 delayPreviewWrite = delayPreviewWrite, finalRouteChange = finalRouteChange, delayFinalWrite = delayFinalWrite,
                 reverseRouteChange = reverseRouteChange,
                 maxFieldLength = maxFieldLength, delayLiveWrite = delayLiveWrite,
-                busyPreviewDetector = busyPreviewDetector) { cleanup ->
+                busyPreviewDetector = busyPreviewDetector, capturedEndings = capturedEndings) { cleanup ->
                 synchronized(ModelRepository.mutationLock) {
                     check(preferences.getString(SpeakSettings.CONFIGURATION_KEY, null) == (applied ?: original))
                     val current = SpeakSettings.load(context)
@@ -2328,7 +2468,8 @@ class FloatingDictationPowerInstrumentedTest {
                             "configured" -> "whisper-base-int8"
                             else -> null
                         }
-                        val languageChangeFallback = parakeetSplit || englishTailFallback != null || (reverseRouteChange || finalRouteChange) &&
+                        val languageChangeFallback = capturedEndings != null || parakeetSplit || englishTailFallback != null ||
+                            (reverseRouteChange || finalRouteChange) &&
                             InstrumentationRegistry.getArguments().getString("handoffLanguageChangeFallback") == "true"
                         val retryUnmatched = InstrumentationRegistry.getArguments().getString("unmatchedOverlayRecovery") != null
                         val cleanupModelId = if (finalRouteChange) {
@@ -2396,6 +2537,7 @@ class FloatingDictationPowerInstrumentedTest {
         maxFieldLength: Int? = null,
         delayLiveWrite: Boolean = false,
         busyPreviewDetector: Boolean = false,
+        capturedEndings: List<CapturedEnding>? = null,
         configure: ((Boolean) -> SpeakConfig)? = null,
     ) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -2406,6 +2548,7 @@ class FloatingDictationPowerInstrumentedTest {
         require(!rejectStopPreview || !delayPreviewWrite)
         val routedSoak = auditArguments.getString("routedOverlaySoak") == "true"
         val routedCorpus = auditArguments.getString("routedOverlayCorpus") == "true"
+        val englishFinal = auditArguments.getString("routedEnglishFinal")
         val phraseProbe = auditArguments.getString("parakeetPhraseProbe")
         val englishRoutingEditor = routed && auditArguments.getString("englishRoutingEditor") == "true"
         val parakeetSplit = routed && auditArguments.getString("parakeetSplitOverlay") == "true"
@@ -2479,7 +2622,8 @@ class FloatingDictationPowerInstrumentedTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val atSnapshotLimit = maxFieldLength == MAX_ACCESSIBILITY_TEXT_CHARS
         val auditEditorUpdates = auditArguments.getString("auditEditorUpdates") == "true" &&
-            (parakeetSplit || streamingBilingual || englishRoutingEditor && auditArguments.getString("englishTailAudit") != null)
+            (parakeetSplit || streamingBilingual || englishFinal != null ||
+                englishRoutingEditor && auditArguments.getString("englishTailAudit") != null)
         if (auditEditorUpdates) {
             editorIntent.putExtra(OverlayPowerEditorActivity.AUDIT_TEXT, true)
         }
@@ -2586,6 +2730,8 @@ class FloatingDictationPowerInstrumentedTest {
             expectedPreviewWords: String? = null,
             onPreviewWords: ((String) -> Unit)? = null,
             awaitBeforeEnd: (suspend () -> Unit)? = null,
+            awaitAfterEnd: (suspend () -> Unit)? = null,
+            replayPcm: ShortArray? = null,
         ) = coroutineScope {
             fun announcement(action: String, event: AccessibilityEvent): Boolean =
                 event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.packageName == context.packageName &&
@@ -2619,8 +2765,8 @@ class FloatingDictationPowerInstrumentedTest {
             val logStart = if (delayPreviewWrite || routingLogBeforeEnd != null || routingLogAfterEnd != null ||
                 routed && keepOriginalDuringCleanup || keepOriginalAfterCleanupFailure) System.currentTimeMillis() else 0
             val replayFinished = CompletableDeferred<Unit>()
-            val replayChunk = if (replayRoutingAudio) {
-                val fixture = publicFixturePcm16(samples)
+            val replayFixture = replayPcm ?: if (replayRoutingAudio) publicFixturePcm16(samples) else null
+            val replayChunk = replayFixture?.let { fixture ->
                 var offset = 0
                 val replace: (ShortArray) -> Unit = { chunk ->
                     val count = minOf(chunk.size, fixture.size - offset)
@@ -2631,7 +2777,7 @@ class FloatingDictationPowerInstrumentedTest {
                 }
                 check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, replace))
                 replace
-            } else null
+            }
             try {
                 if (rejectLivePreview) {
                     automation.executeAndWaitForEvent({ start.click() },
@@ -2652,7 +2798,7 @@ class FloatingDictationPowerInstrumentedTest {
             }
             val interruptControl = if (interruptPhrase) automation.awaitControl(endLabel, editorMatches = ::restored) else null
             val playback = async {
-                withTimeout(samples.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
+                withTimeout((replayPcm?.size ?: samples.size) * 1_000L / AudioCapture.SAMPLE_RATE + 4_000) {
                     if (replayChunk == null) playPublicFixture(samples) else replayFinished.await()
                 }
             }
@@ -2818,6 +2964,7 @@ class FloatingDictationPowerInstrumentedTest {
                 check(handled in decodeStarted until decodeEnded) { "The $phraseAction tap missed the preview decode" }
                 check(readyAt == null || readyAt >= decodeEnded) { "Start dictation appeared during cancelled preview decoding" }
             } else end.click()
+            awaitAfterEnd?.invoke()
             if (language == "cs_short_fallback") Log.i("SeliaSpeakQA", "short fallback Stop requested")
             if (keyboardDuringCleanup != null) {
                 automation.awaitControl(processingLabel, editorMatches = { matchesFinal(insertedWords(it)) })
@@ -3088,6 +3235,77 @@ class FloatingDictationPowerInstrumentedTest {
             }
         }
 
+        suspend fun recordContinuousBilingual() {
+            val (english, czech) = continuousBilingualFixtures(context)
+            val expectedChoice = RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)), null)
+            for (czechFirst in listOf(false, true)) {
+                val order = if (czechFirst) "cs_en" else "en_cs"
+                val playback = if (czechFirst) czech + english else english + czech
+                val reference = (if (czechFirst) "$CZECH_REFERENCE $ENGLISH_REFERENCE"
+                    else "$ENGLISH_REFERENCE $CZECH_REFERENCE").wordsOnly()
+                val capture = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                var committed = ""
+                check(DictationRecognition.observeBatchAudioForTest == null)
+                DictationRecognition.observeBatchAudioForTest = { choice, audio -> capture.complete(choice to audio) }
+                try {
+                    record("continuous_$order", playback, stopLabel,
+                        matches = { " country " in it || " kácení " in it || " rozhodnutí " in it },
+                        matchesFinal = { words ->
+                            val englishStart = words.indexOf(" ask not what ")
+                            val czechStart = words.indexOf(" kácení bylo ")
+                            englishStart >= 0 && czechStart >= 0 && (czechStart < englishStart) == czechFirst &&
+                                wordEdits(reference, words.trim()) <= 3
+                        },
+                        routedReference = reference, onCommittedWords = { committed = it })
+                } finally {
+                    DictationRecognition.observeBatchAudioForTest = null
+                }
+                val (choice, audio) = withTimeout(5_000) { capture.await() }
+                check(choice == expectedChoice)
+                auditContinuousBilingual(context, choice, audio, playback, reference, committed, order, !replayRoutingAudio)
+            }
+            check(routedMismatches.isEmpty()) { "Continuous bilingual transcription failed for $routedMismatches" }
+        }
+
+        suspend fun recordCapturedEndings(fixtures: List<CapturedEnding>) {
+            val opening = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
+            for (fixture in fixtures) {
+                var committed = ""
+                val batchPcmMatches = AtomicReference<Boolean?>()
+                val routes = ConcurrentLinkedQueue<RecognitionChoice>()
+                check(DictationRecognition.observeRoutedRecognitionChoiceForTest == null)
+                check(DictationRecognition.observeBatchAudioForTest == null)
+                DictationRecognition.observeRoutedRecognitionChoiceForTest = { routes.add(it) }
+                DictationRecognition.observeBatchAudioForTest = { _, speech ->
+                    batchPcmMatches.set(fixture.pcm.size <= speech.samples.size && speech.samples.indices.all { i ->
+                        speech.samples[i] == if (i < fixture.pcm.size) fixture.pcm[i] / 32_768f else 0f
+                    })
+                }
+                try {
+                    record(fixture.name, FloatArray(0), stopLabel, matches = { false },
+                        matchesFinal = { it.isNotBlank() }, previewExpected = false, routedReference = fixture.reference,
+                        diagnosePreview = true, onCommittedWords = { committed = it }, replayPcm = fixture.pcm)
+                } finally {
+                    DictationRecognition.observeBatchAudioForTest = null
+                    DictationRecognition.observeRoutedRecognitionChoiceForTest = null
+                }
+                val exactBatchPcm = batchPcmMatches.get()
+                check(exactBatchPcm != false) { "Batch input differed from the captured PCM followed by silence" }
+                val final = routes.lastOrNull().takeIf { committed.isNotEmpty() }
+                check(final != null || committed.isEmpty()) { "The editor committed without an observed local model" }
+                check(SpeakSettings.load(context) == config) { "Dictation settings changed during the paired editor audit" }
+                val exactOpening = committed == opening || committed.startsWith("$opening ")
+                val endingEdits = if (exactOpening) {
+                    wordEdits(fixture.reference.removePrefix("$opening "), committed.removePrefix(opening).trim())
+                } else null
+                Log.i("SeliaSpeakQA", "ending_editor_route fixture=${fixture.name} preview=${config.livePreview} " +
+                    "expected_ending=${fixture.language} final=${final?.model?.id} language=${final?.language} " +
+                    "batch_pcm_match=$exactBatchPcm committed=${committed.isNotEmpty()} opening_exact=$exactOpening " +
+                    "ending_edits=$endingEdits total_edits=${wordEdits(fixture.reference, committed)} " +
+                    "choices=${routes.joinToString(",") { "${it.model.id}/${it.language}" }}")
+            }
+        }
+
         suspend fun recordEnglishRouting() {
             check(!replayRoutingAudio) { "The English audit compares the same microphone samples" }
             val englishModel = config.routes.getValue("en")
@@ -3102,20 +3320,38 @@ class FloatingDictationPowerInstrumentedTest {
                 val noise = FloatArray(3 * rate) { (seed.nextFloat() * 2f - 1f) * 0.045f }
                 val cases = listOf(
                     Triple("english_quote_hold", quote + silence, LOOPBACK_ENGLISH_REFERENCE),
+                    Triple("english_quote_no_gap_noise", quote + noise, LOOPBACK_ENGLISH_REFERENCE),
                     Triple("english_quote_noise", quote + silence + noise, LOOPBACK_ENGLISH_REFERENCE),
                     Triple("english_quote_repeat_noise", quote + FloatArray(rate / 2) + quote + silence + noise,
                         "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"),
                 )
                 var rejectedNoiseRoute = false
                 check(DictationRecognition.observeFinalTailForTest == null)
+                val editorWrite = Regex("editor_update elapsed_ms=(\\d+) text=${Regex.escape(prefix)}(.+) ${Regex.escape(suffix)}")
                 DictationRecognition.observeFinalTailForTest = { _, _ -> }
                 try {
                     for ((name, audio, reference) in cases) {
+                        val referenceWords = reference.wordsOnly()
                         val since = System.currentTimeMillis()
+                        val started = SystemClock.elapsedRealtime()
                         record(name, audio, stopLabel, matches = { " country can do for you " in it },
-                            matchesFinal = { it.trim() == reference.wordsOnly() },
-                            routedReference = reference.wordsOnly(), diagnosePreview = true,
+                            matchesFinal = { it.trim() == referenceWords },
+                            routedReference = referenceWords, diagnosePreview = true,
                             routingLogAfterEnd = "final model=$englishModel language=en")
+                        if (auditEditorUpdates) {
+                            val expectedWords = referenceWords.count { it == ' ' } + 1
+                            val observedWords = withContext(Dispatchers.IO) {
+                                val log = automation.executeShellCommand("logcat -d -b main -v raw -s SeliaSpeakQA:I")
+                                ParcelFileDescriptor.AutoCloseInputStream(log).bufferedReader().use { reader ->
+                                    reader.lineSequence().mapNotNull(editorWrite::matchEntire)
+                                        .filter { it.groupValues[1].toLong() >= started }
+                                        .map { it.groupValues[2].wordsOnly() }
+                                        .filter(String::isNotEmpty).maxOfOrNull { it.count { char -> char == ' ' } + 1 }
+                                }
+                            }
+                            check(observedWords == expectedWords) { "$name editor wrote up to $observedWords words, expected $expectedWords" }
+                            Log.i("SeliaSpeakQA", "english_tail_writes fixture=$name max_words=$observedWords")
+                        }
                         if (tailAudit == "configured" && !rejectedNoiseRoute) {
                             rejectedNoiseRoute = automation.awaitRoutingLog(since, "late route rejected: no confirmed speech",
                                 required = false, timeoutMs = 800)
@@ -3250,18 +3486,22 @@ class FloatingDictationPowerInstrumentedTest {
                 val failWarmDetector = orukeetRecovery && auditArguments.getString("failWarmDetector") == "true"
                 val refuseDetection = AtomicBoolean()
                 val detectorRefused = CompletableDeferred<Unit>()
+                val preparedResult = AtomicReference<Boolean?>()
                 val observed = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 check(DictationRecognition.observeFinalTailForTest == null)
                 check(VoxLinguaDetector.observeScoresForTest == null)
-                DictationRecognition.observeBatchAudioForTest = { choice, captured -> observed.complete(choice to captured) }
-                if (auditEditorUpdates) DictationRecognition.observeFinalTailForTest = { _, _ -> }
-                if (failWarmDetector) VoxLinguaDetector.observeScoresForTest = { _, _, _ ->
-                    if (refuseDetection.getAndSet(false)) {
-                        detectorRefused.complete(Unit)
-                        error("Injected failure in the prepared language detector")
+                if (failWarmDetector) {
+                    check(VoiceAccessibilityService.orukeetWarmupForTest.compareAndSet(null, preparedResult::set))
+                    VoxLinguaDetector.observeScoresForTest = { _, _, _ ->
+                        if (refuseDetection.getAndSet(false)) {
+                            detectorRefused.complete(Unit)
+                            error("Injected failure in the prepared language detector")
+                        }
                     }
                 }
+                DictationRecognition.observeBatchAudioForTest = { choice, captured -> observed.complete(choice to captured) }
+                if (auditEditorUpdates) DictationRecognition.observeFinalTailForTest = { _, _ -> }
                 val logStart = System.currentTimeMillis()
                 try {
                     val fixture = when {
@@ -3285,7 +3525,10 @@ class FloatingDictationPowerInstrumentedTest {
                 } finally {
                     DictationRecognition.observeBatchAudioForTest = null
                     DictationRecognition.observeFinalTailForTest = null
-                    if (failWarmDetector) VoxLinguaDetector.observeScoresForTest = null
+                    if (failWarmDetector) {
+                        VoxLinguaDetector.observeScoresForTest = null
+                        VoiceAccessibilityService.orukeetWarmupForTest.set(null)
+                    }
                 }
                 val (choice, captured) = withTimeout(5_000) { observed.await() }
                 val pcm = publicFixturePcm16(mixed).normalizedPcm16()
@@ -3317,9 +3560,39 @@ class FloatingDictationPowerInstrumentedTest {
                     automation.awaitRoutingLog(logStart, "$model recovered blank transcript", matchPrefix = true)
                     if (failWarmDetector) {
                         check(detectorRefused.isCompleted)
-                        automation.awaitRoutingLog(logStart, "final detector language=en")
+                        check(preparedResult.get() == false) { "Stop must retry after the prepared detector fails" }
                     } else if (cancelWarmOrukeet) {
                         automation.awaitRoutingLog(logStart, "final VoxLingua with Orukeet open language=cs")
+                    } else if (orukeetRecovery) {
+                        val samples = captured.samples
+                        val bounds = checkNotNull(SpeechGate().findCapturedSpeechRange(samples))
+                        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                        val span = end - 2 * rate until end
+                        val liveEnding = ConfirmedLiveEnding("cs", span, samples.copyOfRange(span.first, span.last + 1))
+                        val english = checkNotNull(ModelCatalog.byId(checkNotNull(config.routes["en"])))
+                        val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
+                            requiresFinalLanguageCheck = true)
+                        val recognition = DictationRecognition(context)
+                        val repository = ModelRepository(context)
+                        DictationModelFiles({ repository.acquireVerified(it, invalidateOnMismatch = false) }).use { files ->
+                            suspend fun finish(ending: ConfirmedLiveEnding?): SessionRecognition =
+                                recognition.finish(config, preview.copy(confirmedLiveEnding = ending), false, samples, bounds,
+                                    verifyModel = { files.verify(it) }, detectLanguage = { "cs" }, previewLanguage = "en",
+                                    retireLiveCleanup = {})
+                            // Isolate the same final detector outcome with and without matching live evidence.
+                            val blank = finish(null)
+                            check(blank.choice == choice && checkNotNull(blank.result).text.isBlank())
+                            val recoveryStart = System.currentTimeMillis()
+                            val recovered = finish(liveEnding)
+                            val words = checkNotNull(recovered.result).text.wordsOnly()
+                            val edits = wordEdits(reference, words)
+                            check(recovered.choice == choice && words.isNotEmpty() && edits <= 5) {
+                                "Matching live evidence did not recover the Orukeet transcript: $edits edits"
+                            }
+                            automation.awaitRoutingLog(recoveryStart, "Orukeet recovered blank transcript", matchPrefix = true)
+                            Log.i("SeliaSpeakQA", "orukeet_matched_ending_recovery samples=${samples.size} " +
+                                "before=blank edits=$edits words=${reference.split(' ').size}")
+                        }
                     }
                 }
                 return
@@ -3333,27 +3606,122 @@ class FloatingDictationPowerInstrumentedTest {
             val requireFastConformerPausePreview = auditArguments.getString("requireFastConformerPausePreview") == "true"
             val orukeetPauseHandoff = auditArguments.getString("orukeetPauseHandoff") == "true"
             val requireWarmPause = auditArguments.getString("requireWarmOrukeetPause") == "true"
+            val interruptWarmup = auditArguments.getString("interruptOrukeetWarmup") == "true"
+            val forceWarmEmptyEnding = auditArguments.getString("forceWarmEmptyEnding") == "true"
             require(!requireWarmPause || orukeetPauseHandoff)
+            require(!(interruptWarmup && forceWarmEmptyEnding))
+            require(!interruptWarmup && !forceWarmEmptyEnding || requireWarmPause && requireFastConformerPausePreview && replayRoutingAudio)
+            class WarmupGate {
+                val entered = CompletableDeferred<Unit>()
+                val release = CountDownLatch(1)
+
+                fun beforeOpen() {
+                    check(entered.complete(Unit))
+                    check(release.await(15, TimeUnit.SECONDS)) { "Orukeet was not released after the editor action" }
+                }
+
+                suspend fun awaitOpen() { withTimeout(5_000) { entered.await() } }
+            }
             val fallback = if (orukeetPauseHandoff) ModelCatalog.ORUKEET_MODEL_ID else ModelCatalog.PARAKEET_V3_MODEL_ID
             check(SpeakSettings.automaticFallbackModel(config)?.id == fallback)
             val causalAudit = auditArguments.getString("parakeetCausalPreviewAudit") == "true"
             val cachedAudit = auditArguments.getString("parakeetCachedOpeningAudit") == "true"
             val seamAudit = auditArguments.getString("parakeetAcousticSeamAudit") == "true"
+            val replayAudit = auditArguments.getString("parakeetAcousticReplayAudit") == "true"
             val checkContinuousGuard = auditArguments.getString("zipformerContinuousGuard") == "true"
+            val warmContinuous = auditArguments.getString("warmContinuousParakeet")
             require(gapMs == null || gapMs in 0..1_000)
             require(!edge || gapMs == 0)
             require(!requireCzechFirstLive || !edge && !requireLiveBilingual)
             require(!causalAudit || edge && !replayRoutingAudio)
             require(!cachedAudit || causalAudit)
             require(!seamAudit || causalAudit)
+            require(!replayAudit || edge && !replayRoutingAudio && !causalAudit && fallback == ModelCatalog.PARAKEET_V3_MODEL_ID)
             require(!checkContinuousGuard || edge && auditEditorUpdates)
             require(!requireFastConformerPausePreview || !edge && !requireCzechFirstLive && !requireLiveBilingual && auditEditorUpdates)
+            require(warmContinuous == null || warmContinuous in setOf("timing", "cancel", "failure") &&
+                checkContinuousGuard && replayRoutingAudio && !orukeetPauseHandoff)
             val originalCzech = FloatArray(rate * 88 / 10) { source[it] * gain }
             val originalEnglish = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
             val trim = SpeechGate(paddingMs = 20)
             val czech = if (gapMs == null) originalCzech else trim.trim(originalCzech, rate)
             val english = if (gapMs == null) originalEnglish else trim.trim(originalEnglish, rate)
             val gap = FloatArray(rate * (gapMs ?: 1_000) / 1_000)
+            val compareCzechDecoder = auditArguments.getString("orukeetPauseDecoderAudit") == "true"
+            require(!compareCzechDecoder || auditArguments.getString("orukeetPauseCaptureAudit") == "true")
+            val freshPauseAudit = auditArguments.getString("orukeetPauseFreshAudit") == "true"
+            require(!freshPauseAudit || auditArguments.getString("orukeetPauseCaptureAudit") == "true" &&
+                !compareCzechDecoder && !replayRoutingAudio) { "The fresh pause audit uses the speaker and microphone" }
+            if (auditArguments.getString("orukeetPauseCaptureAudit") == "true") {
+                require(requireFastConformerPausePreview && orukeetPauseHandoff && gapMs == 1_000)
+                val samples = english + gap + czech + FloatArray(rate * 3 / 2)
+                val reference = "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
+                val expectedRoute = listOf(config.routes.getValue("en") to "en",
+                    config.routes.getValue("cs") to "cs", ModelCatalog.ORUKEET_MODEL_ID to null)
+                // The fresh audit repeats the mixed power fixture and its four verified models.
+                val freshModels = if (freshPauseAudit) {
+                    require(gain == CZECH_LOOPBACK_GAIN && config.routes["en"] == "zipformer-en-streaming" &&
+                        config.routes["cs"] == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID &&
+                        config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID) {
+                        "The fresh pause audit requires the power run's Zipformer, VoxLingua and FastConformer routes"
+                    }
+                    Log.i("SeliaSpeakQA", "orukeet_pause_fresh playback_ms=${publicFixturePcm16(samples).size * 1_000L / rate}")
+                    (expectedRoute.map { it.first } + ModelCatalog.VOXLINGUA_MODEL_ID).map { requireNotNull(ModelCatalog.byId(it)) }
+                } else null
+                val takes = if (replayRoutingAudio) 2 else if (compareCzechDecoder || freshModels != null) 6 else 4
+                var comparableTakes = 0
+                val unverifiedTakes = mutableListOf<Int>()
+                for (take in 0 until takes) {
+                    val fixture = "orukeet_pause_audit_${take + 1}"
+                    val stop = freshModels?.let(::OrukeetPauseStop)
+                    auditRoutedCzechEnding(context, take + 1, reference, replayModel = null,
+                        onCzechComparison = if (compareCzechDecoder) { { comparableTakes++ } } else null,
+                        onProductionReplay = if (stop != null) { words, clauses -> stop.replay = words to clauses } else null,
+                        alignPause = { audio -> alignedAcousticFixtureCut(samples, english.size + gap.size / 2, audio) }) { observe ->
+                        val choices = ConcurrentLinkedQueue<Pair<String, String?>>()
+                        check(DictationRecognition.observeRoutedRecognitionChoiceForTest == null)
+                        DictationRecognition.observeRoutedRecognitionChoiceForTest = { choice ->
+                            choices.add(choice.model.id to choice.language)
+                        }
+                        try {
+                            val editorTake: suspend () -> Unit = {
+                                record(fixture, samples, stopLabel, matches = { false },
+                                    matchesFinal = { words -> words.trim().startsWith("$LOOPBACK_ENGLISH_REFERENCE ") &&
+                                        wordEdits(reference, words.trim()) <= 2 }, previewExpected = false,
+                                    routedReference = reference,
+                                    onPreviewWords = if (stop != null) { words ->
+                                        stop.stopAt = SystemClock.elapsedRealtime()
+                                        stop.preview = words
+                                    } else null,
+                                    onCommittedWords = if (stop != null) { words ->
+                                        stop.committed = words
+                                        observe(words)
+                                    } else observe)
+                            }
+                            if (stop == null) editorTake() else observeOrukeetPauseStop(context, automation, stop, editorTake)
+                        } finally {
+                            DictationRecognition.observeRoutedRecognitionChoiceForTest = null
+                        }
+                        Log.i("SeliaSpeakQA", "orukeet_pause_capture round=${take + 1} route=$choices")
+                        if (choices.toList() != expectedRoute) routedMismatches += "${fixture}_route"
+                    }
+                    if (stop != null) {
+                        if (!auditOrukeetPauseStop(context, take + 1, reference, stop)) unverifiedTakes += take + 1
+                        // Report the first bad take after its diagnostics.
+                        if (routedMismatches.isNotEmpty() || unverifiedTakes.isNotEmpty()) break
+                    }
+                }
+                if (compareCzechDecoder) {
+                    Log.i("SeliaSpeakQA", "orukeet_pause_decoder comparable_takes=$comparableTakes total_takes=$takes")
+                    check(comparableTakes == takes) { "Incomplete Czech decoder audit: $comparableTakes of $takes takes were comparable" }
+                }
+                if (freshModels != null) {
+                    Log.i("SeliaSpeakQA", "orukeet_pause_fresh_result mismatches=$routedMismatches unverified_takes=$unverifiedTakes")
+                }
+                check(unverifiedTakes.isEmpty()) { "Takes $unverifiedTakes did not fully verify the four selected models" }
+                check(routedMismatches.isEmpty()) { "Mixed editor accuracy failed for $routedMismatches" }
+                return
+            }
             val missingLiveBilingual = mutableListOf<String>()
             val compareLive = requireLiveBilingual || requireCzechFirstLive || requireFastConformerPausePreview
             for (czechFirst in if (checkContinuousGuard || requireFastConformerPausePreview) listOf(false) else listOf(true, false)) {
@@ -3365,6 +3733,17 @@ class FloatingDictationPowerInstrumentedTest {
                     else "$LOOPBACK_ENGLISH_REFERENCE $czechReference"
                 val fixture = "parakeet_split_${if (czechFirst) "cs_en" else "en_cs"}"
                 val previewEdits = if (requireFastConformerPausePreview && replayRoutingAudio) 0 else 2
+                val preparedLog = "prepared model=$fallback language=null"
+                if (warmContinuous == "cancel") {
+                    record("${fixture}_cancel", samples, cancelLabel,
+                        matches = { it.trim() == LOOPBACK_ENGLISH_REFERENCE }, previewExpected = true,
+                        expectedPreviewWords = LOOPBACK_ENGLISH_REFERENCE, routingLogBeforeEnd = preparedLog)
+                    Log.i("SeliaSpeakQA", "prepared_parakeet_cancel original_editor_restored=true")
+                }
+                val failDetector = warmContinuous == "failure"
+                val failProbeAfter = AtomicInteger()
+                val failedProbe = AtomicBoolean()
+                val retriedRoute = AtomicBoolean()
                 var previewDeadline = 0L
                 val observePreview: ((String) -> Unit)? = if (expectBilingual || causalAudit || checkContinuousGuard) {
                     { words ->
@@ -3376,16 +3755,21 @@ class FloatingDictationPowerInstrumentedTest {
                         if (checkContinuousGuard && words != LOOPBACK_ENGLISH_REFERENCE) {
                             missingLiveBilingual += "incomplete_or_wrong_english_opening"
                         }
+                        if (failDetector) failProbeAfter.set(2)
                     }
                 } else null
                 val before = System.currentTimeMillis()
                 val capture = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 val finalDecodes = AtomicInteger()
                 val preparedResult = AtomicBoolean()
+                val stopGate = if (interruptWarmup) WarmupGate() else null
                 val endingRetrySpan = AtomicReference<IntRange?>()
                 val reusedLivePause = AtomicBoolean()
+                val forcedEmpty = AtomicReference<IntRange?>()
+                var committed: String? = null
                 val observePause = orukeetPauseHandoff && replayRoutingAudio
-                val observeFinal = causalAudit || checkContinuousGuard || requireFastConformerPausePreview
+                val observeFinal = causalAudit || checkContinuousGuard || requireFastConformerPausePreview || replayAudit
+                val observeWarmup = requireWarmPause || warmContinuous != null
                 val arrivals = ConcurrentLinkedQueue<Pair<Int, Long>>()
                 var received = 0
                 val observeChunk: (ShortArray) -> Unit = { chunk ->
@@ -3402,12 +3786,24 @@ class FloatingDictationPowerInstrumentedTest {
                         capture.complete(choice to speech)
                     }
                 }
-                if (requireWarmPause) {
+                if (observeWarmup) {
                     check(DictationRecognition.observeFinalTailForTest == null)
                     DictationRecognition.observeFinalTailForTest = { _, _ -> }
                     check(VoiceAccessibilityService.orukeetWarmupForTest.compareAndSet(null) { decoded ->
                         preparedResult.set(decoded)
+                        if (!decoded) stopGate?.beforeOpen()
                     })
+                }
+                if (failDetector) {
+                    check(VoxLinguaDetector.observeScoresForTest == null)
+                    check(DictationRecognition.observePreparedParakeetRetryForTest == null)
+                    DictationRecognition.observePreparedParakeetRetryForTest = { retriedRoute.set(true) }
+                    VoxLinguaDetector.observeScoresForTest = { _, _, _ ->
+                        if (failProbeAfter.get() > 0 && failProbeAfter.decrementAndGet() == 0) {
+                            failedProbe.set(true)
+                            error("Injected failure in the later prepared language check")
+                        }
+                    }
                 }
                 if (observePause) {
                     check(DictationRecognition.observeConfirmedPauseForTest == null)
@@ -3416,25 +3812,48 @@ class FloatingDictationPowerInstrumentedTest {
                         reusedLivePause.set(reusedLive)
                     }
                 }
+                if (forceWarmEmptyEnding) {
+                    check(LocalRecognizer.forceLastOrukeetClauseBlankForTest == null)
+                    LocalRecognizer.forceLastOrukeetClauseBlankForTest = { range -> forcedEmpty.compareAndSet(null, range) }
+                }
                 try {
                     record(fixture, samples, stopLabel,
                         matches = { false }, matchesFinal = {
                             if (edge || compareLive) wordEdits(reference, it.trim()) <= 2 else it.trim() == reference
                         }, previewExpected = false, routedReference = reference,
                         expectedPreviewWords = LOOPBACK_ENGLISH_REFERENCE.takeIf { !czechFirst && !expectBilingual && gapMs == null },
-                        onPreviewWords = observePreview)
+                        onPreviewWords = observePreview, routingLogBeforeEnd = preparedLog.takeIf { failDetector },
+                        awaitBeforeEnd = stopGate?.let { it::awaitOpen },
+                        awaitAfterEnd = stopGate?.let { gate -> {
+                            automation.awaitControl(processingLabel, timeoutMs = 5_000)
+                            Log.i("SeliaSpeakQA", "orukeet_warm_interruption action=stop processing_before_open=true")
+                            gate.release.countDown()
+                        } },
+                        onCommittedWords = if (replayAudit || forceWarmEmptyEnding) { words -> committed = words } else null)
                 } finally {
+                    stopGate?.release?.countDown()
                     if (causalAudit) {
                         VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(observeChunk, null)
                     }
                     if (observeFinal) {
                         DictationRecognition.observeBatchAudioForTest = null
                     }
-                    if (requireWarmPause) {
+                    if (observeWarmup) {
                         DictationRecognition.observeFinalTailForTest = null
                         VoiceAccessibilityService.orukeetWarmupForTest.set(null)
                     }
+                    if (failDetector) {
+                        VoxLinguaDetector.observeScoresForTest = null
+                        DictationRecognition.observePreparedParakeetRetryForTest = null
+                    }
                     if (observePause) DictationRecognition.observeConfirmedPauseForTest = null
+                    if (forceWarmEmptyEnding) LocalRecognizer.forceLastOrukeetClauseBlankForTest = null
+                }
+                if (replayAudit) {
+                    val (choice, speech) = withTimeout(5_000) { capture.await() }
+                    check(choice.model.id == ModelCatalog.PARAKEET_V3_MODEL_ID && choice.language == null)
+                    val cut = alignedAcousticFixtureCut(mixed, if (czechFirst) czech.size else english.size, speech.samples)
+                    auditParakeetCapture(context, fixture, choice, speech, reference, checkNotNull(committed), cut)
                 }
                 if (causalAudit) {
                     val (choice, speech) = withTimeout(5_000) { capture.await() }
@@ -3453,6 +3872,20 @@ class FloatingDictationPowerInstrumentedTest {
                             "The confirmed pause should retain its empty ending retry"
                         }
                     }
+                    if (forceWarmEmptyEnding) {
+                        assertWarmEndingRetry(context, automation, before, speech, forcedEmpty.get(), endingRetrySpan.get(),
+                            czechReference, committed)
+                    }
+                    if (warmContinuous != null) {
+                        check(finalDecodes.get() == 1) { "Expected one final recognition call" }
+                        check(preparedResult.get() == !failDetector) { "Unexpected use of the prepared Parakeet" }
+                        if (failDetector) {
+                            check(failedProbe.get()) { "The later prepared detector did not fail" }
+                            check(retriedRoute.get()) { "The failure did not reach the cold routing retry" }
+                        }
+                        Log.i("SeliaSpeakQA", "continuous_parakeet prepared=${preparedResult.get()} " +
+                            "cold_retry=${failedProbe.get()} final_calls=${finalDecodes.get()}")
+                    }
                     if (requireFastConformerPausePreview && replayRoutingAudio) {
                         val pcm = publicFixturePcm16(samples).normalizedPcm16()
                         check(pcm.size <= speech.samples.size && pcm.indices.all { pcm[it] == speech.samples[it] })
@@ -3462,23 +3895,64 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                 } else if (routedMismatches.isEmpty()) {
                     val recoveredEdge = "Parakeet recovered ${if (czechFirst) "ending" else "opening"}"
-                    val evidence = if (edge) recoveredEdge else "Parakeet language pause"
+                    val acousticEdge = edge && !replayRoutingAudio
+                    val evidence = when {
+                        acousticEdge -> {
+                            val opening = if (czechFirst) "cs" else "en"
+                            val ending = if (czechFirst) "en" else "cs"
+                            "Parakeet language edges before=$opening after=$ending"
+                        }
+                        edge -> recoveredEdge
+                        else -> "Parakeet language pause"
+                    }
                     automation.awaitRoutingLog(before, evidence, matchPrefix = true,
                         alternative = recoveredEdge.takeIf { compareLive && !edge })
-                    automation.awaitRoutingLog(before, "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID}", matchPrefix = true)
+                    val model = "final model=${ModelCatalog.PARAKEET_V3_MODEL_ID}"
+                    if (acousticEdge) automation.awaitRoutingLog(before, "$model language=null")
+                    else automation.awaitRoutingLog(before, model, matchPrefix = true)
                 }
                 if ((czechFirst && requireCzechFirstLive || requireFastConformerPausePreview) && missingLiveBilingual.isEmpty()) {
                     val warming = CompletableDeferred<Unit>()
+                    val cancelGate = if (interruptWarmup) WarmupGate() else null
+                    val cancelledDecodes = AtomicInteger()
+                    val cancellationLogStart = if (cancelGate != null) System.currentTimeMillis() else 0L
                     if (requireWarmPause) check(VoiceAccessibilityService.orukeetWarmupForTest.compareAndSet(null) { decoded ->
-                        if (!decoded) warming.complete(Unit)
+                        if (!decoded) {
+                            warming.complete(Unit)
+                            cancelGate?.beforeOpen()
+                        }
                     })
+                    if (cancelGate != null) {
+                        check(DictationRecognition.observeBatchAudioForTest == null)
+                        DictationRecognition.observeBatchAudioForTest = { _, _ -> cancelledDecodes.incrementAndGet() }
+                    }
                     try {
                         record("${fixture}_cancel", samples, cancelLabel,
                             matches = { wordEdits(reference, it.trim()) <= previewEdits }, previewExpected = true,
                             onPreviewWords = { check(wordEdits(reference, it) <= previewEdits) },
-                            awaitBeforeEnd = if (requireWarmPause) { { withTimeout(5_000) { warming.await() } } } else null)
+                            awaitAfterEnd = cancelGate?.let { gate -> {
+                                withTimeout(5_000) {
+                                    while (automation.windows.focusedTestEditor(context.packageName)?.let(::restored) != true) {
+                                        delay(100)
+                                    }
+                                }
+                                Log.i("SeliaSpeakQA", "orukeet_warm_interruption action=cancel editor_restored_before_open=true")
+                                gate.release.countDown()
+                            } },
+                            awaitBeforeEnd = cancelGate?.let { it::awaitOpen }
+                                ?: if (requireWarmPause) { { withTimeout(5_000) { warming.await() } } } else null)
                     } finally {
+                        cancelGate?.release?.countDown()
                         if (requireWarmPause) VoiceAccessibilityService.orukeetWarmupForTest.set(null)
+                        if (cancelGate != null) DictationRecognition.observeBatchAudioForTest = null
+                    }
+                    check(cancelledDecodes.get() == 0) { "A cancelled recording continued into final decoding" }
+                    if (cancelGate != null) {
+                        check(!automation.awaitRoutingLog(cancellationLogStart,
+                            "opening model=$fallback after live language change", timeoutMs = 500, required = false)) {
+                            "The cancelled recording entered the Orukeet open"
+                        }
+                        Log.i("SeliaSpeakQA", "orukeet_warm_interruption action=cancel open_skipped=true")
                     }
                     Log.i("SeliaSpeakQA", "parakeet_bilingual_cancel original_text_and_caret=true")
                 }
@@ -3506,6 +3980,10 @@ class FloatingDictationPowerInstrumentedTest {
                     }
                 }
                 Log.i("SeliaSpeakQA", "parakeet_edge_control_cs identical_pcm_and_words=true undo_restored=true")
+                if (replayAudit) {
+                    auditParakeetCapture(context, "parakeet_edge_control_cs", choice, captured, czechReference,
+                        checkNotNull(committed))
+                }
                 record("parakeet_edge_control_en", english, stopLabel, matches = { false },
                     matchesFinal = { wordEdits(LOOPBACK_ENGLISH_REFERENCE, it.trim()) <= 2 }, previewExpected = false,
                     routedReference = LOOPBACK_ENGLISH_REFERENCE,
@@ -3541,7 +4019,26 @@ class FloatingDictationPowerInstrumentedTest {
         }
 
         suspend fun recordCorpus() {
-            val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark"))
+            if (auditArguments.getString("routedEnglishFinalLongControl") == "true") {
+                require(englishFinal != null && replayRoutingAudio)
+                val rate = AudioCapture.SAMPLE_RATE
+                val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val reference = "$LOOPBACK_ENGLISH_REFERENCE $LOOPBACK_ENGLISH_REFERENCE"
+                val finalModel = if (englishFinal == "parakeet") ModelCatalog.PARAKEET_V2_MODEL_ID
+                    else config.routes.getValue("en")
+                record("english_final_long", quote + FloatArray(rate / 2) + quote + FloatArray(rate * 2),
+                    stopLabel, matches = String::isNotBlank, previewExpected = false, routedReference = reference,
+                    routingLogAfterEnd = "final model=$finalModel language=en",
+                    onPreviewWords = { check(it.isNotBlank()) { "No English text was visible before Stop" } },
+                    onCommittedWords = { Log.i("SeliaSpeakQA", "public_fixture_text fixture=english_final_long text=$it") })
+                record("english_silence", FloatArray(rate * 4), stopLabel, matches = { false },
+                    previewExpected = false, expectNoText = true)
+                check(routedMismatches.isEmpty()) { "The English final model did not commit: $routedMismatches" }
+                return
+            }
+            val shortCorpus = auditArguments.getString("routedShortCorpus") == "true"
+            val cases = if (shortCorpus) loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing"))
+                else loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark"))
             val alternating = cases.filter { it.language == "en" }.zip(cases.filter { it.language == "cs" })
             val ordered = alternating.flatMap { (english, czech) -> listOf(english, czech) }
             val requested = auditArguments.getString("routedCorpusFixtures")?.split(',')
@@ -3561,7 +4058,10 @@ class FloatingDictationPowerInstrumentedTest {
                 require(peak > 0f)
                 val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
                 val audio = FloatArray(case.samples.size) { case.samples[it] * gain }
+                val playback = if (englishFinal != null) audio + FloatArray(AudioCapture.SAMPLE_RATE * 2) else audio
                 val model = config.routes.getValue(case.language)
+                val finalModel = if (englishFinal == "parakeet" && case.language == "en") ModelCatalog.PARAKEET_V2_MODEL_ID
+                    else model
                 if (cancelPreparedParakeet && index == 0) {
                     record("prepared_parakeet_cancel", audio, cancelLabel, matches = String::isNotBlank, previewExpected = false,
                         routingLogBeforeEnd = "prepared model=$model language=${case.language}")
@@ -3574,10 +4074,13 @@ class FloatingDictationPowerInstrumentedTest {
                     DictationRecognition.observeBatchAudioForTest = { choice, speech -> captured.complete(choice to speech) }
                 }
                 try {
-                    record(case.name, audio, stopLabel, matches = String::isNotBlank, previewExpected = false,
+                    record(case.name, playback, stopLabel, matches = String::isNotBlank, previewExpected = false,
                         routedReference = case.reference.joinToString(" "),
-                        routingLogAfterEnd = "final model=$model language=${case.language}",
-                        onCommittedWords = if (captured == null) null else { words -> committed = words })
+                        routingLogAfterEnd = "final model=$finalModel language=${case.language}",
+                        onCommittedWords = if (shortCorpus || captured != null) { words ->
+                            committed = words
+                            if (shortCorpus) Log.i("SeliaSpeakQA", "public_fixture_text fixture=${case.name} text=$words")
+                        } else null)
                 } finally {
                     if (captured != null) DictationRecognition.observeBatchAudioForTest = null
                 }
@@ -3928,6 +4431,57 @@ class FloatingDictationPowerInstrumentedTest {
         }
 
         suspend fun recordReverseHandoff() {
+            if (auditArguments.getString("reverseShortPowerFixture") == "true") {
+                val rate = AudioCapture.SAMPLE_RATE
+                val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+                val czech = FloatArray(rate * 88 / 10) { source[it] * CZECH_LOOPBACK_GAIN }
+                val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+                val trim = SpeechGate(paddingMs = 20)
+                val playback = trim.trim(czech, rate) + FloatArray(rate) + trim.trim(english, rate) +
+                    FloatArray(rate * 3 / 2)
+                val reference = "${CZECH_REFERENCE.wordsOnly()} $LOOPBACK_ENGLISH_REFERENCE"
+                val batch = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+                val clauses = ConcurrentLinkedQueue<Pair<IntRange, Boolean>>()
+                var committed: String? = null
+                check(DictationRecognition.observeBatchAudioForTest == null && LocalRecognizer.observeOrukeetClauseForTest == null)
+                DictationRecognition.observeBatchAudioForTest = { choice, captured -> batch.complete(choice to captured) }
+                LocalRecognizer.observeOrukeetClauseForTest = { range, blank -> clauses.add(range to blank) }
+                try {
+                    record(
+                        "cs_en_short", playback, stopLabel, matches = { false },
+                        matchesFinal = { words ->
+                            words.trimEnd().endsWith(" $LOOPBACK_ENGLISH_REFERENCE") &&
+                                wordEdits(reference, words.trim()) <= 2
+                        },
+                        previewExpected = false, routedReference = reference,
+                        onPreviewWords = { Log.i("SeliaSpeakQA", "reverse_short_preview text=$it") },
+                        onCommittedWords = {
+                            committed = it
+                            Log.i("SeliaSpeakQA", "reverse_short_commit text=$it")
+                        },
+                    )
+                } finally {
+                    LocalRecognizer.observeOrukeetClauseForTest = null
+                    DictationRecognition.observeBatchAudioForTest = null
+                }
+                val (choice, captured) = withTimeout(5_000) { batch.await() }
+                Log.i("SeliaSpeakQA", "reverse_short_stop live_preview=${config.livePreview} " +
+                    "microphone=${!replayRoutingAudio} model=${choice.model.id} language=${choice.language} " +
+                    "editor_restored=true samples=${captured.samples.size} clauses=$clauses")
+                check(choice.model.id == ModelCatalog.ORUKEET_MODEL_ID && choice.language == null) {
+                    "The final Czech to English route was $choice"
+                }
+                val replay = DictationModelFiles(ModelRepository(context)::acquireVerified).use { models ->
+                    DictationRecognition(context).recognizeBatch(choice, models::verify) { captured }.result?.text?.wordsOnly()
+                }
+                val matchesEditor = replay == checkNotNull(committed)
+                Log.i("SeliaSpeakQA", "reverse_short_replay matches_editor=$matchesEditor text=$replay")
+                check(matchesEditor) { "Orukeet replay did not reproduce the editor text" }
+                check(routedMismatches.isEmpty()) {
+                    "The short Czech to English recording exceeded two word edits or changed the English ending"
+                }
+                return
+            }
             if (auditArguments.getString("lateHandoffWithoutPreview") == "true" ||
                 auditArguments.getString("earlyHandoffWithoutPreview") == "true" ||
                 auditArguments.getString("tailRetryWithoutPreview") == "true" ||
@@ -4581,39 +5135,13 @@ class FloatingDictationPowerInstrumentedTest {
             } else if (streamingBilingual) {
                 recordStreamingBilingual()
             } else if (continuousBilingual) {
-                val (english, czech) = continuousBilingualFixtures(context)
-                val expectedChoice = RecognitionChoice(checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID)), null)
-                for (czechFirst in listOf(false, true)) {
-                    val order = if (czechFirst) "cs_en" else "en_cs"
-                    val playback = if (czechFirst) czech + english else english + czech
-                    val reference = (if (czechFirst) "$CZECH_REFERENCE $ENGLISH_REFERENCE"
-                        else "$ENGLISH_REFERENCE $CZECH_REFERENCE").wordsOnly()
-                    val capture = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
-                    var committed = ""
-                    check(DictationRecognition.observeBatchAudioForTest == null)
-                    DictationRecognition.observeBatchAudioForTest = { choice, audio -> capture.complete(choice to audio) }
-                    try {
-                        record("continuous_$order", playback, stopLabel,
-                            matches = { " country " in it || " kácení " in it || " rozhodnutí " in it },
-                            matchesFinal = { words ->
-                                val englishStart = words.indexOf(" ask not what ")
-                                val czechStart = words.indexOf(" kácení bylo ")
-                                englishStart >= 0 && czechStart >= 0 && (czechStart < englishStart) == czechFirst &&
-                                    wordEdits(reference, words.trim()) <= 3
-                            },
-                            routedReference = reference, onCommittedWords = { committed = it })
-                    } finally {
-                        DictationRecognition.observeBatchAudioForTest = null
-                    }
-                    val (choice, audio) = withTimeout(5_000) { capture.await() }
-                    check(choice == expectedChoice)
-                    auditContinuousBilingual(context, choice, audio, playback, reference, committed, order, !replayRoutingAudio)
-                }
-                check(routedMismatches.isEmpty()) { "Continuous bilingual transcription failed for $routedMismatches" }
+                recordContinuousBilingual()
             } else if (englishRoutingEditor) {
                 recordEnglishRouting()
             } else if (parakeetSplit) {
                 recordParakeetBilingual()
+            } else if (capturedEndings != null) {
+                recordCapturedEndings(capturedEndings)
             } else if (reverseRouteChange) {
                 recordReverseHandoff()
             } else if (lateLanguageChange) {
@@ -4784,6 +5312,113 @@ class FloatingDictationPowerInstrumentedTest {
             } finally {
                 serviceInfo.flags = previousFlags
                 automation.serviceInfo = serviceInfo
+            }
+        }
+    }
+
+    private suspend fun auditParakeetCapture(
+        context: Context, fixture: String, choice: RecognitionChoice, speech: CapturedSpeech, reference: String, committed: String,
+        alignedCut: Int? = null,
+    ) {
+        val recognition = DictationRecognition(context)
+        val ordinary = speech.bounds.audio
+        val caller = coroutineContext
+        val span = if (speech.bounds.ordinaryOnset && ordinary.first == speech.bounds.routingStart) {
+            parakeetV3DecodeSpan(context.assets, speech.samples, ordinary, caller::ensureActive)
+        } else ordinary
+        fun report(mode: String, words: String) {
+            Log.i("SeliaSpeakQA", "parakeet_capture_replay fixture=$fixture mode=$mode captured=${speech.samples.size} " +
+                "ordinary=$ordinary v3_span=$span edits=${wordEdits(reference, words)} " +
+                "matches_editor=${committed == words} text=$words")
+        }
+        DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+            recognition.nativeWork.withLock {
+                files.verify(choice.model)
+                recognition.openSpeechModel(choice).use { engine ->
+                    val edge = choice.language == null
+                    if (edge) {
+                        val rate = AudioCapture.SAMPLE_RATE
+                        val bounds = speech.bounds
+                        val end = minOf(ordinary.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                        val gate = SpeechGate()
+                        val pause = gate.languagePauseMidpoint(speech.samples, rate,
+                            ordinary.first + 2 * rate until end - 2 * rate, caller::ensureActive)
+                        if (pause != null) {
+                            val localStart = maxOf(ordinary.first, pause - 3 * rate)
+                            val localSpeech = gate.findSpeechRange(speech.samples, rate, startInclusive = localStart,
+                                endExclusive = pause, checkpoint = caller::ensureActive)
+                            val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+                            files.verify(detector)
+                            val (before, after) = engine.withVoxLinguaDetector(detector) { detect ->
+                                check(VoxLinguaDetector.observeScoresForTest == null)
+                                var scores = ""
+                                VoxLinguaDetector.observeScoresForTest = { labels, values, _ ->
+                                    scores = "en=${values[labels.indexOf("en")]} cs=${values[labels.indexOf("cs")]} best=${values.max()}"
+                                }
+                                try {
+                                    val before = listOf(6, 4, 3, 2).associateWith { seconds ->
+                                        val label = detect(speech.samples.copyOfRange(maxOf(ordinary.first, pause - seconds * rate), pause))
+                                        Log.i("SeliaSpeakQA", "parakeet_editor_pause_score fixture=$fixture window=before_$seconds label=$label $scores")
+                                        label
+                                    }
+                                    val after = detect(speech.samples.copyOfRange(pause, minOf(end, pause + 6 * rate)))
+                                    Log.i("SeliaSpeakQA", "parakeet_pause_audit fixture=$fixture aligned=$alignedCut " +
+                                        "pause=$pause before=$before after=$after before_speech_samples=${localSpeech?.routingSamples}")
+                                    before to after
+                                } finally {
+                                    VoxLinguaDetector.observeScoresForTest = null
+                                }
+                            }
+                            if (edge && before[6] != after && after != null && before[3] == after) {
+                                val legacy = transcribeRoutedAudio(span, pause) { range ->
+                                    engine.transcribe(speech.samples, splitOrukeetAtPauses = true, span = range)
+                                }
+                                report("v3_pause_$pause", legacy.text.wordsOnly())
+                            }
+                        }
+                    }
+                    val words = engine.transcribe(speech.samples, splitOrukeetAtPauses = true, span = span,
+                        recoverParakeetEdge = edge).text.wordsOnly()
+                    report("v3_span", words)
+                    if (span != ordinary) {
+                        report("v3_ordinary", engine.transcribe(speech.samples, splitOrukeetAtPauses = true, span = ordinary,
+                            recoverParakeetEdge = edge).text.wordsOnly())
+                    }
+                    if (choice.language == "cs" && span != speech.samples.indices) {
+                        if (span.first > 0) report("v3_capture_lead", engine.transcribe(speech.samples,
+                            splitOrukeetAtPauses = true, span = 0..span.last).text.wordsOnly())
+                        if (span.last < speech.samples.lastIndex) report("v3_capture_tail", engine.transcribe(speech.samples,
+                            splitOrukeetAtPauses = true, span = span.first..speech.samples.lastIndex).text.wordsOnly())
+                        report("v3_full_capture", engine.transcribe(speech.samples, splitOrukeetAtPauses = true).text.wordsOnly())
+                        val padded = FloatArray(speech.samples.size)
+                        speech.samples.copyInto(padded, span.first, span.first, span.last + 1)
+                        report("v3_zero_surround", engine.transcribe(padded, splitOrukeetAtPauses = true).text.wordsOnly())
+                    }
+                    if (edge) {
+                        if (wordEdits(reference, words) > 2) {
+                            report("v3_no_edge_recovery", engine.transcribe(speech.samples,
+                                splitOrukeetAtPauses = true, span = span).text.wordsOnly())
+                            if (span != speech.samples.indices) report("v3_full_capture", engine.transcribe(speech.samples,
+                                splitOrukeetAtPauses = true, recoverParakeetEdge = true).text.wordsOnly())
+                        }
+                        if (alignedCut != null && alignedCut > span.first && alignedCut <= span.last) {
+                            val opening = engine.transcribe(speech.samples, splitOrukeetAtPauses = true,
+                                span = span.first until alignedCut).text.wordsOnly()
+                            val ending = engine.transcribe(speech.samples, splitOrukeetAtPauses = true,
+                                span = alignedCut..span.last).text.wordsOnly()
+                            report("v3_aligned_cut_$alignedCut", "$opening $ending".trim())
+                        } else {
+                            Log.i("SeliaSpeakQA", "parakeet_capture_replay fixture=$fixture mode=alignment_unavailable")
+                        }
+                    }
+                }
+            }
+            val alternatives = listOfNotNull(ModelCatalog.ORUKEET_MODEL_ID,
+                ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID.takeIf { choice.language == "cs" })
+            for (id in alternatives) {
+                val alternative = RecognitionChoice(checkNotNull(ModelCatalog.byId(id)), choice.language)
+                val replay = recognition.recognizeBatch(alternative, files::verify) { speech }
+                report(id, checkNotNull(replay.result).text.wordsOnly())
             }
         }
     }
@@ -5019,11 +5654,164 @@ class FloatingDictationPowerInstrumentedTest {
         }
     }
 
+    private class OrukeetPauseStop(val models: List<ModelSpec>) {
+        val verifications = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+        val finalDecodes = AtomicInteger()
+        val speech = AtomicReference<CapturedSpeech?>()
+        // Each clause keeps the number of final decodes that had started before it.
+        val clauses = ConcurrentLinkedQueue<Triple<Int, IntRange, Boolean>>()
+        val pauses = ConcurrentLinkedQueue<Triple<Int, IntRange?, Boolean>>()
+        val prepared = ConcurrentLinkedQueue<Boolean>()
+        @Volatile var started = 0L
+        @Volatile var stopAt = 0L
+        @Volatile var emptyEndingRecovered = false
+        @Volatile var preview: String? = null
+        @Volatile var committed: String? = null
+        @Volatile var replay: Pair<String, List<Pair<IntRange, Boolean>>>? = null
+    }
+
+    // Repeat the power benchmark's first file checks and keep every observation in memory.
+    private suspend fun observeOrukeetPauseStop(
+        context: Context, automation: UiAutomation, stop: OrukeetPauseStop, record: suspend () -> Unit,
+    ) {
+        val repository = ModelRepository(context)
+        (stop.models + ModelCatalog.formatter).forEach(repository::forgetRecentVerificationForTest)
+        val since = System.currentTimeMillis()
+        check(ModelRepository.observeVerificationForTest == null)
+        ModelRepository.observeVerificationForTest = { spec, reused ->
+            stop.verifications.putIfAbsent(spec.id, reused to SystemClock.elapsedRealtime())
+        }
+        try {
+            observeOrukeetPauseDecode(stop, record)
+        } finally {
+            ModelRepository.observeVerificationForTest = null
+        }
+        // Read the route log before the replays add more lines to the ring buffer.
+        stop.emptyEndingRecovered = automation.awaitRoutingLog(since,
+            "recovered empty ending model=${ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID}", timeoutMs = 800, required = false)
+    }
+
+    private suspend fun observeOrukeetPauseDecode(stop: OrukeetPauseStop, record: suspend () -> Unit) {
+        check(LocalRecognizer.observeOrukeetClauseForTest == null && DictationRecognition.observeConfirmedPauseForTest == null)
+        check(VoiceAccessibilityService.orukeetWarmupForTest.compareAndSet(null) { decoded -> stop.prepared.add(decoded) })
+        val batch = DictationRecognition.observeBatchAudioForTest
+        stop.started = SystemClock.elapsedRealtime()
+        DictationRecognition.observeBatchAudioForTest = { choice, speech ->
+            stop.speech.set(speech)
+            stop.finalDecodes.incrementAndGet()
+            batch?.invoke(choice, speech)
+        }
+        LocalRecognizer.observeOrukeetClauseForTest = { range, blank ->
+            stop.clauses.add(Triple(stop.finalDecodes.get(), range, blank))
+        }
+        DictationRecognition.observeConfirmedPauseForTest = { pause, retry, live -> stop.pauses.add(Triple(pause, retry, live)) }
+        try {
+            record()
+        } finally {
+            LocalRecognizer.observeOrukeetClauseForTest = null
+            DictationRecognition.observeConfirmedPauseForTest = null
+            DictationRecognition.observeBatchAudioForTest = batch
+            VoiceAccessibilityService.orukeetWarmupForTest.set(null)
+        }
+    }
+
+    private suspend fun replayOrukeetPauseStop(context: Context, stop: OrukeetPauseStop) {
+        val speech = checkNotNull(stop.speech.get()) { "Mixed Stop did not capture the final audio" }
+        val model = stop.models.single { it.id == ModelCatalog.ORUKEET_MODEL_ID }
+        val clauses = mutableListOf<Pair<IntRange, Boolean>>()
+        val words = checkNotNull(ModelRepository(context).acquireVerified(model)).use {
+            LocalRecognizer(context, model, null).use { recognizer ->
+                check(LocalRecognizer.observeOrukeetClauseForTest == null)
+                LocalRecognizer.observeOrukeetClauseForTest = { range, blank -> clauses.add(range to blank) }
+                try {
+                    recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true,
+                        span = orukeetDecodeSpan(speech)).text.wordsOnly()
+                } finally {
+                    LocalRecognizer.observeOrukeetClauseForTest = null
+                }
+            }
+        }
+        stop.replay = words to clauses
+    }
+
+    // Uses production's own clauses and pause. A fixture alignment is not treated as the Czech boundary.
+    private suspend fun auditOrukeetPauseStop(context: Context, round: Int, reference: String, stop: OrukeetPauseStop): Boolean {
+        val checks = stop.verifications.toMap()
+        // Like the power benchmark, each selected model must be checked from its files.
+        val fullyVerified = stop.models.all { checks[it.id]?.first == false } && checks[ModelCatalog.formatter.id]?.first != true
+        val verified = checks.entries.joinToString(",") { (id, result) ->
+            "$id:${if (result.first) "reused" else "miss"}@${result.second - stop.started}ms"
+        }
+        val missing = stop.models.map { it.id }.filter { it !in checks }
+        val decodes = stop.finalDecodes.get()
+        val clauses = stop.clauses.toList()
+        val stopClauses = clauses.filter { decodes > 0 && it.first == decodes }.map { it.second to it.third }
+        fun clause(range: IntRange, blank: Boolean) = "${range.first}-${range.last + 1}${if (blank) ":blank" else ""}"
+        val allClauses = clauses.joinToString(",", "[", "]") { (decode, range, blank) -> "$decode:${clause(range, blank)}" }
+        val pauses = stop.pauses.joinToString(",", "[", "]") { (at, span, live) ->
+            "$at:retry=${span?.let { clause(it, blank = false) }}:live=$live"
+        }
+        val (pauseAt, retry, _) = stop.pauses.lastOrNull() ?: Triple(null, null, null)
+        val ending = stopClauses.lastOrNull()
+        // Production retries a blank last clause after earlier words when it matches the confirmed ending.
+        val endingRetryEligible = ending != null && retry != null && ending.second &&
+            stopClauses.dropLast(1).any { !it.second } && ending.first.last == retry.last &&
+            (ending.first.first == retry.first || ending.first.first == pauseAt)
+        val opening = "$LOOPBACK_ENGLISH_REFERENCE "
+        val committed = stop.committed.orEmpty()
+        val preview = stop.preview.orEmpty().wordsOnly()
+        val replay = stop.replay
+        Log.i("SeliaSpeakQA", "orukeet_pause_fresh round=$round full_verification=$fullyVerified verified=$verified " +
+            "missing=$missing stop_ms=${stop.stopAt - stop.started} prepared=${stop.prepared.toList()} " +
+            "final_decodes=$decodes all_clauses=$allClauses " +
+            "stop_clauses=${stopClauses.joinToString(",", "[", "]") { (range, blank) -> clause(range, blank) }} " +
+            "pauses=$pauses ending_retry_eligible=$endingRetryEligible empty_ending_recovered=${stop.emptyEndingRecovered} " +
+            "replay_same_as_editor=${replay?.let { it.first == committed }} " +
+            "replay_clauses_match_stop=${replay?.let { it.second == stopClauses }} " +
+            "preview_edits=${wordEdits(reference, preview)} final_edits=${wordEdits(reference, committed)}")
+        Log.i("SeliaSpeakQA", "orukeet_pause_fresh round=$round preview_text=$preview final_text=$committed")
+        val speech = stop.speech.get()
+        val ranges = stopClauses.map { it.first }
+        val (source, czech) = when {
+            speech == null -> "no_final_audio" to null
+            ranges.size >= 2 && pauseAt != null ->
+                "stop_clause_nearest_pause" to (ranges.drop(1).minBy { abs(it.first - pauseAt) }.first..ranges.last().last)
+            ranges.size == 2 -> "stop_second_clause" to ranges[1]
+            ranges.size == 1 && pauseAt != null && pauseAt in ranges[0] ->
+                "one_clause_from_confirmed_pause" to (pauseAt..ranges[0].last)
+            ranges.isEmpty() -> "no_stop_clause" to null
+            ranges.size == 1 -> "one_clause_without_pause" to null
+            else -> "several_clauses_without_pause" to null
+        }
+        val czechReference = reference.removePrefix(opening)
+        val editorCzech = committed.removePrefix(opening)
+        Log.i("SeliaSpeakQA", "orukeet_pause_fresh_czech round=$round source=$source " +
+            "range=${czech?.let { "${it.first}-${it.last + 1}" } ?: "unresolved"} pause=$pauseAt " +
+            "english_opening_exact=${committed.startsWith(opening)} editor_cs_edits=${wordEdits(czechReference, editorCzech)}")
+        if (speech != null && czech != null) {
+            val repository = ModelRepository(context)
+            for ((id, language) in listOf(ModelCatalog.ORUKEET_MODEL_ID to null, ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID to "cs")) {
+                val model = checkNotNull(ModelCatalog.byId(id))
+                val words = checkNotNull(repository.acquireVerified(model)).use {
+                    LocalRecognizer(context, model, language).use { recognizer ->
+                        recognizer.transcribe(speech.samples, splitOrukeetAtPauses = false, span = czech).text.wordsOnly()
+                    }
+                }
+                Log.i("SeliaSpeakQA", "orukeet_pause_fresh_czech round=$round model=$id source=$source " +
+                    "cs_edits=${wordEdits(czechReference, words)} same_as_editor_czech=${words == editorCzech} text=$words")
+            }
+        }
+        return fullyVerified
+    }
+
     private suspend fun auditRoutedCzechEnding(
         context: Context,
         round: Int,
         reference: String,
         replayModel: ModelSpec?,
+        alignPause: ((FloatArray) -> Int?)? = null,
+        onCzechComparison: (() -> Unit)? = null,
+        onProductionReplay: ((String, List<Pair<IntRange, Boolean>>) -> Unit)? = null,
         record: suspend ((String) -> Unit) -> Unit,
     ) {
         val input = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
@@ -5044,8 +5832,9 @@ class FloatingDictationPowerInstrumentedTest {
         val committedWords = withTimeout(5_000) { committed.await() }
         val mixed = choice.language == null && choice.model.id == ModelCatalog.ORUKEET_MODEL_ID
         check(!choice.model.streaming && (choice.language == "cs" || mixed))
+        check(alignPause == null || mixed) { "The pause audit requires the mixed Orukeet route" }
         val ending = reference.split(' ').takeLast(2).joinToString(" ")
-        if (mixed && round > 1 && committedWords.endsWith(" $ending")) {
+        if (alignPause == null && mixed && round > 1 && committedWords.endsWith(" $ending")) {
             recordFailure?.let { throw it }
             return
         }
@@ -5088,8 +5877,26 @@ class FloatingDictationPowerInstrumentedTest {
             }
         }
         val repository = ModelRepository(context)
+        val compareCzechDecoder = onCzechComparison != null
+        val czechReference = reference.removePrefix("$LOOPBACK_ENGLISH_REFERENCE ")
+        val editorCzech = committedWords.removePrefix("$LOOPBACK_ENGLISH_REFERENCE ")
+        var czechSpans = emptyList<Pair<String, IntRange>>()
+        var skippedComparison: String? = null
+        suspend fun scoreCzechClauses(model: ModelSpec, recognizer: LocalRecognizer) {
+            for ((variant, range) in czechSpans) {
+                val words = recognizer.transcribe(pcm, splitOrukeetAtPauses = false, span = range).text.wordsOnly()
+                Log.i("SeliaSpeakQA", "orukeet_pause_decoder round=$round model=${model.id} span=$variant " +
+                    "first=${range.first} end=${range.last + 1} cs_edits=${wordEdits(czechReference, words)} " +
+                    "same_as_editor_czech=${words == editorCzech} " +
+                    "last_word_matches=${words.substringAfterLast(' ') == czechReference.substringAfterLast(' ')}")
+                if (model == choice.model && variant == "clause") {
+                    check(words == editorCzech) { "A separate Orukeet decode must reproduce the Czech clause" }
+                }
+            }
+        }
         for (model in listOfNotNull(choice.model, replayModel)) {
             val inputs = when {
+                compareCzechDecoder -> candidates.take(1)
                 model == choice.model -> candidates
                 model.id == ModelCatalog.ORUKEET_MODEL_ID -> listOf(
                     Triple("alternate_model", pcm, span),
@@ -5105,11 +5912,21 @@ class FloatingDictationPowerInstrumentedTest {
                         val tolerateClicks = name != "strict_pauses"
                         var decodes = 0
                         var recovery = "none"
-                        val words = recognizer.transcribe(samples, splitOrukeetAtPauses = split,
-                            tolerateOrukeetClicks = tolerateClicks, recoverOrukeetOmissions = split && !name.endsWith("no_recovery"),
-                            span = range,
-                            onOrukeetRecoveryForTest = { recovery = it }, onDecodeForTest = { decodes++ }).text.wordsOnly()
-                        val segments = if (split && model.id == ModelCatalog.ORUKEET_MODEL_ID) {
+                        val decodedClauses = if (alignPause != null && name == "production") {
+                            check(LocalRecognizer.observeOrukeetClauseForTest == null)
+                            mutableListOf<Pair<IntRange, Boolean>>().also { clauses ->
+                                LocalRecognizer.observeOrukeetClauseForTest = { clause, blank -> clauses.add(clause to blank) }
+                            }
+                        } else null
+                        val words = try {
+                            recognizer.transcribe(samples, splitOrukeetAtPauses = split,
+                                tolerateOrukeetClicks = tolerateClicks, recoverOrukeetOmissions = split && !name.endsWith("no_recovery"),
+                                span = range,
+                                onOrukeetRecoveryForTest = { recovery = it }, onDecodeForTest = { decodes++ }).text.wordsOnly()
+                        } finally {
+                            if (decodedClauses != null) LocalRecognizer.observeOrukeetClauseForTest = null
+                        }
+                        val segments = decodedClauses?.size ?: if (split && model.id == ModelCatalog.ORUKEET_MODEL_ID) {
                             orukeetRanges(samples, tolerateClicks, range).count()
                         } else null
                         val matchesEditor = words == committedWords
@@ -5121,9 +5938,63 @@ class FloatingDictationPowerInstrumentedTest {
                             "edits=${wordEdits(reference, words)} last_word_matches=$matchesEnding " +
                             "ending_matches=${words.endsWith(" $ending")} " +
                             "same_as_editor=$matchesEditor")
-                        if (name == "production") check(matchesEditor) { "Batch replay diverged from the committed transcript" }
+                        if (name == "production" && alignPause == null) {
+                            check(matchesEditor) { "Batch replay diverged from the committed transcript" }
+                        }
+                        if (decodedClauses != null) {
+                            Log.i("SeliaSpeakQA", "orukeet_pause_capture round=$round production_clauses=$decodedClauses")
+                            onProductionReplay?.invoke(words, decodedClauses.toList())
+                            if (compareCzechDecoder) {
+                                val clause = decodedClauses.getOrNull(1)?.first
+                                skippedComparison = when {
+                                    !matchesEditor -> "editor_mismatch"
+                                    recovery != "none" -> "orukeet_recovery"
+                                    decodedClauses.size != 2 || decodedClauses.any { it.second } -> "missing_clause"
+                                    editorCzech == committedWords -> "unexpected_english_opening"
+                                    else -> null
+                                }
+                                if (skippedComparison == null && clause != null) {
+                                    val gated = SpeechGate().findSpeechRange(pcm, AudioCapture.SAMPLE_RATE,
+                                        startInclusive = clause.first, endExclusive = clause.last + 1)
+                                    if (gated == null) {
+                                        skippedComparison = "missing_gated_onset"
+                                    } else {
+                                        // Keep the end fixed to isolate the effect of the start.
+                                        czechSpans = listOf("clause" to clause, "gated_start" to (gated.audio.first..clause.last))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (compareCzechDecoder) {
+                        scoreCzechClauses(model, recognizer)
+                    } else if (alignPause != null) {
+                        val cut = alignPause(pcm)
+                        if (cut == null || cut <= span.first || cut > span.last) {
+                            Log.i("SeliaSpeakQA", "orukeet_pause_capture round=$round aligned_cut=unresolved")
+                        } else {
+                            val first = recognizer.transcribe(pcm, splitOrukeetAtPauses = false,
+                                span = span.first until cut).text.wordsOnly()
+                            val last = recognizer.transcribe(pcm, splitOrukeetAtPauses = false,
+                                span = cut..span.last).text.wordsOnly()
+                            Log.i("SeliaSpeakQA", "orukeet_pause_capture round=$round aligned_cut=$cut " +
+                                "en_edits=${wordEdits(LOOPBACK_ENGLISH_REFERENCE, first)} " +
+                                "cs_edits=${wordEdits(czechReference, last)} " +
+                                "edits=${wordEdits(reference, "$first $last".trim())}")
+                        }
                     }
                 }
+            }
+        }
+        if (compareCzechDecoder) {
+            if (czechSpans.isEmpty()) {
+                Log.i("SeliaSpeakQA", "orukeet_pause_decoder round=$round skipped=${skippedComparison ?: "missing_clause"}")
+            } else {
+                val model = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+                checkNotNull(repository.acquireVerified(model)).use {
+                    LocalRecognizer(context, model, "cs").use { recognizer -> scoreCzechClauses(model, recognizer) }
+                }
+                onCzechComparison()
             }
         }
         recordFailure?.let { throw it }
@@ -5178,6 +6049,28 @@ class FloatingDictationPowerInstrumentedTest {
                 delay(100)
             }
         }) { "The overlay did not become hidden. Last state: $observed" }
+    }
+
+    private suspend fun assertWarmEndingRetry(
+        context: Context, automation: UiAutomation, logStart: Long, speech: CapturedSpeech, forcedEmpty: IntRange?,
+        confirmedSpan: IntRange?, czechReference: String, committed: String?,
+    ) {
+        val span = checkNotNull(forcedEmpty) { "The native last clause was not selected for the fault injection" }
+        automation.awaitRoutingLog(logStart, "recovered empty ending model=${ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID}")
+        val recognition = DictationRecognition(context)
+        val fast = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val ending = recognition.nativeWork.withLock {
+            checkNotNull(ModelRepository(context).acquireVerified(fast)).use {
+                recognition.openSpeechModel(RecognitionChoice(fast, "cs")).use { engine ->
+                    engine.transcribe(speech.samples, splitOrukeetAtPauses = false, span = span).text.wordsOnly()
+                }
+            }
+        }
+        check(ending == czechReference && committed == "$LOOPBACK_ENGLISH_REFERENCE $ending") {
+            "FastConformer's decode of the exact native clause did not reproduce the editor text"
+        }
+        Log.i("SeliaSpeakQA", "orukeet_warm_empty_ending forced_span=$span confirmed_span=$confirmedSpan " +
+            "prepared=true matches_exact_replay=true")
     }
 
     private fun logParakeetPhraseDigest(label: String, words: String) {

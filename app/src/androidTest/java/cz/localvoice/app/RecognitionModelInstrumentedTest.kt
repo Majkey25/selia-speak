@@ -629,6 +629,14 @@ internal class DictationPowerMeter(
             "last_word_matches=$lastWordMatches")
     }
 
+    fun recordOverlayConditions(
+        livePreview: Boolean, mediaVolume: Int, maximumMediaVolume: Int, mixedPlaybackMs: Long? = null,
+    ) {
+        val mixed = mixedPlaybackMs?.let { " mixed_playback_ms=$it" }.orEmpty()
+        logMeasurement("run_id=$runId event=overlay_conditions live_preview=$livePreview " +
+            "media_volume=$mediaVolume maximum_media_volume=$maximumMediaVolume$mixed")
+    }
+
     fun recordDictationTiming(
         recordingMs: Long, recordingCpuMs: Long, stopMs: Long, stopCpuMs: Long, undoVerified: Boolean,
     ) {
@@ -637,8 +645,11 @@ internal class DictationPowerMeter(
             "undo_verified=$undoVerified")
     }
 
-    fun recordVerifiedRoute(model: String, language: String) {
-        logMeasurement("run_id=$runId event=verified_route for_stage=$emittedStages model=$model language=$language")
+    fun recordVerifiedRoute(model: String, language: String, previewModels: Pair<String, String>? = null) {
+        val preview = previewModels?.let { (opening, resumed) ->
+            " opening_model=$opening preview_model=$resumed"
+        }.orEmpty()
+        logMeasurement("run_id=$runId event=verified_route for_stage=$emittedStages model=$model language=$language$preview")
     }
 
     fun recordLocalTraffic(sentBytes: Long, receivedBytes: Long) {
@@ -792,9 +803,14 @@ class RecognitionModelInstrumentedTest {
 
     @Test
     fun comparesDecodersAtTheKnownBlankRecoveryBoundary() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("blankRecoveryBoundary") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("blankRecoveryBoundary") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
+        if (arguments.getString("blankRecoveryBoundaryCorpus") == "true") {
+            compareDecodersOnPinnedBoundaries(context, repository)
+            return@runBlocking
+        }
         val rate = AudioCapture.SAMPLE_RATE
         val inputs = listOf(true, false).associateWith { trim ->
             val (first, second, czech) = shortBilingualRecoveryClips(context, trim)
@@ -805,6 +821,7 @@ class RecognitionModelInstrumentedTest {
         }
         for ((id, languages) in listOf(
             ModelCatalog.PARAKEET_V3_MODEL_ID to listOf("en", "cs"),
+            ModelCatalog.PARAKEET_V2_MODEL_ID to listOf("en"),
             "zipformer-en-streaming" to listOf("en"),
             ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID to listOf("cs"),
             ModelCatalog.ORUKEET_MODEL_ID to listOf("en", "cs"),
@@ -825,6 +842,52 @@ class RecognitionModelInstrumentedTest {
                             Log.i("SeliaSpeakQA", "blank_boundary trim=$trim model=$id language=$language " +
                                 "cut=$cut seam=$seam first=${span.first} end=${span.last + 1} " +
                                 "edits=${wordEdits(reference.wordsOnly(), words)} elapsed_ms=${SystemClock.elapsedRealtime() - started} text=$words")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun compareDecodersOnPinnedBoundaries(context: Context, repository: ModelRepository) {
+        val fixtures = loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing")).associateBy { it.name }
+        val pairs = listOf(
+            "en-9810650684898829002.wav" to "cs-3881166977906690356.wav",
+            "en-10846227846460802233.wav" to "cs-17601571562489382698.wav",
+            "en-14159306883861268418.wav" to "cs-6672510053332439564.wav",
+            "en-15171207303196664800.wav" to "cs-12893857618241686520.wav",
+        ).map { (english, czech) -> fixtures.getValue(english) to fixtures.getValue(czech) }
+
+        fun level(samples: FloatArray): FloatArray {
+            val rms = kotlin.math.sqrt(samples.sumOf { (it * it).toDouble() } / samples.size).toFloat()
+            val gain = minOf(0.06f / rms, 0.75f / samples.maxOf { kotlin.math.abs(it) })
+            return FloatArray(samples.size) { samples[it] * gain }
+        }
+
+        for ((id, languages) in listOf(
+            ModelCatalog.PARAKEET_V3_MODEL_ID to setOf("en", "cs"),
+            ModelCatalog.ORUKEET_MODEL_ID to setOf("en", "cs"),
+            "zipformer-en-streaming" to setOf("en"),
+            ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID to setOf("cs"),
+        )) {
+            val model = checkNotNull(ModelCatalog.byId(id))
+            checkNotNull(repository.acquireVerified(model)).use {
+                val hint = languages.singleOrNull().takeIf { model.manualLanguage }
+                LocalRecognizer(context, model, hint).use { recognizer ->
+                    for ((pair, cases) in pairs.withIndex()) {
+                        val (english, czech) = cases
+                        val mixed = level(english.samples) + level(czech.samples)
+                        val pcm = publicFixturePcm16(mixed).normalizedPcm16()
+                        val lead = (pcm.size - mixed.size) / 2
+                        val seam = lead + english.samples.size
+                        for ((case, span) in listOf(english to (lead until seam), czech to (seam until lead + mixed.size))) {
+                            if (case.language !in languages) continue
+                            val reference = case.reference.joinToString(" ").wordsOnly()
+                            val started = SystemClock.elapsedRealtime()
+                            val words = recognizer.transcribe(pcm, splitOrukeetAtPauses = false, span = span).text.wordsOnly()
+                            Log.i("SeliaSpeakQA", "pinned_boundary pair=$pair model=$id case=${case.name} language=${case.language} " +
+                                "start=${span.first} end=${span.last + 1} edits=${wordEdits(reference, words)} " +
+                                "elapsed_ms=${SystemClock.elapsedRealtime() - started} expected=$reference actual=$words")
                         }
                     }
                 }

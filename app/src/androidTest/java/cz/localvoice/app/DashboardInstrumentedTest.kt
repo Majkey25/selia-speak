@@ -7,13 +7,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -52,9 +56,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -65,6 +72,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.model.MultipleFailureException
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -231,9 +239,12 @@ class DashboardInstrumentedTest {
         val auditOrukeet = args.getString("manualModelsOrukeetAudit") == "true"
         val tailAudit = args.getString("manualModelsTailAudit") == "true"
         val fromRouting = args.getString("manualModelsFromRouting") == "true"
+        val replaceEnglishRoute = args.getString("manualModelsReplaceRoute") == "true"
+        val releaseSmoke = args.getString("manualModelsReleaseSmoke") == "true"
         require(!auditOrukeet || acoustic)
         require(!tailAudit || auditOrukeet)
         require(!fromRouting || !auditOrukeet)
+        require(!replaceEnglishRoute || webInput && !fromRouting && !auditOrukeet)
         require(!webInput || !afterWord) { "The WebView fixture inserts between two words" }
         val rounds = args.getString("manualModelsAuditRounds", "1").toInt()
         require(rounds in 1..3 && (rounds == 1 || auditOrukeet))
@@ -241,6 +252,12 @@ class DashboardInstrumentedTest {
         val context = instrumentation.targetContext
         val owner = instrumentation.context.packageName
         check(owner != context.packageName)
+        if (releaseSmoke) {
+            require(acoustic && !auditOrukeet)
+            check(context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+                "The release smoke test requires a non-debuggable app"
+            }
+        }
         check(UserSettings.isOnboardingDone(context) && UserSettings.accessibilityDisclosureAccepted(context))
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         val cloud = CloudSettings(context)
@@ -250,7 +267,10 @@ class DashboardInstrumentedTest {
         val models = listOf(ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming").map {
             checkNotNull(ModelCatalog.byId(it)).also { model -> check(repository.isInstalled(model)) { "Install ${model.name}" } }
         }
+        val czech = ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)?.takeIf { replaceEnglishRoute }
+        if (czech != null) check(repository.isInstalled(czech)) { "Install ${czech.name}" }
         val audio = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czechAudio = czech?.let { pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256) }
         val auditTails = if (tailAudit) {
             val rate = AudioCapture.SAMPLE_RATE
             val noise = kotlin.random.Random(42)
@@ -272,12 +292,13 @@ class DashboardInstrumentedTest {
             .putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true)
         val backgroundEditor = Intent(editor).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(ExternalEditorActivity.BACKGROUND_FIXTURE, true)
-        val detector = ModelCatalog.VOXLINGUA_MODEL_ID.takeIf { fromRouting }
+        val detector = ModelCatalog.VOXLINGUA_MODEL_ID.takeIf { fromRouting || replaceEnglishRoute }
         val routed = detector?.let {
             check(repository.isInstalled(checkNotNull(ModelCatalog.byId(it)))) { "Install VoxLingua" }
             val orukeet = models.first().id
             SpeakConfig(activeModelId = orukeet, enabled = true, routingEnabled = true, detectorModelId = it,
-                routes = mapOf("cs" to orukeet, "en" to orukeet), routingAutomaticFallback = true)
+                routes = mapOf("cs" to (czech?.id ?: orukeet), "en" to orukeet), routingAutomaticFallback = fromRouting,
+                livePreview = !replaceEnglishRoute)
         }
         var webOpened = false
         try {
@@ -285,13 +306,30 @@ class DashboardInstrumentedTest {
             ui.activityRule.scenario.recreate()
             openDashboard()
             if (routed == null) openLibrary()
-            else ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().performClick()
+            else if (fromRouting) ui.onNodeWithText(text(R.string.change_default_speech_model)).performScrollTo().performClick()
             val mismatches = mutableListOf<Throwable>()
-            val selections = if (fromRouting) models.reversed() else List(rounds * models.size + 1) { models[it % models.size] }
+            val selections = when {
+                replaceEnglishRoute -> models + checkNotNull(czech)
+                fromRouting -> models.reversed()
+                else -> List(rounds * models.size + 1) { models[it % models.size] }
+            }
             for ((take, model) in selections.withIndex()) {
                 val tail = if (tailAudit) auditTails[take / models.size % auditTails.size] else null
-                val restoreRoutes = routed != null && take > 0
-                if (routed != null) {
+                val restoreRoutes = fromRouting && take > 0
+                if (replaceEnglishRoute) {
+                    val originalRoute = checkNotNull(routed)
+                    val replaced = originalRoute.copy(routes = originalRoute.routes + ("en" to models.last().id))
+                    if (take == 1) {
+                        expandAdvanced()
+                        val routingSwitch = ui.onNodeWithText(text(R.string.enable_routing))
+                        routingSwitch.performScrollTo().assertIsOn().performClick()
+                        waitForSavedConfig(originalRoute.copy(routingEnabled = false))
+                        addLanguageRoute(model, "en")
+                        waitForSavedConfig(replaced.copy(routingEnabled = false))
+                        routingSwitch.performScrollTo().assertIsOff().performClick()
+                    }
+                    waitForSavedConfig(if (take == 0) originalRoute else replaced)
+                } else if (routed != null) {
                     val direct = routed.copy(activeModelId = models.last().id, language = "en", routingEnabled = false,
                         routingFallbackModelId = models.first().id)
                     if (restoreRoutes) {
@@ -332,8 +370,13 @@ class DashboardInstrumentedTest {
                                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 7)
                             })) { "The WebView could not place the caret between the fixture words" }
                         }
-                        exerciseExternalModel(automation, context, owner, model, audio, acoustic, afterWord,
-                            auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID, detector.takeIf { restoreRoutes }, webInput, tail)
+                        val czechTake = model == czech
+                        exerciseExternalModel(automation, context, owner, model, if (czechTake) checkNotNull(czechAudio) else audio,
+                            acoustic, afterWord, auditOrukeet && model.id == ModelCatalog.ORUKEET_MODEL_ID,
+                            detector.takeIf { restoreRoutes || replaceEnglishRoute }, webInput, tail,
+                            expectedRouteLanguage = (if (czechTake) "cs" else "en").takeIf { replaceEnglishRoute },
+                            referenceText = if (czechTake) CZECH_REFERENCE else ENGLISH_REFERENCE,
+                            releaseSmoke = releaseSmoke)
                         if (webInput) {
                             automation.tap(automation.awaitWebFixtureNode(owner, "Check fixture"))
                             automation.awaitWebFixtureNode(owner, webFixtureCheckResult(take + 1))
@@ -364,25 +407,256 @@ class DashboardInstrumentedTest {
     private fun webFixtureCheckResult(inspection: Int): String =
         if (inspection == 1) "Fixture unchanged" else "Fixture unchanged $inspection"
 
+    @Test fun productionBuildCommitsBothLanguageOrdersIntoAnExternalEditor() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val arguments = InstrumentationRegistry.getArguments()
+        val corpus = arguments.getString("mixedEditorShortCorpus") == "true"
+        assumeTrue(corpus || arguments.getString("releaseMixedEditor") == "true")
+        val context = instrumentation.targetContext
+        val owner = instrumentation.context.packageName
+        val releaseSmoke = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0
+        val acoustic = arguments.getString("routedPcmReplay") != "true"
+        val auditStop = arguments.getString("mixedEditorStopAudit") == "true"
+        val compareDirect = arguments.getString("mixedEditorCompareDirect") == "true"
+        val compareReference = compareDirect && !corpus
+        val retainTail = arguments.getString("mixedEditorRetainedTail") == "true"
+        val replaceSelection = arguments.getString("mixedEditorSelection") == "true"
+        val postSpeechMs = arguments.getString("mixedEditorPostSpeechMs")?.toInt()
+        check(corpus || releaseSmoke || compareReference)
+        check(acoustic || !releaseSmoke)
+        require(!auditStop || acoustic)
+        require(!compareDirect || auditStop && !releaseSmoke)
+        require(!retainTail || corpus && !acoustic)
+        require(!replaceSelection || corpus && !compareDirect)
+        require(postSpeechMs == null || corpus && postSpeechMs in 1_500..4_000)
+        check(owner != context.packageName)
+        check(UserSettings.isOnboardingDone(context) && UserSettings.accessibilityDisclosureAccepted(context))
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val cloud = CloudSettings(context)
+        check(CloudTask.entries.none { cloud.active(it) != null }) { "Turn off cloud dictation for the bilingual test" }
+        if (acoustic) requireAudibleMicrophoneFixture()
+
+        val config = SpeakConfig(
+            activeModelId = "zipformer-en-streaming", enabled = true, livePreview = true,
+            routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("en" to "zipformer-en-streaming", "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID),
+            routingFallbackModelId = ModelCatalog.ORUKEET_MODEL_ID, routingFallbackOnLanguageChange = true,
+        )
+        val repository = ModelRepository(context)
+        val fallback = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        for (id in config.routes.values + listOfNotNull(config.detectorModelId, config.routingFallbackModelId)) {
+            check(repository.isInstalled(checkNotNull(ModelCatalog.byId(id)))) { "Install $id before the bilingual test" }
+        }
+        val parakeetComparison = if (compareReference) {
+            checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID)).also {
+                check(repository.isInstalled(it)) { "Install ${it.id} before comparing the reference recordings" }
+            }
+        } else null
+        val rate = AudioCapture.SAMPLE_RATE
+        val pairs = if (corpus) {
+            loadPinnedShortBilingualPairs(File(context.filesDir, "short-full-routing"))
+        } else {
+            val trim = SpeechGate(paddingMs = 20)
+            val english = trim.trim(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256), rate)
+            val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+            val czech = trim.trim(FloatArray(rate * 88 / 10) { source[it] * CZECH_LOOPBACK_GAIN }, rate)
+            listOf(
+                BenchmarkCase("en", "parakeet-en.wav", ENGLISH_REFERENCE.wordsOnly().split(' '), english) to
+                    BenchmarkCase("cs", "parakeet-cs.wav", CZECH_REFERENCE.wordsOnly().split(' '), czech),
+            )
+        }
+        val selectedPairs = arguments.getString("mixedEditorCorpusPair")?.let { row ->
+            require(corpus)
+            val czechControls = pairs.last().second to pairs[1].second
+            listOf(pairs[row.toInt() - 1], czechControls)
+        } ?: if (compareReference) List(3) { pairs.single() } else pairs
+        val gap = FloatArray(rate)
+        val endingSilence = FloatArray(rate * (postSpeechMs ?: 1_500) / 1_000)
+        val editor = Intent().setClassName(owner, ExternalEditorActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = prefs.getString(key, null)
+        val failures = mutableListOf<Throwable>()
+        try {
+            SpeakSettings.save(context, config)
+            val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            val info = automation.serviceInfo
+            val flags = info.flags
+            try {
+                info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                automation.serviceInfo = info
+                context.startActivity(editor)
+                Log.i("SeliaSpeakQA", "manual_external stage=waiting_for_service")
+                runBlocking(Dispatchers.Default) {
+                    data class Recorded(val first: BenchmarkCase, val last: BenchmarkCase, val capture: EditorAudioAudit)
+                    val recordings = mutableListOf<Recorded>()
+                    for ((english, czech) in selectedPairs) {
+                        for ((first, last) in listOf(english to czech, czech to english)) {
+                            check(SpeakSettings.load(context) == config)
+                            val case = "${first.name}+${last.name}"
+                            val reference = (first.reference + last.reference).joinToString(" ")
+                            Log.i("SeliaSpeakQA", "release_mixed order=${first.language}_${last.language} " +
+                                "case=$case ref_words=${first.reference.size + last.reference.size} reference=$reference")
+                            val recordForDirect: ((EditorAudioAudit) -> Unit)? = if (compareDirect) {
+                                { recordings += Recorded(first, last, it) }
+                            } else null
+                            try {
+                                exerciseExternalModel(
+                                    automation, context, owner, fallback, first.samples + gap + last.samples + endingSilence,
+                                    acoustic = acoustic, afterWord = false, auditOrukeet = false, detector = config.detectorModelId,
+                                    webInput = false, tail = null, referenceText = reference, releaseSmoke = releaseSmoke,
+                                    wordEditLimit = 2, auditStop = auditStop, retainTail = retainTail,
+                                    replaceSelection = replaceSelection,
+                                    onAcousticCapture = recordForDirect,
+                                )
+                            } catch (failure: AssertionError) {
+                                failures += AssertionError("Bilingual dictation $case", failure)
+                                val field = automation.windows.focusedTestEditor(owner)
+                                if (field?.text?.toString() != "Before After" ||
+                                    field.textSelectionStart != 7 || field.textSelectionEnd != 7) {
+                                    context.startActivity(editor)
+                                }
+                            }
+                        }
+                    }
+                    if (compareDirect) {
+                        assertEquals("Available microphone captures", selectedPairs.size * 2, recordings.size)
+                        val recognition = DictationRecognition(context)
+                        DictationModelFiles({ repository.acquireVerified(it, invalidateOnMismatch = false) }).use { files ->
+                            for ((first, last, capture) in recordings) {
+                                val case = "${first.name}+${last.name}"
+                                val reference = (first.reference + last.reference).joinToString(" ")
+                                val speech = capture.speech
+                                val routedSpeech = capture.orukeetBounds?.takeIf { it != speech.bounds }
+                                    ?.let { speech.copy(bounds = it) }
+                                for ((mode, input) in listOfNotNull("direct" to speech, routedSpeech?.let { "routed_span" to it })) {
+                                    val result = recognition.recognizeBatch(
+                                        RecognitionChoice(fallback, null), { files.verify(it) },
+                                    ) { input }
+                                    val words = checkNotNull(result.result).text.wordsOnly()
+                                    val edits = wordEdits(reference.wordsOnly(), words)
+                                    Log.i("SeliaSpeakQA", "mixed_${mode}_result case=$case model=${result.choice.model.id} " +
+                                        "samples=${input.samples.size} span=${input.bounds.audio} " +
+                                        "edits=$edits text=$words")
+                                }
+                                if (first.language != last.language && capture.orukeetBounds != null) {
+                                    compareOrukeetClauses(context, recognition, files, fallback, first, last, gap, capture,
+                                        parakeetComparison)
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                info.flags = flags
+                automation.serviceInfo = info
+                context.startActivity(Intent(editor).putExtra(ExternalEditorActivity.CLOSE_FIXTURE, true))
+                ui.waitUntil(10_000) { ui.activityRule.scenario.state == Lifecycle.State.RESUMED }
+            }
+            MultipleFailureException.assertEmpty(failures)
+        } finally {
+            val writes = ui.activity.lifecycleScope.coroutineContext.job
+            ui.activityRule.scenario.close()
+            runBlocking { writes.join() }
+            check(prefs.edit().putString(key, original).commit() && prefs.getString(key, null) == original)
+        }
+    }
+
+    private data class EditorAudioAudit(
+        val speech: CapturedSpeech,
+        val orukeetBounds: SpeechGate.Bounds?,
+        val clauses: List<Pair<IntRange, Boolean>>,
+        val committedWords: String?,
+    )
+
+    private suspend fun compareOrukeetClauses(
+        context: Context, recognition: DictationRecognition, files: DictationModelFiles, orukeet: ModelSpec,
+        first: BenchmarkCase, last: BenchmarkCase, gap: FloatArray, capture: EditorAudioAudit,
+        parakeetComparison: ModelSpec?,
+    ) = recognition.nativeWork.withLock {
+        val samples = capture.speech.samples
+        val span = orukeetDecodeSpan(capture.speech.copy(bounds = checkNotNull(capture.orukeetBounds)))
+        val case = "${first.name}+${last.name}"
+        val rate = AudioCapture.SAMPLE_RATE
+        val seam = alignedAcousticFixtureCut(first.samples + gap + last.samples, first.samples.size + gap.size, samples)
+        val searchStart = maxOf(span.first + 2 * rate, seam?.minus(gap.size + rate / 4) ?: span.first)
+        val searchEnd = minOf(span.last + 1 - 2 * rate, seam?.plus(rate / 4) ?: span.last + 1)
+        val pause = SpeechGate().languagePauseMidpoint(samples, rate, searchStart until searchEnd) {}
+        val split = if (parakeetComparison != null) {
+            capture.clauses.takeIf { clauses ->
+                clauses.size == 2 && clauses.none { it.second } && clauses[0].first.first == span.first &&
+                    clauses[1].first.last == span.last && clauses[0].first.last + 1 == clauses[1].first.first
+            }?.last()?.first?.first?.takeIf { it in searchStart until searchEnd }
+        } else pause ?: seam?.minus(gap.size / 2)?.takeIf { it in searchStart until searchEnd }
+        Log.i("SeliaSpeakQA", "mixed_native_clauses case=$case span=$span clauses=${capture.clauses} " +
+            "aligned_ending=$seam energy_pause=$pause cut=$split")
+        if (split == null) return@withLock
+
+        val sides = listOf(span.first until split, split..span.last)
+        val detectorModel = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        files.verify(detectorModel)
+        val labels = SpeechLanguageDetector(context, detectorModel).use { detector ->
+            listOf(detector.detect(samples.copyOfRange(maxOf(span.first, split - 3 * rate), split)),
+                detector.detect(samples.copyOfRange(split, minOf(span.last + 1, split + 3 * rate))))
+        }
+        files.verify(orukeet)
+        recognition.openSpeechModel(RecognitionChoice(orukeet, null)).use { engine ->
+            val replay = engine.transcribe(samples, splitOrukeetAtPauses = true, span = span).text.wordsOnly()
+            Log.i("SeliaSpeakQA", "mixed_clause_replay case=$case labels=$labels matches_editor=${replay == capture.committedWords}")
+            for ((clip, side) in listOf(first, last).zip(sides)) {
+                val words = engine.transcribe(samples, splitOrukeetAtPauses = false, span = side).text.wordsOnly()
+                Log.i("SeliaSpeakQA", "mixed_clause_side case=$case expected=${clip.language} model=${orukeet.id} " +
+                    "span=$side edits=${wordEdits(clip.reference.joinToString(" "), words)} text=$words")
+            }
+        }
+        val czech = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val index = if (first.language == "cs") 0 else 1
+        val side = sides[index]
+        val clip = listOf(first, last)[index]
+        for (model in listOfNotNull(czech, parakeetComparison)) {
+            files.verify(model)
+            recognition.openSpeechModel(RecognitionChoice(model, "cs".takeIf { model.manualLanguage })).use { engine ->
+                val words = engine.transcribe(samples, splitOrukeetAtPauses = false, span = side).text.wordsOnly()
+                Log.i("SeliaSpeakQA", "mixed_clause_side case=$case expected=cs model=${model.id} " +
+                    "span=$side edits=${wordEdits(clip.reference.joinToString(" "), words)} text=$words")
+            }
+        }
+    }
+
     private suspend fun exerciseExternalModel(
         automation: UiAutomation, context: Context, owner: String, model: ModelSpec, audio: FloatArray,
         acoustic: Boolean, afterWord: Boolean, auditOrukeet: Boolean, detector: String?, webInput: Boolean,
-        tail: Pair<String, FloatArray>?,
+        tail: Pair<String, FloatArray>?, expectedRouteLanguage: String? = null, referenceText: String = ENGLISH_REFERENCE,
+        releaseSmoke: Boolean = false, wordEditLimit: Int = 0, auditStop: Boolean = false, retainTail: Boolean = false,
+        replaceSelection: Boolean = false,
+        onAcousticCapture: ((EditorAudioAudit) -> Unit)? = null,
     ) {
         val start = context.getString(R.string.dictation_start)
         val undo = context.getString(R.string.undo_last_insertion)
         val original = if (afterWord) "Before" else "Before After"
-        val suffix = if (afterWord) "" else " After"
+        val suffix = if (afterWord || replaceSelection) "" else " After"
         val caret = if (afterWord) original.length else original.indexOf("After")
+        val selectionEnd = if (replaceSelection) original.length else caret
         fun restored(field: AccessibilityNodeInfo) = field.text.toString() == original &&
-            field.textSelectionStart == caret && field.textSelectionEnd == caret
+            field.textSelectionStart == caret && field.textSelectionEnd == selectionEnd
         val editorId = if (webInput) null else "android:id/custom"
+        if (replaceSelection) {
+            automation.awaitControl(start, 120_000L, editorOwner = owner, editorId = editorId,
+                editorMatches = { it.text.toString() == original })
+            val editor = checkNotNull(automation.windows.focusedTestEditor(owner, editorId))
+            check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, caret)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selectionEnd)
+            })) { "Could not select the fixture suffix" }
+        }
         val ready = automation.awaitControl(start, 120_000L, editorOwner = owner, editorId = editorId, editorMatches = ::restored)
         val verified = ConcurrentLinkedQueue<String>()
         val observe: (ModelSpec, Boolean) -> Unit = { spec, _ ->
             if (spec.role == ModelRole.ASR || spec.role == ModelRole.LANGUAGE_DETECTOR) verified.add(spec.id)
         }
-        val pcm = publicFixturePcm16(audio)
+        val pcm = publicFixturePcm16(audio).let { if (retainTail) withRetainedTestTail(it) else it }
         val finished = CompletableDeferred<Unit>()
         var offset = 0
         val supply: (ShortArray) -> Unit = { chunk ->
@@ -392,15 +666,26 @@ class DashboardInstrumentedTest {
             offset += count
             if (offset == pcm.size) finished.complete(Unit)
         }
-        check(ModelRepository.observeVerificationForTest == null)
-        if (auditOrukeet) check(DictationRecognition.observeBatchAudioForTest == null)
-        ModelRepository.observeVerificationForTest = observe
-        val captured = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>().takeIf { auditOrukeet }
+        val acousticChunks = if (auditStop && !releaseSmoke) ConcurrentLinkedQueue<ShortArray>() else null
+        val sampleCallback: ((ShortArray) -> Unit)? = if (!acoustic) supply else acousticChunks?.let { chunks ->
+            { chunk -> chunks.add(chunk) }
+        }
+        val captured = if (!releaseSmoke && (auditStop || auditOrukeet || expectedRouteLanguage != null)) {
+            CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
+        } else null
+        val stopClauses = if (onAcousticCapture != null) ConcurrentLinkedQueue<Pair<IntRange, Boolean>>() else null
+        var committedWords: String? = null
+        if (captured != null) check(DictationRecognition.observeBatchAudioForTest == null)
+        if (stopClauses != null) check(LocalRecognizer.observeOrukeetClauseForTest == null)
+        if (!releaseSmoke) {
+            check(ModelRepository.observeVerificationForTest == null)
+            ModelRepository.observeVerificationForTest = observe
+        }
         try {
             if (captured != null) {
                 DictationRecognition.observeBatchAudioForTest = { choice, speech -> captured.complete(choice to speech) }
             }
-            if (!acoustic) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, supply))
+            if (sampleCallback != null) check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, sampleCallback))
             automation.tap(ready)
             val stop = context.getString(R.string.dictation_finish)
             automation.awaitControl(stop, editorOwner = owner, editorId = editorId)
@@ -411,38 +696,169 @@ class DashboardInstrumentedTest {
                 checkNotNull(automation.windows.focusedTestEditor(owner, editorId)).text.toString()
                     .removePrefix("Before").removeSuffix(suffix).wordsOnly()
             }
-            automation.tap(automation.awaitControl(stop, editorOwner = owner, editorId = editorId))
-            val revert = automation.awaitControl(undo, editorOwner = owner, editorId = editorId)
+            val stopControl = automation.awaitControl(stop, editorOwner = owner, editorId = editorId)
+            val mixedPreview = if (wordEditLimit > 0) {
+                val editor = checkNotNull(automation.windows.focusedTestEditor(owner, editorId))
+                if (replaceSelection) {
+                    check(restored(editor)) { "The text or selection changed before Stop" }
+                    ""
+                } else editor.text.toString().removePrefix("Before").removeSuffix(suffix).wordsOnly()
+            } else null
+            if (auditStop) {
+                automation.setOnAccessibilityEventListener { event ->
+                    if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                        event.packageName?.toString() == context.packageName &&
+                        event.className?.toString() == "android.widget.Toast") {
+                        Log.i("SeliaSpeakQA", "mixed_stop_toast text=${event.text.joinToString(" ")}")
+                    }
+                }
+            }
+            if (stopClauses != null) LocalRecognizer.observeOrukeetClauseForTest = { range, blank ->
+                stopClauses.add(range to blank)
+            }
+            val stopped = SystemClock.elapsedRealtime()
+            automation.tap(stopControl)
+            val revert = if (mixedPreview == null) {
+                automation.awaitControl(undo, editorOwner = owner, editorId = editorId)
+            } else {
+                val title = context.getString(R.string.dictation_route_retry_title)
+                val cancel = context.getString(R.string.cancel)
+                var previousControls = emptyList<String>()
+                withTimeoutOrNull(30_000L) {
+                    var result: AccessibilityNodeInfo?
+                    do {
+                        val windows = automation.windows
+                        val field = windows.focusedTestEditor(owner, editorId)
+                        val overlays = windows.asSequence()
+                            .filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+                            .mapNotNull { it.root }
+                            .filter { it.packageName?.toString() == context.packageName && it.isVisibleToUser }
+                            .toList()
+                        val routeDialog = overlays.firstOrNull { it.findAccessibilityNodeInfosByText(title).isNotEmpty() }
+                        val cancelButton = routeDialog?.findAccessibilityNodeInfosByText(cancel)?.firstOrNull {
+                            it.isVisibleToUser && it.isClickable && it.text?.toString().equals(cancel, ignoreCase = true)
+                        }
+                        if (auditStop) {
+                            val controls = overlays.map { root ->
+                                if (root == routeDialog) "route_dialog cancel_id=${cancelButton?.viewIdResourceName} cancel_text=${cancelButton?.text}"
+                                else root.contentDescription?.toString() ?: root.className.toString()
+                            }
+                            if (controls != previousControls) {
+                                Log.i("SeliaSpeakQA", "mixed_stop_controls elapsed_ms=${SystemClock.elapsedRealtime() - stopped} controls=$controls")
+                                previousControls = controls
+                            }
+                        }
+                        if (cancelButton != null) {
+                            automation.tap(cancelButton)
+                            Log.i("SeliaSpeakQA", "mixed_editor_unmatched_route cancelled=true")
+                            return@withTimeoutOrNull null
+                        }
+                        // The Start control can appear before the Undo window and editor update are visible.
+                        result = overlays.firstOrNull { it.isClickable && it.contentDescription?.toString() == undo }
+                            ?.takeIf { field != null }
+                        if (result == null) delay(100)
+                    } while (result == null)
+                    result
+                }
+            }
+            val stopToEditorMs = SystemClock.elapsedRealtime() - stopped
+            if (revert == null) {
+                try {
+                    automation.awaitControl(start, timeoutMs = 5_000L, without = undo, editorOwner = owner, editorId = editorId,
+                        editorMatches = ::restored)
+                } catch (failure: IllegalStateException) {
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    val remaining = automation.windows.focusedTestEditor(owner, editorId)
+                    Log.i("SeliaSpeakQA", "release_mixed_result outcome=unsettled verified=${verified.toSet()} " +
+                        "preview=$mixedPreview editor=${remaining?.text} " +
+                        "caret=${remaining?.textSelectionStart}..${remaining?.textSelectionEnd}")
+                    throw AssertionError("Bilingual dictation did not return to an undoable insertion or a ready editor", failure)
+                }
+                Log.i("SeliaSpeakQA", "release_mixed_result outcome=no_commit stop_to_editor_ms=$stopToEditorMs " +
+                    "editor_restored=true verified=${verified.toSet()} preview=$mixedPreview")
+                throw AssertionError("Bilingual dictation produced no committed text")
+            }
             val field = checkNotNull(automation.windows.focusedTestEditor(owner, editorId))
             val actual = field.text.toString()
             val selectionStart = field.textSelectionStart
-            val selectionEnd = field.textSelectionEnd
+            val committedSelectionEnd = field.textSelectionEnd
+            val words = actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly()
+            committedWords = words
+            val reference = referenceText.wordsOnly()
             automation.tap(revert)
-            automation.awaitControl(start, editorOwner = owner, editorId = editorId, editorMatches = ::restored)
+            try {
+                automation.awaitControl(start, editorOwner = owner, editorId = editorId, editorMatches = ::restored)
+            } catch (failure: IllegalStateException) {
+                if (mixedPreview == null || failure is kotlinx.coroutines.CancellationException) throw failure
+                val afterUndo = automation.windows.focusedTestEditor(owner, editorId)
+                Log.i("SeliaSpeakQA", "release_mixed_result edits=${wordEdits(reference, words)} " +
+                    "stop_to_editor_ms=$stopToEditorMs undo=false verified=${verified.toSet()} " +
+                    "preview=$mixedPreview text=$words")
+                Log.i("SeliaSpeakQA", "mixed_editor_undo text=${afterUndo?.text} " +
+                    "caret=${afterUndo?.textSelectionStart}..${afterUndo?.textSelectionEnd}")
+                throw AssertionError("Undo did not restore the bilingual fixture", failure)
+            }
             assertTrue("${model.name} must separate the preceding word from dictation: '$actual'", actual.startsWith("Before "))
             assertTrue("${model.name} must preserve the text after the caret: '$actual'", actual.endsWith(suffix))
-            val words = actual.removePrefix("Before ").removeSuffix(suffix).wordsOnly()
             assertEquals(actual.length - suffix.length, selectionStart)
-            assertEquals(selectionStart, selectionEnd)
-            assertEquals("Verified speech and detector files during this recording", setOfNotNull(model.id, detector), verified.toSet())
-            val reference = ENGLISH_REFERENCE.wordsOnly()
+            assertEquals(selectionStart, committedSelectionEnd)
+            if (!releaseSmoke && wordEditLimit == 0) {
+                val expectedFiles = setOfNotNull(model.id, detector)
+                if (expectedRouteLanguage == null) {
+                    assertEquals("Verified speech and detector files during this recording", expectedFiles, verified.toSet())
+                } else {
+                    assertTrue("Verify the final routed model and detector files", verified.containsAll(expectedFiles))
+                }
+            }
             if (tail != null && preview != null) {
                 Log.i("SeliaSpeakQA", "manual_tail model=${model.id} tail=${tail.first} " +
                     "preview_edits=${wordEdits(reference, preview)} final_edits=${wordEdits(reference, words)} " +
                     "preview_matches_final=${preview == words} undo=true")
             }
-            if (captured != null) {
+            if (captured != null && (auditOrukeet || expectedRouteLanguage != null)) {
                 val (choice, speech) = withTimeout(1_000) { captured.await() }
                 assertEquals(model, choice.model)
-                auditManualOrukeet(context, choice, speech, words)
+                if (expectedRouteLanguage != null) assertEquals(expectedRouteLanguage, choice.language)
+                if (auditOrukeet) auditManualOrukeet(context, choice, speech, words)
             }
-            assertEquals(reference, words)
+            if (mixedPreview == null) {
+                assertEquals(reference, words)
+            } else {
+                val edits = wordEdits(reference, words)
+                Log.i("SeliaSpeakQA", "release_mixed_result edits=$edits stop_to_editor_ms=$stopToEditorMs " +
+                    "undo=true verified=${verified.toSet()} preview=$mixedPreview text=$words")
+                assertTrue("Expected at most $wordEditLimit word edits, got $edits", edits <= wordEditLimit)
+            }
             if (preview != null) assertEquals(reference, preview)
-            Log.i("SeliaSpeakQA", "manual_external model=${model.id} detector=$detector acoustic=$acoustic after_word=$afterWord words=17 undo=true")
+            Log.i("SeliaSpeakQA", "manual_external model=${model.id} detector=$detector acoustic=$acoustic " +
+                "after_word=$afterWord words=${words.split(' ').size} undo=true release_smoke=$releaseSmoke")
         } finally {
-            VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(supply, null)
+            if (auditStop) automation.setOnAccessibilityEventListener(null)
+            if (sampleCallback != null) VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(sampleCallback, null)
             if (captured != null) DictationRecognition.observeBatchAudioForTest = null
-            ModelRepository.observeVerificationForTest = null
+            if (stopClauses != null) LocalRecognizer.observeOrukeetClauseForTest = null
+            if (!releaseSmoke) ModelRepository.observeVerificationForTest = null
+            if (acousticChunks != null) {
+                val chunks = acousticChunks.toList()
+                val samples = FloatArray(chunks.sumOf { it.size })
+                var position = 0
+                for (chunk in chunks) {
+                    chunk.writeNormalizedPcm16(samples, position)
+                    position += chunk.size
+                }
+                val gated = SpeechGate().findCapturedSpeechRange(samples)
+                val batch = if (captured?.isCompleted == true) captured.await() else null
+                val sameAudio = batch?.second?.samples?.contentEquals(samples)
+                Log.i("SeliaSpeakQA", "mixed_stop_audio samples=${samples.size} energy_span=${gated?.audio} " +
+                    "batch_model=${batch?.first?.model?.id} batch_span=${batch?.second?.bounds?.audio} batch_pcm_match=$sameAudio")
+                if (onAcousticCapture != null && gated != null) {
+                    val routedBounds = batch?.takeIf {
+                        sameAudio == true && it.first.model.id == ModelCatalog.ORUKEET_MODEL_ID
+                    }?.second?.bounds
+                    onAcousticCapture(EditorAudioAudit(CapturedSpeech(samples, gated), routedBounds,
+                        checkNotNull(stopClauses).toList(), committedWords))
+                }
+            }
         }
     }
 
@@ -645,6 +1061,65 @@ class DashboardInstrumentedTest {
             runBlocking { writes.join() }
             check(preferences.edit().putString(key, original).commit()) { "Could not restore dictation settings" }
             check(preferences.getString(key, null) == original) { "Dictation settings were not restored" }
+        }
+    }
+
+    @Test fun bilingualPresetKeepsTheSelectedFastConformerForCzech() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("fastConformerPresetCheck") == "true")
+        val context = ui.activity.applicationContext
+        check(UserSettings.isOnboardingDone(context))
+        check(!ServiceConnection.connected.value) { "Disable the floating microphone before running this check" }
+        val microphoneLoopback = arguments.getString("savedRoutingMicrophone") == "true"
+        if (microphoneLoopback) requireAudibleMicrophoneFixture()
+        val repository = ModelRepository(context)
+        val czech = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val english = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val orukeet = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        check(listOf(czech, english, parakeet, detector).all(repository::isInstalled))
+        check(!repository.isInstalled(orukeet)) { "This check requires Orukeet to be unavailable" }
+        val preferences = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val key = SpeakSettings.CONFIGURATION_KEY
+        val original = preferences.getString(key, null)
+        try {
+            val initial = SpeakConfig(activeModelId = english.id, language = "en", routes = mapOf("fr" to parakeet.id))
+            SpeakSettings.save(context, initial)
+            ui.activityRule.scenario.recreate()
+            openDashboard()
+            expandAdvanced()
+            fun assertProposal(model: ModelSpec) {
+                val help = ui.activity.getString(R.string.czech_english_routes_help, model.name, english.name, detector.name)
+                ui.waitUntil(5_000) { ui.onAllNodesWithText(help).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText(help).performScrollTo().assertIsDisplayed()
+            }
+            assertProposal(parakeet)
+            openLibrary()
+            selectInstalledModel(czech)
+            val selected = initial.copy(activeModelId = czech.id, language = "cs")
+            waitForSavedConfig(selected)
+            backFromLibrary()
+            expandAdvanced()
+            assertProposal(czech)
+            ui.onNodeWithText(text(R.string.add_czech_english_routes)).performScrollTo().performClick()
+            val configured = selected.copy(detectorModelId = detector.id,
+                routes = selected.routes + mapOf("cs" to czech.id, "en" to english.id))
+            waitForSavedConfig(configured)
+            ui.onNodeWithText(text(R.string.enable_routing)).performScrollTo().assertIsOff().performClick()
+            waitForSavedConfig(configured.copy(routingEnabled = true))
+            val saved = SpeakSettings.load(context)
+            Log.i("SeliaSpeakQA", "preset_routes cs=${saved.routes["cs"]} en=${saved.routes["en"]} fr=${saved.routes["fr"]}")
+            val recognition = DictationRecognition(context)
+            runBlocking(Dispatchers.Default) {
+                verifyPinnedDictation(context, recognition, saved, "cs", czech.id, microphoneLoopback)
+                verifyPinnedDictation(context, recognition, saved, "en", english.id, microphoneLoopback)
+            }
+        } finally {
+            val writes = ui.activity.lifecycleScope.coroutineContext.job
+            ui.activityRule.scenario.close()
+            runBlocking { writes.join() }
+            check(preferences.edit().putString(key, original).commit() && preferences.getString(key, null) == original)
         }
     }
 

@@ -2,7 +2,9 @@ package cz.localvoice.app
 
 import android.Manifest
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Debug
 import android.os.PowerManager
@@ -29,6 +31,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
@@ -48,6 +52,557 @@ private val nonWord = Regex("[^\\p{L}\\p{M}\\p{N}]+")
 
 @RunWith(AndroidJUnit4::class)
 class SpeechModelBenchmarkInstrumentedTest {
+    @Test
+    fun recordsFinalRecognitionOnPinnedBilingualPcm() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        val debuggable = arguments.getString("mixedFinalParityDebuggable")
+        assumeTrue(debuggable != null)
+        val comparePause = arguments.getString("mixedFinalComparePause") == "true"
+        val microphone = arguments.getString("mixedFinalMicrophone") == "true"
+        require(!microphone || comparePause)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals(requireNotNull(debuggable).toBooleanStrict(),
+            context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        val directory = File(context.filesDir, "short-full-routing")
+        val pairs = loadPinnedShortBilingualPairs(directory)
+        val (english, czech) = pairs.last()
+        val cases = pairs.flatMap { (first, last) -> listOf(first to last, last to first) }
+        val controls = if (comparePause) {
+            val groups = loadPinnedShortRoutingCases(directory).map(BenchmarkCase::leveledShortRoutingFixture)
+                .groupBy(BenchmarkCase::language)
+            val sameLanguage = listOf("en", "cs").flatMap { language ->
+                val clips = groups.getValue(language)
+                clips.mapIndexed { index, clip -> clip to clips[(index + 1) % clips.size] }
+            }
+            val otherLanguages = listOf("sk", "sl").flatMap { language ->
+                groups.getValue(language).flatMapIndexed { index, clip ->
+                    val en = groups.getValue("en")[index]
+                    val cs = groups.getValue("cs")[index]
+                    if (index % 2 == 0) listOf(clip to en, cs to clip) else listOf(en to clip, clip to cs)
+                }
+            }
+            sameLanguage + otherLanguages
+        } else emptyList()
+        val inputs = if (microphone) {
+            val grouped = controls.groupBy { (first, last) ->
+                listOf(first.language, last.language).firstOrNull { it == "sk" || it == "sl" } ?: first.language
+            }
+            cases + grouped.values.flatMap { it.take(2) }
+        } else cases + controls + listOf(english to null, czech to null)
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val inputAudio = inputs.map { (first, last) ->
+            val phrase = last?.let { first.samples + FloatArray(rate) + it.samples } ?: first.samples
+            phrase + FloatArray(3 * rate / 2)
+        }
+        val microphoneAudio = if (microphone) {
+            val audio = context.getSystemService(AudioManager::class.java)
+            check(!audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                inputAudio.mapIndexed { index, playback ->
+                    recordPublicFixture(context, playback).also {
+                        Log.i(TAG, "mixed_final_pause_capture case=$index samples=${it.size}")
+                    }
+                }
+            }
+        } else null
+        val zipformer = "zipformer-en-streaming"
+        val config = SpeakConfig(activeModelId = zipformer, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("en" to zipformer, "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID),
+            routingFallbackModelId = ModelCatalog.ORUKEET_MODEL_ID, routingFallbackOnLanguageChange = true)
+        val repository = ModelRepository(context)
+        val recognition = DictationRecognition(context)
+        Log.i(TAG, "mixed_final_parity debuggable=$debuggable cases=${inputs.size} microphone=$microphone")
+        DictationModelFiles({ repository.acquireVerified(it, invalidateOnMismatch = false) }).use { files ->
+            for ((index, input) in inputs.withIndex()) {
+                val (first, last) = input
+                val name = listOfNotNull(first.name, last?.name).joinToString("+")
+                val reference = first.reference + last?.reference.orEmpty()
+                val captured = microphoneAudio?.get(index)
+                val pcm = if (captured == null) publicFixturePcm16(inputAudio[index]) else
+                    ShortArray(captured.size) { (captured[it] * 32768).toInt().toShort() }
+                val bytes = ByteBuffer.allocate(pcm.size * Short.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+                bytes.asShortBuffer().put(pcm)
+                val inputHash = MessageDigest.getInstance("SHA-256").digest(bytes.array())
+                    .joinToString("") { "%02x".format(it) }
+                val samples = pcm.normalizedPcm16()
+                check(captured == null || captured.contentEquals(samples)) { "Changed capture PCM for $name" }
+                val bounds = checkNotNull(gate.findCapturedSpeechRange(samples)) { "Missing speech in $name" }
+                val final = try {
+                    recognition.finish(config, null, false, samples, bounds, verifyModel = { files.verify(it) },
+                        retireLiveCleanup = {})
+                } catch (error: MissingLanguageRouteException) {
+                    check(error.configuredModelId == null) { "Missing assigned model in $name" }
+                    null
+                }
+                val words = final?.result?.text?.normalizedWords().orEmpty()
+                Log.i(TAG, "mixed_final_parity_case case=$name input_sha256=$inputHash span=${bounds.audio} " +
+                    "model=${final?.choice?.model?.id} language=${final?.choice?.language} " +
+                    "edits=${align(reference, words).total} words=${reference.size} text=${words.joinToString(" ")}")
+                if (comparePause) {
+                    val candidate = noPreviewPauseChoice(context, recognition, config, files, final?.choice,
+                        CapturedSpeech(samples, bounds), name)
+                    val candidateWords = candidate?.let { choice ->
+                        recognition.recognizeBatch(choice, { files.verify(it) }) { CapturedSpeech(samples, bounds) }
+                            .result?.text?.normalizedWords().orEmpty()
+                    } ?: words
+                    Log.i(TAG, "mixed_final_pause_result case=$name expected=${first.language}+${last?.language} " +
+                        "changed=${candidate != null} model=${(candidate ?: final?.choice)?.model?.id} " +
+                        "edits=${align(reference, candidateWords).total} words=${reference.size} " +
+                        "text=${candidateWords.joinToString(" ")}")
+                }
+            }
+        }
+    }
+
+    private suspend fun noPreviewPauseChoice(
+        context: Context, recognition: DictationRecognition, config: SpeakConfig, files: DictationModelFiles,
+        baseline: RecognitionChoice?, speech: CapturedSpeech, name: String,
+    ): RecognitionChoice? {
+        val (samples, bounds) = speech
+        val language = baseline?.language ?: return null
+        if (!bounds.ordinaryOnset || bounds.routingSamples > ROUTING_FINAL_SAMPLES) return null
+        val caller = coroutineContext
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val start = bounds.routingStart
+        val end = minOf(bounds.audio.last + 1, start + bounds.routingSamples, bounds.routingEndLimit)
+        val pause = gate.languagePauseMidpoint(samples, rate, maxOf(start + 3 * rate, end - 6 * rate) until end - 2 * rate,
+            caller::ensureActive) ?: return null
+        val head = gate.findSpeechRange(samples, rate, endExclusive = pause, startInclusive = start,
+            checkpoint = caller::ensureActive)?.takeIf { it.routingSamples >= 2 * rate } ?: return null
+        val tail = gate.findSpeechRange(samples, rate, endExclusive = end, startInclusive = pause,
+            checkpoint = caller::ensureActive)?.takeIf { it.routingSamples >= 2 * rate } ?: return null
+        val spec = checkNotNull(ModelCatalog.byId(config.detectorModelId))
+        files.verify(spec)
+        val (before, after) = SpeechLanguageDetector(context, spec).use { detector ->
+            detector.detect(head.trim(samples)) to detector.detect(tail.trim(samples))
+        }
+        val candidate = if (before != after && before in config.routes && after in config.routes &&
+            (language == before || language == after) && listOf(head, tail).all {
+                supportsSpeechRetry(context.assets, samples, it.audio, requireValidScore = true,
+                    requireSustainedSpeech = true, checkpoint = caller::ensureActive)
+            }) recognition.selectModel(config, after, previewLanguage = before).takeIf {
+                it.model.id == ModelCatalog.ORUKEET_MODEL_ID && it.language == null
+            } else null
+        Log.i(TAG, "mixed_final_pause_labels case=$name pause=$pause leading=${head.audio} ending=${tail.audio} " +
+            "baseline=$language before=$before after=$after changed=${candidate != null}")
+        return candidate
+    }
+
+    @Test
+    fun comparesPauseEvidenceAfterCzechBatchOpenings() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("czechBatchPauseEvidence") == "true")
+        val digitalOnly = arguments.getString("routedPcmReplay") == "true"
+        val compareSilero = arguments.getString("czechBatchSileroPause") == "true"
+        val compareUnassigned = arguments.getString("czechBatchUnassignedPause") == "true"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val rate = AudioCapture.SAMPLE_RATE
+        val caller = coroutineContext
+        val gate = SpeechGate()
+        val fixtures = loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing"))
+            .associate { it.name to it.leveledShortRoutingFixture() }
+        val pairs = listOf(
+            "cs-12893857618241686520.wav" to "en-15171207303196664800.wav",
+            "cs-17601571562489382698.wav" to "en-10846227846460802233.wav",
+            "cs-6672510053332439564.wav" to "en-14159306883861268418.wav",
+        )
+        val controls = pairs.indices.map { index -> pairs[index].first to pairs[(index + 1) % pairs.size].first } +
+            if (compareSilero) listOf("sk", "sl").map { language ->
+                pairs.first().first to fixtures.values.first { it.language == language }.name
+            } else emptyList()
+        val slavicControls = if (compareUnassigned) fixtures.values.filter { it.language in setOf("sk", "sl") }
+            .mapIndexed { index, opening -> opening.name to pairs[index % pairs.size].second } else emptyList()
+        val acousticPairs = if (compareUnassigned) pairs + listOf("sk", "sl").flatMap { language ->
+            slavicControls.filter { (name, _) -> fixtures.getValue(name).language == language }.take(2)
+        } else pairs + controls
+        data class Input(
+            val opening: BenchmarkCase, val ending: BenchmarkCase, val source: String, val speech: CapturedSpeech,
+            val alignedEnding: Int?,
+        )
+        val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            val audio = context.getSystemService(AudioManager::class.java)
+            check(digitalOnly || !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+            (pairs + controls + slavicControls).flatMap { (first, last) ->
+                val opening = fixtures.getValue(first)
+                val ending = fixtures.getValue(last)
+                val prefix = opening.samples + FloatArray(rate)
+                val fixture = prefix + ending.samples
+                val playback = fixture + FloatArray(3 * rate / 2)
+                val digital = publicFixturePcm16(playback)
+                fun observe(source: String, samples: FloatArray, aligned: Int?) =
+                    Input(opening, ending, source, CapturedSpeech(samples, gate.speechRange(samples, rate)), aligned)
+                val pcm = observe("pcm", digital.normalizedPcm16(), rate / 2 + prefix.size)
+                if (digitalOnly) {
+                    listOf(pcm, observe("pcm_extended", withRetainedTestTail(digital).normalizedPcm16(), pcm.alignedEnding))
+                } else if ((first to last) in acousticPairs) {
+                    val mic = recordPublicFixture(context, playback)
+                    listOf(pcm, observe("mic", mic, alignedAcousticFixtureCut(fixture, prefix.size, mic)))
+                } else listOf(pcm)
+            }
+        }
+
+        val repository = ModelRepository(context)
+        val detectorModel = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val fast = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val fallback = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val config = SpeakConfig(activeModelId = fast.id, livePreview = true, routingEnabled = true,
+            detectorModelId = detectorModel.id, routes = mapOf("cs" to fast.id, "en" to "zipformer-en-streaming"),
+            routingFallbackModelId = fallback.id, routingFallbackOnLanguageChange = true)
+        class Selected(val model: String) : RuntimeException()
+        val misses = mutableListOf<Input>()
+        checkNotNull(repository.acquireVerified(detectorModel)).use {
+            SpeechLanguageDetector(context, detectorModel).use { detector ->
+                detector.prepareVoxLingua()
+                for (input in inputs) {
+                    val (first, last, source, speech, alignedEnding) = input
+                    val (samples, bounds) = speech
+                    val start = bounds.routingStart
+                    val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, start + bounds.routingSamples)
+                    fun detect(span: IntRange?) = span?.let { detector.detect(samples.copyOfRange(it.first, it.last + 1)) }
+                    fun speechIn(span: IntRange) = supportsSpeechRetry(context.assets, samples, span,
+                        requireValidScore = true, requireSustainedSpeech = true, checkpoint = caller::ensureActive)
+                    val prefix = detect(start until minOf(start + 3 * rate, end))
+                    val preview = "cs".takeIf { prefix == it }
+                    val finalChecks = mutableListOf<String>()
+                    val route = try {
+                        DictationRecognition(context).finish(config, null, false, samples, bounds,
+                            verifyModel = { throw Selected(it.id) }, detectLanguage = { audio ->
+                                detector.detect(audio).also { finalChecks += "${audio.size}:$it" }
+                            }, previewLanguage = preview, retireLiveCleanup = {})
+                        error("Expected the production route before model opening")
+                    } catch (selected: Selected) {
+                        selected.model
+                    } catch (_: MissingLanguageRouteException) {
+                        "unassigned"
+                    }
+                    val pause = gate.languagePauseMidpoint(samples, rate,
+                        (start + 3 * rate) until minOf(start + 6 * rate, end - 2 * rate), caller::ensureActive)
+                    val leading = pause?.let { start until it }
+                    val ending = pause?.let {
+                        gate.findSpeechRange(samples, rate, startInclusive = it, endExclusive = end,
+                            checkpoint = caller::ensureActive)?.takeIf { tail -> tail.routingSamples >= 2 * rate }
+                    }?.let { it.routingStart until minOf(it.audio.last + 1, it.routingStart + 3 * rate) }
+                    val before = detect(leading)
+                    val after = detect(ending)
+                    val voiced = leading != null && ending != null && speechIn(leading) && speechIn(ending)
+                    val switches = route == fast.id && preview == "cs" && before == "cs" && after == "en" && voiced
+                    val aligned = alignedEnding?.takeIf { it in samples.indices && samples.size - it >= 2 * rate }
+                    val alignedLabel = detect(aligned?.let { it until minOf(it + 3 * rate, samples.size) })
+                    if (last.language == "en" && (route == fast.id || source == "pcm_extended")) misses += input
+                    Log.i(TAG, "czech_batch_pause case=${first.name}+${last.name} source=$source expected=${last.language} " +
+                        "samples=${samples.size} routing=${bounds.routingSamples} span=${bounds.audio} " +
+                        "prefix=$prefix final=${finalChecks.joinToString(",")} route=$route pause=$pause " +
+                        "before=$before after=$after voiced=$voiced candidate=$switches aligned=$aligned aligned_label=$alignedLabel")
+                    if (compareSilero) {
+                        val started = SystemClock.elapsedRealtimeNanos()
+                        val pauses = measureSileroPauses(context, samples, start until end, caller::ensureActive)
+                        val vadUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
+                        for ((threshold, gap) in pauses) {
+                            val midpoint = gap?.let { (it.first + it.last + 1) / 2 }
+                            val resumed = gap?.last?.plus(1)?.takeIf { end - it >= 2 * rate }
+                            val head = midpoint?.let { start until it }
+                            val tail = resumed?.let { it until minOf(it + 3 * rate, end) }
+                            val firstLabel = detect(head)
+                            val lastLabel = detect(tail)
+                            val confirmed = head != null && tail != null && speechIn(head) && speechIn(tail)
+                            val selects = route == fast.id && prefix == "cs" && firstLabel == "cs" && lastLabel == "en" && confirmed
+                            Log.i(TAG, "czech_batch_silero case=${first.name}+${last.name} source=$source expected=${last.language} " +
+                                "threshold=$threshold gap=$gap energy_pause=$pause before=$firstLabel after=$lastLabel " +
+                                "voiced=$confirmed eligible=${route == fast.id && prefix == "cs"} candidate=$selects vad_us=$vadUs")
+                        }
+                    }
+                    if (compareUnassigned) {
+                        val bothAssigned = before == "cs" && after == "en" && voiced
+                        val eligible = route == "unassigned" && preview == null
+                        Log.i(TAG, "czech_batch_unassigned case=${first.name}+${last.name} source=$source " +
+                            "expected_opening=${first.language} eligible=$eligible independently_routed=$bothAssigned " +
+                            "candidate=${eligible && bothAssigned}")
+                    }
+                }
+            }
+        }
+
+        for (model in listOf(fast, fallback)) {
+            checkNotNull(repository.acquireVerified(model)).use {
+                LocalRecognizer(context, model, "cs".takeIf { model.manualLanguage }).use { recognizer ->
+                    for ((first, last, source, speech) in misses) {
+                        val span = if (model == fast) fastConformerDecodeSpan(speech) else orukeetDecodeSpan(speech)
+                        val words = recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = span).text.normalizedWords()
+                        val reference = first.reference + last.reference
+                        Log.i(TAG, "czech_batch_decode case=${first.name}+${last.name} source=$source " +
+                            "model=${model.id} errors=${align(reference, words).total} words=${reference.size} text=${words.joinToString(" ")}")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun comparesLanguageAndDecoderEvidenceForShortEndings() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("shortEndingEvidence") == "true")
+        val compareStop = args.getString("shortEndingCompareStop") == "true"
+        val scoresOnly = args.getString("shortEndingScoresOnly") == "true"
+        require(!(compareStop && scoresOnly))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val caller = coroutineContext
+        val fixtures = loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing"))
+            .map(BenchmarkCase::leveledShortRoutingFixture)
+        val opening = fixtures.single { it.name == "en-9810650684898829002.wav" }
+        val target = fixtures.single { it.name == "cs-3881166977906690356.wav" }
+        val prefix = opening.samples + FloatArray(rate)
+        fun playback(ending: BenchmarkCase) = prefix + ending.samples + FloatArray(3 * rate / 2)
+
+        data class Input(val fixture: BenchmarkCase, val source: String, val samples: FloatArray)
+        data class ObservedEnding(val input: Input, val speech: CapturedSpeech, val span: IntRange, val pauseSpan: IntRange?)
+        val inputs = fixtures.map { Input(it, "pcm", publicFixturePcm16(playback(it)).normalizedPcm16()) }.toMutableList()
+        if (args.getString("shortEndingMicrophone") == "true") {
+            val audio = context.getSystemService(AudioManager::class.java)
+            check(!audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
+                "The public fixture requires audible speaker playback"
+            }
+            val acoustic = if (scoresOnly) {
+                listOf(target) + fixtures + target
+            } else if (compareStop) {
+                listOf(target, target) + fixtures.filter {
+                    it.name in setOf("cs-17601571562489382698.wav", "cs-6672510053332439564.wav")
+                } + listOf("en", "sk", "sl").flatMap { language -> fixtures.filter { it.language == language }.take(2) }
+            } else listOf(target)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                acoustic.forEachIndexed { index, ending ->
+                    val source = if (compareStop || scoresOnly) "microphone-${index + 1}" else "microphone"
+                    inputs += Input(ending, source, recordPublicFixture(context, playback(ending)))
+                    if (compareStop || scoresOnly) Log.i(TAG, "short_live_capture case=${ending.name} source=$source")
+                }
+            }
+        }
+
+        val repository = ModelRepository(context)
+        val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        if (compareStop) {
+            checkNotNull(repository.acquireVerified(spec, reuseRecent = false)).use {
+                SpeechLanguageDetector(context, spec).use { detector ->
+                    detector.prepareVoxLingua()
+                    for ((fixture, source, samples) in inputs) {
+                        compareShortLiveStop(context, detector, spec.id, fixture, source, samples)
+                    }
+                }
+            }
+            return@runBlocking
+        }
+        val observed = mutableListOf<ObservedEnding>()
+        var scores = ""
+        check(VoxLinguaDetector.observeScoresForTest == null)
+        VoxLinguaDetector.observeScoresForTest = { labels, values, _ ->
+            val ranked = values.indices.sortedByDescending { values[it] }
+            val top = ranked.take(3).joinToString(",") { "${labels[it]}:${values[it]}" }
+            val czech = labels.indexOf("cs")
+            scores = "top=$top cs_rank=${ranked.indexOf(czech) + 1} cs_score=${values[czech]}"
+        }
+        try {
+            checkNotNull(repository.acquireVerified(spec, reuseRecent = false)).use {
+                SpeechLanguageDetector(context, spec).use { detector ->
+                    detector.prepareVoxLingua()
+                    for (input in inputs) {
+                        caller.ensureActive()
+                        val samples = input.samples
+                        val bounds = gate.speechRange(samples, rate)
+                        val resume = gate.PreviewLanguageWindow(rate, 2 * rate)
+                        val firstEnding = samples.indices.step(4_096).firstNotNullOfOrNull { offset ->
+                            val window = resume.accept(samples.copyOfRange(offset, minOf(offset + 4_096, samples.size)))
+                            if (window != null) resume.resolve(retry = false)
+                            window?.takeIf { it.start >= prefix.size }
+                        }
+                        if (firstEnding == null) {
+                            Log.i(TAG, "short_ending_input case=${input.fixture.name} source=${input.source} resumed=false")
+                            continue
+                        }
+                        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                        val voiced = if (firstEnding.start < end) gate.findSpeechRange(samples, rate,
+                            startInclusive = firstEnding.start, endExclusive = end, checkpoint = caller::ensureActive) else null
+                        if (voiced == null) {
+                            Log.i(TAG, "short_ending_input case=${input.fixture.name} source=${input.source} resumed=true voiced=false")
+                            continue
+                        }
+                        val search = maxOf(bounds.audio.first, firstEnding.start - 2 * rate) until firstEnding.start
+                        val pauseSpan = gate.languagePauseMidpoint(samples, rate, search, caller::ensureActive)
+                            ?.let { it..voiced.audio.last }
+                        val ranges = mutableMapOf(
+                            "first_2s" to (firstEnding.start until firstEnding.start + firstEnding.samples.size),
+                            "first_3s" to (firstEnding.start until minOf(samples.size, firstEnding.start + 3 * rate)),
+                            "speech" to voiced.audio,
+                        )
+                        if (pauseSpan != null) ranges["pause"] = pauseSpan
+                        for ((variant, span) in ranges) {
+                            scores = ""
+                            val started = SystemClock.elapsedRealtimeNanos()
+                            val label = detector.detect(samples.copyOfRange(span.first, span.last + 1))
+                            val detectUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
+                            check(scores.isNotEmpty())
+                            Log.i(TAG, "short_ending_lid case=${input.fixture.name} expected=${input.fixture.language} " +
+                                "source=${input.source} variant=$variant span=$span label=$label $scores detect_us=$detectUs")
+                        }
+                        observed += ObservedEnding(input, CapturedSpeech(samples, bounds), voiced.audio, pauseSpan)
+                    }
+                }
+            }
+        } finally {
+            VoxLinguaDetector.observeScoresForTest = null
+        }
+        if (scoresOnly) {
+            check(observed.size == inputs.size) { "A short-ending input had no resumed speech" }
+            return@runBlocking
+        }
+        val decodable = observed.filter { it.input.fixture.language == "cs" }
+
+        if (args.getString("shortEndingCompareWhisper") == "true") {
+            val whisper = checkNotNull(ModelCatalog.byId("whisper-base-lid"))
+            checkNotNull(repository.acquireVerified(whisper)).use {
+                SpeechLanguageDetector(context, whisper).use { detector ->
+                    for ((input, _, ending, pauseSpan) in observed) {
+                        val span = pauseSpan ?: ending
+                        val started = SystemClock.elapsedRealtimeNanos()
+                        val label = detector.detect(input.samples.copyOfRange(span.first, span.last + 1))
+                        val detectUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
+                        Log.i(TAG, "short_ending_whisper_lid case=${input.fixture.name} expected=${input.fixture.language} " +
+                            "source=${input.source} span=$span label=$label detect_us=$detectUs")
+                    }
+                }
+            }
+        }
+        val modelIds = listOf("zipformer-en-streaming", ModelCatalog.ORUKEET_MODEL_ID,
+            ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID, ModelCatalog.PARAKEET_V3_MODEL_ID) +
+            listOfNotNull("whisper-base-int8".takeIf { args.getString("shortEndingCompareWhisper") == "true" })
+        for (id in modelIds) {
+            val model = checkNotNull(ModelCatalog.byId(id))
+            val language = when (id) {
+                "zipformer-en-streaming" -> "en"
+                ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID, "whisper-base-int8" -> "cs"
+                else -> null
+            }
+            checkNotNull(repository.acquireVerified(model)).use {
+                LocalRecognizer(context, model, language).use { recognizer ->
+                    for ((input, speech, ending, pauseSpan) in decodable) {
+                        if (id == "whisper-base-int8" && input.fixture.name != target.name) continue
+                        suspend fun score(variant: String, span: IntRange, reference: List<String>) {
+                            val started = SystemClock.elapsedRealtimeNanos()
+                            val text = recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = span).text
+                            val words = text.normalizedWords()
+                            Log.i(TAG, "short_ending_decode case=${input.fixture.name} source=${input.source} " +
+                                "model=$id variant=$variant span=$span errors=${align(reference, words).total} " +
+                                "words=${reference.size} decode_us=${(SystemClock.elapsedRealtimeNanos() - started) / 1_000} " +
+                                "text=${words.joinToString(" ")}")
+                        }
+                        if (language != "en") {
+                            score("ending", ending, input.fixture.reference)
+                            if (pauseSpan != null) score("pause", pauseSpan, input.fixture.reference)
+                        }
+                        if (language != "cs" && input.fixture.name == target.name) {
+                            val span = if (id == ModelCatalog.ORUKEET_MODEL_ID) orukeetDecodeSpan(speech) else speech.bounds.audio
+                            score("whole", span, opening.reference + input.fixture.reference)
+                        }
+                    }
+                }
+            }
+        }
+        check(decodable.any { it.input.fixture.name == target.name && it.input.source == "pcm" })
+        if (args.getString("shortEndingMicrophone") == "true") {
+            check(decodable.any { it.input.fixture.name == target.name && it.input.source == "microphone" })
+        }
+    }
+
+    private suspend fun compareShortLiveStop(
+        context: Context, detector: SpeechLanguageDetector, detectorId: String,
+        fixture: BenchmarkCase, source: String, samples: FloatArray,
+    ) {
+        val rate = AudioCapture.SAMPLE_RATE
+        val caller = coroutineContext
+        val gate = SpeechGate()
+        val bounds = gate.speechRange(samples, rate)
+        var offset = 0
+        fun nextChunk(): FloatArray? {
+            if (offset >= samples.size) return null
+            val end = minOf(offset + 4_096, samples.size)
+            return samples.copyOfRange(offset, end).also { offset = end }
+        }
+        val routed = gate.readRoutedPrefix(rate, nextChunk = ::nextChunk)
+        val openingAudio = routed.languageAudio()
+        val opening = detector.detect(openingAudio)
+        val limit = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+        val windows = gate.PreviewLanguageWindow(rate, 2 * rate)
+        var window = windows.accept(routed.previewAudio)
+        var live: ConfirmedLiveEnding? = null
+        var liveLabel: String? = null
+        while (window != null || offset < samples.size) {
+            val candidate = window
+            if (candidate != null) {
+                liveLabel = detector.detect(candidate.samples)
+                if (liveLabel != "en") {
+                    if (liveLabel == "cs" && supportsSpeechRetry(context.assets, candidate.samples, candidate.samples.indices,
+                            requireValidScore = true, requireSustainedSpeech = true, checkpoint = caller::ensureActive)) {
+                        val start = checkNotNull(routed.captureOffset) + candidate.start
+                        live = ConfirmedLiveEnding("cs", start until start + candidate.samples.size, candidate.samples)
+                    }
+                    break
+                }
+                windows.resolve(retry = false)
+            }
+            window = nextChunk()?.let(windows::accept)
+        }
+        val english = checkNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val fallback = ModelCatalog.ORUKEET_MODEL_ID
+        val config = SpeakConfig(activeModelId = english.id, livePreview = true, routingEnabled = true, detectorModelId = detectorId,
+            routes = mapOf("en" to english.id, "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID),
+            routingFallbackModelId = fallback, routingFallbackOnLanguageChange = true)
+        val preview = SessionRecognition(RecognitionChoice(english, "en"), null, openingAudio.size,
+            requiresFinalLanguageCheck = true, confirmedLiveEnding = live).takeIf { opening == "en" }
+        class Chosen(val id: String) : RuntimeException()
+        val finalLabels = mutableListOf<String?>()
+        val model = try {
+            DictationRecognition(context).finish(config, preview, false, samples, bounds,
+                verifyModel = { throw Chosen(it.id) }, detectLanguage = { detector.detect(it).also(finalLabels::add) },
+                previewLanguage = preview?.choice?.language, retireLiveCleanup = {})
+            error("Expected to intercept the production model selection")
+        } catch (choice: Chosen) {
+            choice.id
+        } catch (_: MissingLanguageRouteException) {
+            "unassigned"
+        }
+        val start = live?.span?.first
+        fun detect(span: IntRange?) = span?.let { detector.detect(samples.copyOfRange(it.first, it.last + 1)) }
+        val pause = start?.let {
+            gate.languagePauseMidpoint(samples, rate, maxOf(bounds.routingStart, it - 2 * rate) until it, caller::ensureActive)
+        }
+        val leading = pause?.takeIf { it - bounds.routingStart >= 2 * rate }?.let { bounds.routingStart until it }
+        val before = detect(leading)
+        val openingVoiced = before == "en" && leading != null && supportsSpeechRetry(context.assets, samples, leading,
+            requireValidScore = true, requireSustainedSpeech = true, checkpoint = caller::ensureActive)
+        val afterPause = detect(pause?.takeIf { limit - it >= 2 * rate }?.let { it until limit })
+        val threeSeconds = detect(start?.takeIf { it + 3 * rate <= samples.size }?.let { it until it + 3 * rate })
+        val voiceEnd = start?.takeIf { it < limit }?.let {
+            SpeechGate(paddingMs = 0).findSpeechRange(samples, rate, startInclusive = it, endExclusive = limit,
+                checkpoint = caller::ensureActive)
+        }?.let { it.routingStart + it.routingSamples }
+        val eligible = model == english.id && live != null && live.matches(samples) && opening == "en" && openingVoiced &&
+            live.span.first in bounds.routingStart..(limit - 2 * rate) && bounds.ordinaryOnset &&
+            bounds.routingSamples <= ROUTING_FINAL_SAMPLES && finalLabels.size == 2 && finalLabels[0] == "en" &&
+            finalLabels[1] !in config.routes
+        Log.i(TAG, "short_live_stop case=${fixture.name} expected=${fixture.language} source=$source opening=$opening " +
+            "live=$liveLabel confirmed=${live != null} live_span=${live?.span} final=${finalLabels.joinToString(",")} " +
+            "route=$model pause=$pause leading=$before pause_tail=$afterPause extended=$threeSeconds " +
+            "retained_end=$limit voice_end=$voiceEnd " +
+            "eligible=$eligible corroborated=${eligible && (afterPause == "cs" || threeSeconds == "cs")} " +
+            "covered=${eligible && voiceEnd != null && voiceEnd <= live.span.last + 1}")
+    }
+
     @Test
     fun comparesResumedLanguageWindowsAfterAPause() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
@@ -841,7 +1396,11 @@ class SpeechModelBenchmarkInstrumentedTest {
     fun comparesCzechDecoderSearchOnTheSameInputs() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         val compareThreads = arguments.getString("czechThreadComparison") == "true"
-        assumeTrue(compareThreads || arguments.getString("czechDecoderSearch") == "true")
+        val spanMode = arguments.getString("czechDecodeSpans")
+        val controlsOnly = spanMode == "controls"
+        val compareSpans = spanMode == "true" || controlsOnly
+        assumeTrue(compareThreads || compareSpans || arguments.getString("czechDecoderSearch") == "true")
+        require(!(compareThreads && compareSpans))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         fun installed(id: String) = checkNotNull(ModelCatalog.byId(id)).also {
@@ -849,11 +1408,14 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
         val parakeet = installed("parakeet-tdt-v3-int8")
         val orukeet = if (compareThreads) null else installed(ModelCatalog.ORUKEET_MODEL_ID)
-        val whisper = if (compareThreads) null else installed("whisper-base-int8")
+        val whisper = if (compareThreads || compareSpans) null else installed("whisper-base-int8")
+        val fastConformer = if (compareSpans) installed(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID) else null
         val directory = File(context.filesDir, "czech-search-corpus")
-        assertEquals("Pinned Czech development subset",
-            "8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f", sha256(File(directory, "cases.tsv")))
-        val cases = loadCases(directory, mapOf("cs" to 12))
+        val cases = if (controlsOnly) emptyList() else {
+            assertEquals("Pinned Czech development subset", "8d26962dcedebf92127867dfacd80319b9fb5557e0eeb07da675792ea36d972f",
+                sha256(File(directory, "cases.tsv")))
+            loadCases(directory, mapOf("cs" to 12))
+        }
         val control = BenchmarkCase("cs", "control-start", CZECH_REFERENCE.normalizedWords(),
             pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256))
         data class Input(val case: BenchmarkCase, val source: String, val speech: CapturedSpeech?)
@@ -876,6 +1438,66 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
         val rows = mutableListOf<String>()
         val results = mutableMapOf<Pair<String, String>, RecognitionResult>()
+        if (compareSpans) {
+            data class DecodeInput(val mode: String, val samples: FloatArray, val span: IntRange)
+            val checkpoint = coroutineContext::ensureActive
+            for (model in listOf(parakeet, checkNotNull(fastConformer), checkNotNull(orukeet))) {
+                checkNotNull(repository.acquireVerified(model)).use {
+                    LocalRecognizer(context, model, "cs".takeIf { model.manualLanguage }).use { recognizer ->
+                        val digitalControl = mutableMapOf<String, List<String>>()
+                        for ((index, input) in inputs.withIndex()) {
+                            val (case, source, speech) = input
+                            val captured = checkNotNull(speech) { "No admitted speech for ${case.name} $source" }
+                            val (samples, bounds) = captured
+                            val variants = when (model.id) {
+                                ModelCatalog.PARAKEET_V3_MODEL_ID -> {
+                                    val span = if (bounds.ordinaryOnset && bounds.audio.first == bounds.routingStart) {
+                                        parakeetV3DecodeSpan(context.assets, samples, bounds.audio, checkpoint)
+                                    } else bounds.audio
+                                    val padded = FloatArray(samples.size)
+                                    samples.copyInto(padded, span.first, span.first, span.last + 1)
+                                    val fixedStart = maxOf(0, span.first - AudioCapture.SAMPLE_RATE * 320 / 1_000)
+                                    listOf(
+                                        DecodeInput("guarded", samples, span),
+                                        DecodeInput("lead_320ms", samples, fixedStart..span.last),
+                                        DecodeInput("capture_lead", samples, 0..span.last),
+                                        DecodeInput("capture_tail", samples, span.first..samples.lastIndex),
+                                        DecodeInput("full_capture", samples, samples.indices),
+                                        DecodeInput("zero_surround", padded, padded.indices),
+                                    )
+                                }
+                                ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID ->
+                                    listOf(DecodeInput("production_span", samples, fastConformerDecodeSpan(captured)))
+                                else -> listOf(DecodeInput("production_span", samples, orukeetDecodeSpan(captured, checkpoint)))
+                            }
+                            val order = if (index / 2 % 2 == 0) variants else variants.asReversed()
+                            for ((mode, pcm, span) in order) {
+                                val cpuStart = Process.getElapsedCpuTime()
+                                val start = SystemClock.elapsedRealtimeNanos()
+                                val words = recognizer.transcribe(pcm, splitOrukeetAtPauses = true, span = span)
+                                    .text.normalizedWords()
+                                val wallUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
+                                val cpuMs = Process.getElapsedCpuTime() - cpuStart
+                                if (source == "digital" && case.name == "control-start") digitalControl[mode] = words
+                                if (source == "digital" && case.name == "control-end") {
+                                    assertEquals("Repeat changed ${model.id} $mode control", digitalControl.getValue(mode), words)
+                                }
+                                val edits = align(case.reference, words)
+                                val row = "czech_span_case fixture=${case.name} source=$source model=${model.id} mode=$mode " +
+                                    "span=${span.first}..${span.last} samples=${samples.size} words=${case.reference.size} " +
+                                    "edits=${edits.total} empty=${words.isEmpty()} " +
+                                    "first=${words.firstOrNull() == case.reference.first()} last=${words.lastOrNull() == case.reference.last()} " +
+                                    "wall_us=$wallUs cpu_ms=$cpuMs"
+                                rows.add(row)
+                                Log.i(TAG, row)
+                            }
+                        }
+                    }
+                }
+            }
+            assertEquals(if (controlsOnly) 32 else 224, rows.size)
+            return@runBlocking
+        }
         suspend fun compare(model: ModelSpec, mode: String, beam: Boolean = false, threads: Int? = null, round: Int = 0) {
             val language = "cs".takeIf { model.manualLanguage }
             checkNotNull(repository.acquireVerified(model)).use {
@@ -1103,12 +1725,55 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
         val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
         val clips = mapOf("cs" to czech, "en" to english)
+        val pauseEvidence = arguments.getString("parakeetV3PauseEvidence")
+        if (pauseEvidence != null) {
+            require(pauseEvidence in setOf("microphone", "corpus", "acoustic-corpus", "short-lead"))
+            compareParakeetPauseEvidence(context, clips, mode = pauseEvidence)
+            return@runBlocking
+        }
         val references = mapOf("cs" to CZECH_REFERENCE.normalizedWords(), "en" to ENGLISH_REFERENCE.normalizedWords())
         val parakeet = ModelCatalog.PARAKEET_V3_MODEL_ID
         val config = SpeakConfig(activeModelId = parakeet, routingEnabled = true, livePreview = true,
             detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to parakeet, "en" to "zipformer-en-streaming"),
             routingFallbackModelId = parakeet)
         val recognition = DictationRecognition(context)
+        if (arguments.getString("compareCzechPresetMixedSpeech") == "true") {
+            val trim = SpeechGate(paddingMs = 20)
+            val opening = trim.trim(czech, rate)
+            val ending = trim.trim(english, rate)
+            val czechWords = references.getValue("cs")
+            val englishWords = references.getValue("en")
+            val models = listOf(parakeet, ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                for (gapMs in listOf(0, 1_000)) {
+                    // The preceding Czech speech fills the opening language window.
+                    val fixture = opening + FloatArray(rate / 2) + opening + FloatArray(gapMs * rate / 1_000) + ending
+                    val reference = czechWords + czechWords + englishWords
+                    val microphone = recordPublicFixture(context, fixture)
+                    val playback = publicFixturePcm16(fixture).normalizedPcm16()
+                    for ((source, samples) in listOf("digital" to playback, "microphone" to microphone)) {
+                        val bounds = gate.speechRange(samples, rate)
+                        val order = if (gapMs == 0) models else models.asReversed()
+                        DictationModelFiles(repository::acquireVerified).use { files ->
+                            for (id in order) {
+                                val routed = config.copy(activeModelId = "zipformer-en-streaming", livePreview = false,
+                                    routes = config.routes + ("cs" to id), routingFallbackModelId = null)
+                                val selected = recognition.finish(routed, null, false, samples, bounds,
+                                    verifyModel = { files.verify(it) }, retireLiveCleanup = {})
+                                assertEquals("Czech opening in $source with ${gapMs}ms gap", "cs", selected.choice.language)
+                                assertEquals(id, selected.choice.model.id)
+                                val words = checkNotNull(selected.result).text.normalizedWords()
+                                Log.i(TAG, "preset_mixed_case source=$source gap_ms=$gapMs model=$id ref_words=${reference.size} " +
+                                    "edits=${align(reference, words).total} ends_with_english=${words.takeLast(englishWords.size) == englishWords} " +
+                                    "text=${words.joinToString(" ")}")
+                            }
+                        }
+                    }
+                }
+            }
+            return@runBlocking
+        }
         if (arguments.getString("parakeetV3AcousticJunction") == "true") {
             compareAcousticParakeetJunctions(context, repository, recognition, config, clips, references)
             return@runBlocking
@@ -1143,6 +1808,137 @@ class SpeechModelBenchmarkInstrumentedTest {
                 }
                 if (first == second) assertEquals("Preserve same-language output: $first", outputs[false], outputs[true])
             }
+        }
+    }
+
+    private suspend fun compareParakeetPauseEvidence(context: Context, clips: Map<String, FloatArray>, mode: String) {
+        val rate = AudioCapture.SAMPLE_RATE
+        val gate = SpeechGate()
+        val trim = SpeechGate(paddingMs = 20)
+        val caller = coroutineContext
+        val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val shortLead = mode == "short-lead"
+        val shortLeadCases = mutableListOf<Pair<String, CapturedSpeech>>()
+        val corpus = if (mode == "microphone") emptyMap() else {
+            loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing"))
+                .filter { it.language in clips }
+                .groupBy({ it.language }) { case ->
+                    val rms = sqrt(case.samples.sumOf { (it * it).toDouble() } / case.samples.size).toFloat()
+                    val gain = minOf(0.06f / rms, 0.75f / case.samples.maxOf(::abs))
+                    trim.trim(FloatArray(case.samples.size) { case.samples[it] * gain }, rate)
+                }
+        }
+        var scores = ""
+        check(VoxLinguaDetector.observeScoresForTest == null)
+        VoxLinguaDetector.observeScoresForTest = { labels, values, _ ->
+            scores = "en=${values[labels.indexOf("en")]} cs=${values[labels.indexOf("cs")]} best=${values.max()}"
+        }
+        try {
+            DictationModelFiles(ModelRepository(context)::acquireVerified).use { files ->
+                files.verify(spec)
+                SpeechLanguageDetector(context, spec).use { detector ->
+                    detector.prepareVoxLingua()
+                    fun measure(name: String, first: String, last: String, samples: FloatArray, seam: Int) {
+                        val bounds = gate.speechRange(samples, rate)
+                        val start = bounds.audio.first
+                        val end = minOf(bounds.audio.last + 1, bounds.routingEndLimit, bounds.routingStart + bounds.routingSamples)
+                        val pause = gate.languagePauseMidpoint(samples, rate, start + 2 * rate until end - 2 * rate,
+                            caller::ensureActive)
+                        Log.i(TAG, "parakeet_pause_evidence case=$name first=$first last=$last seam=$seam pause=$pause start=$start")
+                        if (pause == null) return
+                        fun score(window: String, from: Int, to: Int): Pair<String?, Int> {
+                            val audio = samples.copyOfRange(from, to)
+                            scores = ""
+                            val label = detector.detect(audio)
+                            val speechSamples = gate.findSpeechRange(audio, rate)?.routingSamples ?: 0
+                            check(scores.isNotEmpty())
+                            Log.i(TAG, "parakeet_pause_score case=$name window=$window label=$label $scores " +
+                                "speech_samples=$speechSamples")
+                            return label to speechSamples
+                        }
+                        val before = listOf(6, 4, 3, 2).associateWith { seconds ->
+                            score("before_$seconds", maxOf(start, pause - seconds * rate), pause)
+                        }
+                        val after = score("after_6", pause, minOf(end, pause + 6 * rate))
+                        if (shortLead && before.getValue(6).first == first && after.first == last &&
+                            pause - 3 * rate > start && before.getValue(3).first == last && before.getValue(2).first == last &&
+                            before.getValue(3).second in 3 * rate / 2 until 2 * rate && before.getValue(2).second >= 3 * rate / 2) {
+                            shortLeadCases += name to CapturedSpeech(samples, bounds)
+                        }
+                    }
+                    suspend fun playAndMeasure(
+                        name: String, first: String, last: String, fixture: FloatArray, openingSamples: Int,
+                        silenceBeforeChange: Int = 0,
+                    ) {
+                        val captured = recordPublicFixture(context, fixture)
+                        val alignment = alignedAcousticFixtureCut(fixture, openingSamples, captured)
+                        if (alignment == null) Log.i(TAG, "parakeet_pause_alignment_failed case=$name")
+                        else measure(name, first, last, captured, alignment + silenceBeforeChange / 2)
+                    }
+                    for ((first, last) in listOf("cs" to "en", "en" to "cs")) {
+                        if (shortLead && first != "en") continue
+                        val opening = trim.trim(clips.getValue(first), rate)
+                        val ending = trim.trim(clips.getValue(last), rate)
+                        if (mode == "microphone") {
+                            for ((take, gapMs) in listOf(0, 1_000, 0).withIndex()) {
+                                val gap = FloatArray(gapMs * rate / 1_000)
+                                playAndMeasure("mic_${first}_${last}_${gapMs}_$take", first, last,
+                                    opening + gap + ending, opening.size, silenceBeforeChange = gap.size)
+                            }
+                        } else if (mode == "acoustic-corpus") {
+                            val openings = corpus.getValue(first)
+                            val endings = corpus.getValue(last)
+                            val gap = FloatArray(rate)
+                            for (index in listOf(1, 2, 3, 5)) {
+                                val head = openings[index]
+                                val tail = endings[index]
+                                playAndMeasure("acoustic_true_${first}_${last}_$index", first, last,
+                                    head + gap + tail, head.size, silenceBeforeChange = gap.size)
+                                val earlyEnding = tail.copyOf(minOf(tail.size, 2 * rate))
+                                val lateEnding = endings[(index + 1) % endings.size]
+                                playAndMeasure("acoustic_late_${first}_${last}_$index", first, last,
+                                    head + earlyEnding + gap + lateEnding, head.size)
+                            }
+                        } else {
+                            val openings = corpus.getValue(first)
+                            val endings = corpus.getValue(last)
+                            val gap = FloatArray(rate)
+                            for ((index, pair) in openings.zip(endings).withIndex()) {
+                                val (head, tail) = pair
+                                val sampleLead = rate / 2
+                                val lateEnding = endings[(index + 1) % endings.size]
+                                if (!shortLead) {
+                                    measure("corpus_true_${first}_${last}_$index", first, last,
+                                        publicFixturePcm16(head + gap + tail).normalizedPcm16(), sampleLead + head.size + gap.size / 2)
+                                }
+                                val transition = FloatArray(if (shortLead) 9 * rate / 10 else 0)
+                                for (endingMs in if (shortLead) listOf(1_700, 1_800) else listOf(2_000, 2_400)) {
+                                    val earlyEnding = tail.copyOf(minOf(tail.size, endingMs * rate / 1_000))
+                                    measure("${mode}_late_${first}_${last}_${index}_$endingMs", first, last,
+                                        publicFixturePcm16(head + transition + earlyEnding + gap + lateEnding).normalizedPcm16(),
+                                        sampleLead + head.size + transition.size / 2)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (shortLead) {
+                    check(shortLeadCases.isNotEmpty()) { "No short speech lead confirmed both language windows" }
+                    val parakeet = ModelCatalog.PARAKEET_V3_MODEL_ID
+                    val config = SpeakConfig(activeModelId = parakeet, livePreview = true, routingEnabled = true,
+                        detectorModelId = spec.id, routes = mapOf("en" to "zipformer-en-streaming", "cs" to parakeet),
+                        routingFallbackModelId = parakeet, routingFallbackOnLanguageChange = true)
+                    for ((name, speech) in shortLeadCases) {
+                        Log.i(TAG, "parakeet_short_lead_route case=$name")
+                        val result = DictationRecognition(context).finish(config, null, false, speech.samples, speech.bounds,
+                            verifyModel = { files.verify(it) }, previewLanguage = "en", retireLiveCleanup = {})
+                        assertEquals(parakeet, result.choice.model.id)
+                        check(!result.result?.text.isNullOrBlank()) { "The short lead route returned an empty transcript" }
+                    }
+                }
+            }
+        } finally {
+            VoxLinguaDetector.observeScoresForTest = null
         }
     }
 
@@ -1262,47 +2058,6 @@ class SpeechModelBenchmarkInstrumentedTest {
         }
     }
 
-    private fun junctionEnvelope(audio: FloatArray, frame: Int): DoubleArray = DoubleArray(audio.size / frame) { index ->
-        val first = index * frame
-        var energy = 0.0
-        var sum = 0.0
-        for (sample in first until first + frame) {
-            val value = audio[sample].toDouble()
-            sum += value
-            energy += value * value
-        }
-        ln1p(1_000 * sqrt((energy / frame - (sum / frame).let { it * it }).coerceAtLeast(0.0)))
-    }
-
-    private data class EnvelopeMatch(val lag: Int, val score: Double, val alternative: Double) {
-        // Nearby lags share the same syllables. Compare against peaks at least 100 ms away.
-        val isDistinct: Boolean get() = score >= 0.4 && score - alternative >= 0.1
-    }
-
-    private fun bestEnvelopeLag(reference: DoubleArray, observed: DoubleArray, start: Int): EnvelopeMatch {
-        val mean = reference.average()
-        val centeredReference = DoubleArray(reference.size) { reference[it] - mean }
-        val referenceEnergy = centeredReference.sumOf { it * it }
-        val shifts = observed.size - start - reference.size + 1
-        if (referenceEnergy <= 0.0 || shifts <= 0) return EnvelopeMatch(0, -1.0, -1.0)
-        val scores = DoubleArray(shifts) { lag ->
-            var sum = 0.0
-            var energy = 0.0
-            var dot = 0.0
-            for (index in reference.indices) {
-                val sample = observed[start + lag + index]
-                sum += sample
-                energy += sample * sample
-                dot += centeredReference[index] * sample
-            }
-            val variance = energy - sum * sum / reference.size
-            if (variance > 0.0) dot / sqrt(variance * referenceEnergy) else -1.0
-        }
-        val bestLag = scores.indices.maxBy { scores[it] }
-        val alternative = scores.indices.filter { abs(it - bestLag) >= 10 }.maxOfOrNull { scores[it] } ?: -1.0
-        return EnvelopeMatch(bestLag, scores[bestLag], alternative)
-    }
-
     private suspend fun compareParakeetJunctions(
         context: Context,
         repository: ModelRepository,
@@ -1419,18 +2174,28 @@ class SpeechModelBenchmarkInstrumentedTest {
         val directory = File(context.filesDir, "short-full-routing")
         assertEquals(digest, sha256(File(directory, "cases.tsv")))
         val routingOnly = arguments.getString("bilingualEndingRoutingOnly") == "true"
+        val decoderStability = arguments.getString("bilingualEndingDecoderStability") == "true"
+        require(!decoderStability || !routingOnly && arguments.getString("bilingualEndingAlternates") != "true")
         val digitalOnly = routingOnly && arguments.getString("routedPcmReplay") == "true"
         val czechOnly = routingOnly && arguments.getString("bilingualEndingCzechOnly") == "true"
-        val cases = loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 })
-            .filter { routingOnly && !czechOnly || it.language == "cs" }
-        val openingWords = ENGLISH_REFERENCE.normalizedWords().let { it + it }
         val rate = AudioCapture.SAMPLE_RATE
+        val longCases = if (decoderStability) {
+            val voxPopuli = File(context.filesDir, "voxpopuli-cs-routing")
+            assertEquals("Pinned VoxPopuli manifest", "d93df0621804120c52a16b50b03d3217ed00cdac4e9a0238fe388e5dd98efb0e",
+                sha256(File(voxPopuli, "cases.tsv")))
+            loadCases(voxPopuli, mapOf("cs" to 12))
+                .filter { it.samples.size >= 6 * rate }
+                .also { assertEquals("Long Czech fixtures", 6, it.size) }
+        } else emptyList()
+        val cases = loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 })
+            .filter { routingOnly && !czechOnly || it.language == "cs" } + longCases
+        val openingWords = ENGLISH_REFERENCE.normalizedWords().let { if (decoderStability) it else it + it }
         val gap = rate * 690 / 1_000
         val opening = if (czechOnly) {
             pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256) + FloatArray(gap)
         } else {
             val quote = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-            quote + FloatArray(rate / 2) + quote + FloatArray(gap)
+            if (decoderStability) quote + FloatArray(gap) else quote + FloatArray(rate / 2) + quote + FloatArray(gap)
         }
         val gain = 10f.pow(-3f / 20f)
         val gate = SpeechGate()
@@ -1544,7 +2309,9 @@ class SpeechModelBenchmarkInstrumentedTest {
                     Log.i(TAG, "bilingual_ending_model model=${model.id} open_ms=${SystemClock.elapsedRealtime() - openStart}")
                     for ((case, source, speech, ending) in inputs) {
                         val (pause, tail) = checkNotNull(ending)
-                        suspend fun score(variant: String, whole: Boolean = false, decode: suspend () -> List<String>) {
+                        suspend fun score(
+                            variant: String, whole: Boolean = false, span: IntRange? = null, decode: suspend () -> List<String>,
+                        ) {
                             val started = SystemClock.elapsedRealtimeNanos()
                             val cpuStart = android.os.Process.getElapsedCpuTime()
                             val words = decode()
@@ -1552,19 +2319,21 @@ class SpeechModelBenchmarkInstrumentedTest {
                             val elapsedUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000
                             val reference = if (whole) openingWords + case.reference else case.reference
                             val edits = align(reference, words)
+                            val detail = if (decoderStability) " span=$span text=${words.joinToString(" ")}" else ""
                             Log.i(TAG, "bilingual_ending_decode fixture=${case.name} source=$source model=${model.id} " +
                                 "variant=$variant errors=${edits.total} words=${reference.size} emitted=${words.size} " +
                                 "correct=${reference.size - edits.substitutions - edits.deletions} " +
                                 "opening_exact=${whole && words.take(openingWords.size) == openingWords} " +
-                                "last_exact=${words.lastOrNull() == reference.last()} decode_us=$elapsedUs cpu_ms=$cpuMs")
+                                "last_exact=${words.lastOrNull() == reference.last()} decode_us=$elapsedUs cpu_ms=$cpuMs$detail")
                         }
                         suspend fun decode(samples: FloatArray, span: IntRange): List<String> =
-                            recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = span).text.normalizedWords()
+                            recognizer.transcribe(samples, splitOrukeetAtPauses = !decoderStability, span = span).text.normalizedWords()
 
                         val range = pause..tail.audio.last
                         val key = case.name to source
-                        score("paused") { decode(speech.samples, range) }
-                        score("gated") { decode(speech.samples, tail.audio) }
+                        score("paused", span = range) { decode(speech.samples, range) }
+                        score("gated", span = tail.audio) { decode(speech.samples, tail.audio) }
+                        if (decoderStability) continue
                         if (orukeet) {
                             val span = orukeetDecodeSpan(speech)
                             score("whole", whole = true) { decode(speech.samples, span) }
@@ -1660,26 +2429,34 @@ class SpeechModelBenchmarkInstrumentedTest {
 
     @Test
     fun comparesCzechRoutingOnVoxPopuliCaptures() = runBlocking<Unit>(Dispatchers.Default) {
-        val manifestHash = InstrumentationRegistry.getArguments().getString("voxPopuliAcousticSha256")
+        val arguments = InstrumentationRegistry.getArguments()
+        val manifestHash = arguments.getString("voxPopuliAcousticSha256")
         assumeTrue("VoxPopuli microphone comparison is opt-in", manifestHash != null)
+        val productionFinish = arguments.getString("voxPopuliProductionFinish") == "true"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.filesDir, "voxpopuli-cs-routing")
-        val cases = loadCases(directory, mapOf("cs" to 12))
         assertEquals("Pinned VoxPopuli manifest", manifestHash, sha256(File(directory, "cases.tsv")))
+        val cases = loadCases(directory, mapOf("cs" to 12)) + if (productionFinish) {
+            listOf(BenchmarkCase("en", "english-control", ENGLISH_REFERENCE.normalizedWords(),
+                pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)))
+        } else emptyList()
         val repository = ModelRepository(context)
         val recognition = DictationRecognition(context)
         val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
-        val czechModels = listOf(ModelCatalog.ORUKEET_MODEL_ID, "parakeet-tdt-v3-int8")
+        val czechModels = listOf(ModelCatalog.ORUKEET_MODEL_ID, ModelCatalog.PARAKEET_V3_MODEL_ID) +
+            listOfNotNull(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID.takeIf { productionFinish })
         val englishId = "zipformer-en-streaming"
-        assertTrue((czechModels + englishId).all { repository.isInstalled(checkNotNull(ModelCatalog.byId(it))) })
+        for (id in czechModels + englishId + detector.id) {
+            assertTrue("Install $id in the model library", repository.isInstalled(checkNotNull(ModelCatalog.byId(id))))
+        }
         val config = SpeakConfig(
             activeModelId = englishId, language = "en", routingEnabled = true, detectorModelId = detector.id,
-            routes = mapOf("cs" to czechModels[0], "en" to englishId),
+            routes = mapOf("cs" to czechModels[0], "en" to englishId), livePreview = false,
         )
         data class Input(val case: BenchmarkCase, val source: String, val speech: CapturedSpeech?)
         val gate = SpeechGate()
         suspend fun prepare(case: BenchmarkCase, source: String, pcm: FloatArray): Input {
-            val ordinary = gate.findSpeechRange(pcm, AudioCapture.SAMPLE_RATE)
+            val ordinary = gate.findCapturedSpeechRange(pcm)
             val bounds = ordinary ?: recoverQuietSpeech(context, pcm)
             val admission = when {
                 ordinary != null -> "ordinary"
@@ -1698,8 +2475,60 @@ class SpeechModelBenchmarkInstrumentedTest {
                 val gain = minOf(10f.pow(10f / 20f), 0.75f / peak)
                 val playback = FloatArray(case.samples.size) { case.samples[it] * gain }
                 val recorded = recordPublicFixture(context, playback)
-                listOf(prepare(case, "digital", playback), prepare(case, "microphone", recorded))
+                val digital = if (productionFinish) publicFixturePcm16(playback).normalizedPcm16() else playback
+                listOf(prepare(case, "digital", digital), prepare(case, "microphone", recorded))
             }
+        }
+
+        if (productionFinish) {
+            var measured = 0
+            for ((index, input) in inputs.withIndex()) {
+                val (case, source, speech) = input
+                // Rotate the model order so verification and native opens do not favor a fixed position.
+                val start = index % czechModels.size
+                for (id in czechModels.drop(start) + czechModels.take(start)) {
+                    val routed = config.copy(routes = config.routes + ("cs" to id))
+                    val wallStart = SystemClock.elapsedRealtime()
+                    val cpuStart = Process.getElapsedCpuTime()
+                    var refusal: String? = null
+                    val result = speech?.let { captured ->
+                        DictationModelFiles({ model -> repository.acquireVerified(model, reuseRecent = false) }).use { files ->
+                            try {
+                                recognition.finish(routed, preview = null, overflow = false, captured.samples, captured.bounds,
+                                    verifyModel = files::verify, retireLiveCleanup = { error("Text cleanup is disabled") })
+                            } catch (error: MissingLanguageRouteException) {
+                                check(error.configuredModelId == null)
+                                refusal = error.detectedLanguage ?: "unassigned"
+                                null
+                            }
+                        }
+                    }
+                    val wallMs = SystemClock.elapsedRealtime() - wallStart
+                    val cpuMs = Process.getElapsedCpuTime() - cpuStart
+                    val choice = result?.choice
+                    val words = result?.let { checkNotNull(it.result).text }.orEmpty().normalizedWords()
+                    if (choice?.language == case.language) assertEquals(routed.routes.getValue(case.language), choice.model.id)
+                    val status = when {
+                        speech == null -> "no_speech"
+                        refusal != null -> "refused"
+                        choice?.language != case.language -> "wrong_language"
+                        words.isEmpty() -> "empty"
+                        else -> "recognized"
+                    }
+                    Log.i(TAG, "vox_finish_case fixture=${case.name} source=$source configured_cs=$id expected=${case.language} " +
+                        "model=${choice?.model?.id} language=${choice?.language ?: refusal} status=$status " +
+                        "ref_words=${case.reference.size} edits=${align(case.reference, words).total} " +
+                        "first=${words.firstOrNull() == case.reference.first()} last=${words.lastOrNull() == case.reference.last()} " +
+                        "wall_ms=$wallMs cpu_ms=$cpuMs")
+                    if (case.language == "en") {
+                        assertEquals("English control route on $source", englishId, choice?.model?.id)
+                        assertEquals("English control transcript on $source", case.reference, words)
+                    }
+                    measured++
+                }
+            }
+            assertEquals(78, measured)
+            return@runBlocking
         }
 
         val decisions = checkNotNull(repository.acquireVerified(detector)).use {
@@ -1747,7 +2576,8 @@ class SpeechModelBenchmarkInstrumentedTest {
 
     @Test
     fun comparesFinalRoutesOnTheSameMicrophoneCaptures() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("pairedFinalRoutes") == "true")
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("pairedFinalRoutes") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
         val recognition = DictationRecognition(context)
@@ -1759,12 +2589,25 @@ class SpeechModelBenchmarkInstrumentedTest {
         val strict = SpeakConfig(activeModelId = zipformer, language = "en", routingEnabled = true,
             detectorModelId = detector.id, routes = routes, livePreview = false)
         val fallback = strict.copy(routingAutomaticFallback = true, routingFallbackModelId = orukeet)
-        val selected = setOf("cs-4844243567685415206.wav", "cs-10536307417697686214.wav",
-            "cs-9505050723297396822.wav", "cs-17255481229945333283.wav",
-            "en-6351367445025505944.wav", "en-13070914954918539330.wav", "en-16702780028313283623.wav")
-        val cases = loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark")).filter { it.name in selected }
-        assertEquals(selected, cases.map { it.name }.toSet())
-        for (id in (routes.values + alternatives.values + detector.id).distinct()) {
+        val shortCorpus = args.getString("pairedFinalShortCorpus") == "true"
+        val englishModels = args.getString("benchmarkModels")?.split(',')?.also { ids ->
+            require(shortCorpus && ids.distinct().size == ids.size && ids.all { id ->
+                ModelCatalog.byId(id)?.let { it.role == ModelRole.ASR && "en" in it.languages } == true
+            }) { "Set benchmarkModels to distinct English recognizers with pairedFinalShortCorpus" }
+        }
+        val cases = if (shortCorpus) {
+            loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing")).filter {
+                if (englishModels == null) it.language in routes else it.language == "en"
+            }
+        } else {
+            val selected = setOf("cs-4844243567685415206.wav", "cs-10536307417697686214.wav",
+                "cs-9505050723297396822.wav", "cs-17255481229945333283.wav",
+                "en-6351367445025505944.wav", "en-13070914954918539330.wav", "en-16702780028313283623.wav")
+            loadPinnedBilingualCases(File(context.filesDir, "asr-benchmark")).filter { it.name in selected }.also { inputs ->
+                assertEquals(selected, inputs.map { it.name }.toSet())
+            }
+        }
+        for (id in englishModels ?: (routes.values + alternatives.values + detector.id).distinct()) {
             assertTrue("Install $id in the model library", repository.isInstalled(checkNotNull(ModelCatalog.byId(id))))
         }
 
@@ -1785,8 +2628,13 @@ class SpeechModelBenchmarkInstrumentedTest {
                 val expected = routes.getValue(case.language)
                 val alternate = alternatives.getValue(case.language)
                 for ((source, pcm) in listOf("digital" to digital, "microphone" to microphone)) {
-                    val ordinary = gate.findSpeechRange(pcm, AudioCapture.SAMPLE_RATE)
+                    val ordinary = gate.findCapturedSpeechRange(pcm)
                     val bounds = ordinary ?: recoverQuietSpeech(context, pcm)
+                    if (bounds == null && shortCorpus) {
+                        Log.i(TAG, "paired_final_no_speech fixture=${case.name} source=$source " +
+                            "ref_words=${case.reference.size} samples=${pcm.size} peak=${pcm.maxOfOrNull(::abs)}")
+                        continue
+                    }
                     checkNotNull(bounds) { "The speech gate refused ${case.name} $source" }
                     val phase = if (ordinary != null) "ordinary" else "quiet"
                     Log.i(TAG, "paired_final_input fixture=${case.name} source=$source gate=$phase " +
@@ -1795,10 +2643,13 @@ class SpeechModelBenchmarkInstrumentedTest {
                         val model = checkNotNull(ModelCatalog.byId(id))
                         return SpeakConfig(activeModelId = id, language = case.language.takeIf { model.manualLanguage })
                     }
-                    for ((mode, settings) in listOf("strict" to strict, "fallback" to fallback,
-                        "direct" to direct(expected), "alternate" to direct(alternate))) {
+                    val modes = englishModels?.map { it to direct(it) } ?: listOf("strict" to strict, "fallback" to fallback,
+                        "direct" to direct(expected), "alternate" to direct(alternate))
+                    for ((mode, settings) in modes) {
                         val fields = "fixture=${case.name} source=$source mode=$mode"
                         Log.i(TAG, "paired_final_start $fields")
+                        val started = SystemClock.elapsedRealtime()
+                        val initialCpu = Process.getElapsedCpuTime()
                         val result = try {
                             recognition.finish(settings, preview = null, overflow = false, pcm, bounds,
                                 verifyModel = files::verify,
@@ -1813,7 +2664,9 @@ class SpeechModelBenchmarkInstrumentedTest {
                         val edits = align(case.reference, words).total
                         Log.i(TAG, "paired_final_case $fields " +
                             "model=${result?.choice?.model?.id} language=${result?.choice?.language} " +
-                            "ref_words=${case.reference.size} words=${words.size} edits=$edits")
+                            "ref_words=${case.reference.size} words=${words.size} edits=$edits " +
+                            "wall_ms=${SystemClock.elapsedRealtime() - started} cpu_ms=${Process.getElapsedCpuTime() - initialCpu} " +
+                            "text=${words.joinToString(" ")}")
                     }
                 }
             }
@@ -2329,13 +3182,147 @@ class SpeechModelBenchmarkInstrumentedTest {
 
 private const val PINNED_BILINGUAL_CASES_SHA256 = "8aa48e7c884c7c95da94d43c054b0e462a621498c3a4837fdf745157ea8dcca2"
 
+internal fun alignedAcousticFixtureCut(fixture: FloatArray, openingSamples: Int, captured: FloatArray): Int? {
+    val frame = AudioCapture.SAMPLE_RATE / 100
+    val playback = publicFixturePcm16(fixture).normalizedPcm16()
+    val padding = (playback.size - fixture.size) / 2
+    val start = padding / frame
+    val seam = (padding + openingSamples) / frame
+    val end = (padding + fixture.size) / frame
+    val expected = junctionEnvelope(playback, frame)
+    val actual = junctionEnvelope(captured, frame)
+    val first = bestEnvelopeLag(expected.copyOfRange(start, seam), actual, start)
+    val second = bestEnvelopeLag(expected.copyOfRange(seam, end), actual, seam)
+    if (!first.isDistinct || !second.isDistinct || abs(first.lag - second.lag) > 3) return null
+    return padding + openingSamples + (first.lag + second.lag) * frame / 2
+}
+
+private fun junctionEnvelope(audio: FloatArray, frame: Int): DoubleArray = DoubleArray(audio.size / frame) { index ->
+    val first = index * frame
+    var energy = 0.0
+    var sum = 0.0
+    for (sample in first until first + frame) {
+        val value = audio[sample].toDouble()
+        sum += value
+        energy += value * value
+    }
+    ln1p(1_000 * sqrt((energy / frame - (sum / frame).let { it * it }).coerceAtLeast(0.0)))
+}
+
+private data class EnvelopeMatch(val lag: Int, val score: Double, val alternative: Double) {
+    // Nearby lags share the same syllables. Compare against peaks at least 100 ms away.
+    val isDistinct: Boolean get() = score >= 0.4 && score - alternative >= 0.1
+}
+
+private fun bestEnvelopeLag(reference: DoubleArray, observed: DoubleArray, start: Int): EnvelopeMatch {
+    val mean = reference.average()
+    val centeredReference = DoubleArray(reference.size) { reference[it] - mean }
+    val referenceEnergy = centeredReference.sumOf { it * it }
+    val shifts = observed.size - start - reference.size + 1
+    if (referenceEnergy <= 0.0 || shifts <= 0) return EnvelopeMatch(0, -1.0, -1.0)
+    val scores = DoubleArray(shifts) { lag ->
+        var sum = 0.0
+        var energy = 0.0
+        var dot = 0.0
+        for (index in reference.indices) {
+            val sample = observed[start + lag + index]
+            sum += sample
+            energy += sample * sample
+            dot += centeredReference[index] * sample
+        }
+        val variance = energy - sum * sum / reference.size
+        if (variance > 0.0) dot / sqrt(variance * referenceEnergy) else -1.0
+    }
+    val bestLag = scores.indices.maxBy { scores[it] }
+    val alternative = scores.indices.filter { abs(it - bestLag) >= 10 }.maxOfOrNull { scores[it] } ?: -1.0
+    return EnvelopeMatch(bestLag, scores[bestLag], alternative)
+}
+
 internal data class BenchmarkCase(val language: String, val name: String, val reference: List<String>, val samples: FloatArray) {
     val audioMs: Long get() = samples.size * 1_000L / AudioCapture.SAMPLE_RATE
+}
+
+internal fun BenchmarkCase.leveledShortRoutingFixture(): BenchmarkCase {
+    val rms = sqrt(samples.sumOf { (it * it).toDouble() } / samples.size).toFloat()
+    val gain = minOf(0.06f / rms, 0.75f / samples.maxOf(::abs))
+    return copy(samples = FloatArray(samples.size) { samples[it] * gain })
+}
+
+internal fun withRetainedTestTail(pcm: ShortArray): ShortArray {
+    val rate = AudioCapture.SAMPLE_RATE
+    val bounds = SpeechGate().speechRange(pcm.normalizedPcm16(), rate)
+    // Keep the speech fixed while the energy gate retains a little over eleven seconds.
+    val end = bounds.routingStart + 11 * rate + rate / 4
+    val noiseStart = end - rate / 3
+    check(noiseStart > bounds.audio.last)
+    return pcm.copyOf(end).also { extended ->
+        for (index in noiseStart until end) extended[index] = if (index % 2 == 0) 262 else -262
+    }
+}
+
+private fun measureSileroPauses(
+    context: Context, samples: FloatArray, span: IntRange, checkpoint: () -> Unit,
+): Map<Float, IntRange?> {
+    val rate = AudioCapture.SAMPLE_RATE
+    val frame = 512
+    val window = FloatArray(frame)
+    val scores = FloatArray((span.last + 1 - span.first) / frame)
+    val vad = openSpeechVad(context.assets)
+    try {
+        for (index in scores.indices) {
+            checkpoint()
+            val first = span.first + index * frame
+            samples.copyInto(window, startIndex = first, endIndex = first + frame)
+            scores[index] = vad.compute(window)
+        }
+    } finally {
+        vad.release()
+    }
+
+    return listOf(0.25f, 0.5f).associateWith { threshold ->
+        var quietStart = -1
+        var spoken = false
+        var widest: IntRange? = null
+        for ((index, score) in scores.withIndex()) {
+            if (score in 0f..<threshold) {
+                if (spoken && quietStart < 0) quietStart = index
+            } else {
+                if (quietStart >= 0 && score.isFinite()) {
+                    val gap = (span.first + quietStart * frame) until (span.first + index * frame)
+                    val midpoint = (gap.first + gap.last + 1) / 2
+                    if (gap.last + 1 - gap.first >= rate * 320 / 1_000 &&
+                        midpoint in span.first + 3 * rate until minOf(span.first + 6 * rate, span.last + 1 - 2 * rate) &&
+                        (widest == null || gap.last - gap.first > widest.last - widest.first)) widest = gap
+                }
+                quietStart = -1
+                if (score in 0.9f..1f) spoken = true
+            }
+        }
+        widest
+    }
 }
 
 internal fun loadPinnedBilingualCases(directory: File): List<BenchmarkCase> {
     assertEquals("Pinned Czech and English benchmark", PINNED_BILINGUAL_CASES_SHA256, sha256(File(directory, "cases.tsv")))
     return loadCases(directory, mapOf("cs" to 12, "en" to 12))
+}
+
+internal fun loadPinnedShortRoutingCases(directory: File): List<BenchmarkCase> {
+    assertEquals("Pinned short routing benchmark", "289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b",
+        sha256(File(directory, "cases.tsv")))
+    return loadCases(directory, listOf("cs", "en", "sk", "sl").associateWith { 6 })
+}
+
+internal fun loadPinnedShortBilingualPairs(directory: File): List<Pair<BenchmarkCase, BenchmarkCase>> {
+    val cases = loadPinnedShortRoutingCases(directory).associateBy { it.name }
+    return listOf(
+        "en-9810650684898829002.wav" to "cs-3881166977906690356.wav",
+        "en-10846227846460802233.wav" to "cs-17601571562489382698.wav",
+        "en-14159306883861268418.wav" to "cs-6672510053332439564.wav",
+        "en-15171207303196664800.wav" to "cs-12893857618241686520.wav",
+    ).map { (english, czech) ->
+        cases.getValue(english).leveledShortRoutingFixture() to cases.getValue(czech).leveledShortRoutingFixture()
+    }
 }
 
 internal fun loadCases(directory: File, expected: Map<String, Int>): List<BenchmarkCase> {
