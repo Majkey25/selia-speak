@@ -7690,6 +7690,58 @@ PCM. The Czech FastConformer model must be installed. The test observes
 both languages before Stop and checks the actual final recognition route,
 the editor text and the English and Czech controls.
 
+#### Testing a shorter language retry after a pause
+
+The Huawei window probe fed the production pause detector the same bytes
+for every candidate duration. Each input started with the pinned English
+quote and a one-second pause. The endings were the pinned English and
+Czech fixtures and 69 FLEURS clips. The test confirmed a Czech label with
+the sustained-speech check used by live routing. Missing windows lacked
+enough gated audio for that duration.
+
+| Input | Endings | Completed 3 s windows | Confirmed as Czech |
+| --- | ---: | ---: | ---: |
+| Czech PCM | 7 | 7 | 7 |
+| English, Slovak, Slovenian and Polish PCM | 64 | 62 | 0 |
+| Czech speaker into microphone | 2 | 2 | 1 |
+| English, Slovak, Slovenian and Polish speaker into microphone | 5 | 5 | 0 |
+
+The two-second window confirmed three of the seven Czech PCM endings.
+The three-second window also confirmed the four that received another
+label at two seconds. On the microphone, the weekday fixture changed
+from Japanese at two seconds to Czech at three. The other Czech clip
+changed from Czech to Polish, so the two-second confirmation still
+matters. The median process CPU for the extra three-second call was
+160 ms across the 60 non-Czech inputs that would have reached it.
+
+An editor experiment inserted a three-second retry between the existing
+two- and six-second checks. Both builds replayed the same Czech ending,
+`cs-14629680071068666837.wav`, after the English opening. Preview 119
+showed 16 English words and no Czech. The candidate showed all 17 English
+words and made three edits in the 11-word Czech ending. The first
+bilingual write reached the editor 726 ms before Stop. It omitted
+“Pacient” and transcribed “ebola” as “aplo”.
+
+Both builds committed the same final Parakeet text, which omitted
+“Pacient byl”. Word counts here use lowercase words with punctuation
+removed on both sides. The experimental editor test failed in both
+builds because its reference still contained punctuation and capitalization.
+Recounting the captured editor text still puts the candidate preview above
+the two-edit limit. The English and Czech controls committed their expected
+words. In the paired mixed replay, recording CPU was 5.050 s and 6.251 s,
+and Stop to ready was 9.328 s and 9.480 s. These are individual USB runs.
+The three-second retry remains an experiment. Battery use is unmeasured.
+
+Stage the pinned `parakeet-en.wav` and `parakeet-cs.wav`, plus
+`short-full-routing` and `polish-routing` with their existing verified
+manifests. Install VoxLingua. The optional microphone arm adds seven
+speaker-to-microphone captures. Read the `SeliaSpeakAsrBench` log for
+the label, speech check, capture position and timing of each window.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e resumedLanguageWindows true -e resumedLanguageMicrophone true -e class 'cz.localvoice.app.SpeechModelBenchmarkInstrumentedTest#comparesResumedLanguageWindowsAfterAPause' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,

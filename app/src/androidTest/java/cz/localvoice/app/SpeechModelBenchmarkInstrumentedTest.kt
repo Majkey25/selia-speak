@@ -49,6 +49,89 @@ private val nonWord = Regex("[^\\p{L}\\p{M}\\p{N}]+")
 @RunWith(AndroidJUnit4::class)
 class SpeechModelBenchmarkInstrumentedTest {
     @Test
+    fun comparesResumedLanguageWindowsAfterAPause() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("resumedLanguageWindows") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val rate = AudioCapture.SAMPLE_RATE
+        val caller = coroutineContext
+        val trim = SpeechGate(paddingMs = 20)
+        val english = trim.trim(pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256), rate)
+        val source = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val czech = trim.trim(FloatArray(rate * 88 / 10) { source[it] * CZECH_LOOPBACK_GAIN }, rate)
+        val czechAndControls = File(context.filesDir, "short-full-routing")
+        val polish = File(context.filesDir, "polish-routing")
+        assertEquals("289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b",
+            sha256(File(czechAndControls, "cases.tsv")))
+        assertEquals("d20e0c36ac3cf35aabe69eb67cb8f2003d9e68873e24db0fb6acf578a0f34ec3",
+            sha256(File(polish, "cases.tsv")))
+        val cases = loadCases(czechAndControls, listOf("cs", "en", "sk", "sl").associateWith { 6 }) +
+            loadCases(polish, mapOf("pl" to 45))
+        data class Ending(val name: String, val language: String, val audio: FloatArray, val hasSpeech: Boolean = true)
+        val fixtures = listOf(Ending("quote", "en", english), Ending("weekday", "cs", czech)) + cases.map { case ->
+            val gain = minOf(CZECH_LOOPBACK_GAIN, 0.75f / case.samples.maxOf(::abs))
+            val audio = FloatArray(case.samples.size) { case.samples[it] * gain }
+            val speech = trim.findSpeechRange(audio, rate)
+            Ending(case.name, case.language, speech?.trim(audio) ?: audio, speech != null)
+        }
+        val durations = 2..6
+        val spec = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val repository = ModelRepository(context)
+        checkNotNull(repository.acquireVerified(spec, reuseRecent = false)).use {
+            SpeechLanguageDetector(context, spec).use { detector ->
+                detector.prepareVoxLingua()
+                fun inspect(ending: Ending, origin: String, pcm: FloatArray, chunks: List<Int>) {
+                    val windows = durations.associateWith { seconds -> SpeechGate().PreviewLanguageWindow(rate, seconds * rate) }
+                    var cursor = 0
+                    val detected = mutableSetOf<Int>()
+                    for (size in chunks) {
+                        caller.ensureActive()
+                        val chunk = pcm.copyOfRange(cursor, cursor + size)
+                        cursor += size
+                        for ((seconds, gate) in windows) {
+                            if (seconds in detected) continue
+                            val window = gate.accept(chunk) ?: continue
+                            val start = SystemClock.elapsedRealtimeNanos()
+                            val cpuStart = Process.getElapsedCpuTime()
+                            val label = detector.detect(window.samples)
+                            val voiced = label == "cs" && supportsSpeechRetry(context.assets, window.samples,
+                                window.samples.indices, requireValidScore = true, requireSustainedSpeech = true,
+                                checkpoint = caller::ensureActive)
+                            Log.i(TAG, "resumed_window case=${ending.name} expected=${ending.language} source=$origin seconds=$seconds " +
+                                "onset=${window.start} ready=$cursor label=$label confirmed_czech=$voiced " +
+                                "wall_ms=${(SystemClock.elapsedRealtimeNanos() - start) / 1_000_000} " +
+                                "cpu_ms=${Process.getElapsedCpuTime() - cpuStart}")
+                            detected.add(seconds)
+                        }
+                        if (detected.size == durations.count()) break
+                    }
+                    Log.i(TAG, "resumed_input case=${ending.name} expected=${ending.language} source=$origin samples=${pcm.size} " +
+                        "seam=${english.size + rate} fixture_speech=${ending.hasSpeech} " +
+                        "missing=${durations.filter { it !in detected }.joinToString(",")}")
+                }
+                fun playback(ending: Ending) = english + FloatArray(rate) + ending.audio + FloatArray(rate * 3 / 2)
+                for (fixture in fixtures) {
+                    val pcm = publicFixturePcm16(playback(fixture)).normalizedPcm16()
+                    inspect(fixture, "pcm", pcm,
+                        pcm.indices.step(4_096).map { minOf(4_096, pcm.size - it) }.toList())
+                }
+                if (args.getString("resumedLanguageMicrophone") == "true") ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                    val selected = fixtures.take(2) + listOf("cs", "en", "sk", "sl", "pl").map { language ->
+                        fixtures.drop(2).first { it.language == language && it.hasSpeech && it.audio.size >= 2 * rate }
+                    }
+                    for (fixture in selected) {
+                        val chunks = mutableListOf<Int>()
+                        val pcm = recordPublicFixture(context, playback(fixture), onChunk = { chunks.add(it) })
+                        check(chunks.sum() == pcm.size)
+                        inspect(fixture, "mic", pcm, chunks)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun comparesRecognizerReuseAcrossDictations() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("asrReuseProbe") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
