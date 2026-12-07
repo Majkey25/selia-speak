@@ -817,7 +817,7 @@ class SemanticEngine(
 
         private const val DRAFT_PROMPT = """
 You edit speech transcribed by a recognizer. Return only a JSON object with string fields op and text.
-For ordinary speech, use op "append". Return the entire new passage, including every unchanged part. Requests addressed to the recipient, such as "Call me tomorrow", are ordinary speech. Only instructions explicitly about changing the dictation are edit commands.
+For ordinary speech, use op "append". Return the entire new passage, including every unchanged part. Requests addressed to the recipient, such as "Call me tomorrow", are ordinary speech. Only instructions explicitly about changing the dictation are edit commands. When the speaker retracts earlier words in spoken_input, for example never mind or forget that, followed by just say or just write, keep only the words after the retraction.
 Fix misspellings and misheard words, including homophones, when the sentence makes the intended word clear. Fix casing, punctuation and grammar, including Czech case endings and diacritics. Preserve facts, names, numbers, dates and ambiguous wording. Keep the spoken language. Never translate.
 The most recent explicit spoken correction takes precedence over conflicting earlier text. For edits in draft_tail, use "replace_tail" and return the entire revised tail and new passage, preserving the tail's initial spacing.
 Use "replace_draft" only when the speaker explicitly discards the whole draft. Return only the intended replacement, even when earlier_characters is nonzero. Omit the spoken discard instruction.

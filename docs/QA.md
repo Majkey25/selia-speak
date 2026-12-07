@@ -13720,6 +13720,38 @@ with warm file caches over USB. Microphone capture, keyboard behavior and
 battery discharge remain unverified for this runtime. Preview 31 uses
 LiteRT-LM.
 
+## Retracting words inside one spoken input
+
+With Qwen3 1.7B on the offline Huawei YAL-L21 GPU, the production prompt kept
+all of `Tell him I will be late. Actually, never mind, just say OK.` (11 word
+edits against `OK`). It already reduced the Czech `Napiš mu, že přijdu pozdě.
+Vlastně nic, napiš jen OK.` to `OK`. The prompt now tells the model that a
+retraction such as never mind or forget that, followed by just say or just
+write, keeps only the words after it. No example or instruction contains a
+test input.
+
+| Probe input set, paired per case | Production | With the retraction sentence |
+| --- | ---: | ---: |
+| Matched cases | 6/7 | 7/7 |
+| English never mind, just say OK | 11 edits | 0 edits |
+| Never mind the rain, we will still go | kept | kept |
+| Median wall time per edit | 14.3 s | 16.6 s |
+
+The paired comparison alternated which prompt ran first. The candidate was
+slower in all seven pairs, by 0.9–10.6 s (median 2.3 s). Prefix caching or
+temperature may contribute; the cause is unresolved. The existing
+`contextRepairsRecognitionErrorsWithoutChangingLiteralText` suite matched
+6/7 inputs before and after the change with identical output text. Both
+missed `cs_weekday`. Filler removal was measured separately: an instruction
+to drop hesitation sounds changed one English case from 3 to 2 edits and
+left the Czech case unchanged, so it was not adopted. On the same run the
+long Czech passage lost most of its content with both prompts (102 edits in
+152 words). Text cleanup stays experimental and off by default.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e cleanupFidelityProbe true -e cleanupFidelitySelfCorrection true -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesFullPassageCleanupFidelity' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## Leaving the app while recording
 
 Before Preview 127, a field that left the screen during recording cancelled

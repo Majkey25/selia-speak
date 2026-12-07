@@ -707,6 +707,7 @@ class SemanticModelInstrumentedTest {
         val separateLiteral = arguments.getString("cleanupFidelitySeparateLiteral") == "true"
         val accentChoices = arguments.getString("cleanupFidelityAccentChoices") == "true"
         val localAccentChoices = arguments.getString("cleanupFidelityAccentLocal") == "true"
+        val selfCorrection = arguments.getString("cleanupFidelitySelfCorrection") == "true"
         require(!localAccentChoices || accentChoices)
         val outputContractProbe = editSpans || separateLiteral
         val alternateId = "gemma-4-e2b".takeIf { arguments.getString("cleanupFidelityGemma") == "true" }
@@ -714,7 +715,8 @@ class SemanticModelInstrumentedTest {
         val inspectEcho = arguments.getString("cleanupFidelityInspectEcho") == "true"
         val inspectLoss = arguments.getString("cleanupFidelityInspectLoss") == "true"
         require(!inspectEcho || alternate != null)
-        val variants = listOf(copyOriginal, numberedSentences, shortChunks, editSpans, separateLiteral, accentChoices, alternate != null)
+        val variants = listOf(copyOriginal, numberedSentences, shortChunks, editSpans, separateLiteral, accentChoices, alternate != null,
+            selfCorrection)
         require(!inspectLoss || variants.none { it })
         require(variants.count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -735,6 +737,13 @@ class SemanticModelInstrumentedTest {
                 "Omit text only when the speaker explicitly asks for a dictation edit or exact quoted output.",
         )))
         val candidate = if (accentChoices) accentChoiceConfig(production)
+        // A retraction inside the same spoken input keeps only the wording after it.
+        else if (selfCorrection) production.copy(systemInstruction = Contents.of(instruction.replace(
+            "Only instructions explicitly about changing the dictation are edit commands.",
+            "Only instructions explicitly about changing the dictation are edit commands. " +
+                "When the speaker retracts earlier words in spoken_input, for example never mind or forget that, " +
+                "followed by just say or just write, keep only the words after the retraction.",
+        )))
         else if (editSpans) passageSpanConfig(production)
         else if (separateLiteral) production.copy(
             systemInstruction = Contents.of(instruction.replace("append only the requested words.",
@@ -829,9 +838,18 @@ class SemanticModelInstrumentedTest {
             Case("literal_unquoted", "cs", "Napiš doslova /stop.", "/stop", literal = true).takeIf { outputContractProbe },
             Case("short_czech_unseen", "cs", "Na oběd bude polévka a chlebá.", "Na oběd bude polévka a chleba.",
                 correctedPhrase = "na oběd bude polévka a chleba").takeIf { editSpans },
+            Case("never_mind_ok", "en", "Tell him I will be late. Actually, never mind, just say OK.", "OK")
+                .takeIf { selfCorrection },
+            Case("never_mind_czech", "cs", "Napiš mu, že přijdu pozdě. Vlastně nic, napiš jen OK.", "OK")
+                .takeIf { selfCorrection },
+            Case("never_mind_literal_english", "en", "Never mind the rain, we will still go.",
+                "Never mind the rain, we will still go.").takeIf { selfCorrection },
+            Case("never_mind_literal_czech", "cs", "Nevadí, že prší, stejně půjdeme.", "Nevadí, že prší, stejně půjdeme.")
+                .takeIf { selfCorrection },
         )
         val selected = when {
             inspectEcho || inspectLoss -> cases.filter { it.id == "long_czech" }
+            selfCorrection -> cases.filter { !it.id.startsWith("long_") && it.id != "english_homophone" }
             localAccentChoices -> listOf(
                 Case("local_bread", "cs", "Na oběd bude polévka a chlebá.", "Na oběd bude polévka a chleba.",
                     correctedPhrase = "polévka a chleba"),
@@ -868,6 +886,7 @@ class SemanticModelInstrumentedTest {
                             listOf("production" to production, "short_chunks" to production)
                         shortChunks -> listOf("short_chunks" to production)
                         accentChoices -> listOf("production" to production, "accent_choices" to candidate)
+                        selfCorrection -> listOf("production" to production, "self_correction" to candidate)
                         editSpans && case.id in setOf("long_czech", "long_czech_unseen", "short_czech_unseen") ->
                             listOf("production" to production, "anchored_span" to candidate)
                         editSpans -> listOf("anchored_span" to candidate)
