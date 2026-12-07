@@ -7505,6 +7505,83 @@ with `-e parakeetSplitOverlay true -e zipformerContinuousGuard true
 commit, chosen model, and restored editor are checked. Add
 `-e routedPcmReplay true` to replay the same samples.
 
+#### Retesting the Czech preview handoff against Preview 117
+
+The offline Huawei YAL-L21 replay showed all 17 English words and no
+Czech before Stop on Preview 117. The final Parakeet transcript had one
+edit across 28 reference words. The new editor assertion failed on the
+missing Czech preview. The same test verified Undo and the unchanged
+English and Czech controls.
+
+An experimental handoff closed Zipformer and opened the installed
+FastConformer Czech model. It started reading 640 ms before the last
+released English token timestamp. The first Czech update appeared 2.476 s
+before Stop on digital replay. One editor snapshot matched all 28
+reference words, and Cancel restored the text and caret. A subsequent
+editor update made the Czech ending shorter and less accurate before Stop.
+
+Limiting the decode to detected speech still produced an extra word
+and errors at the language boundary on a microphone capture. Czech
+appeared 1.586 s before Stop, and the sampled preview had three word
+edits. Another microphone capture kept the English preview throughout.
+Both final transcripts used Parakeet and had one word edit.
+
+Rechecking the Czech language before extending the draft reduced
+updates. In a digital replay, the six continuation labels were
+`sk, sk, bs, sk, cs, tt`; only the fifth extended the preview.
+Thirteen starts from 480 ms before to 480 ms after the proposed cut
+were decoded on the same captured PCM and to the same endpoint.
+None improved on the two word edits at the proposed cut. The
+experimental live handoff stayed outside the release. All recordings
+used public fixtures and the phone remained on USB.
+
+#### Testing one smaller bilingual recognizer
+
+The opt-in test
+`RecognitionModelInstrumentedTest#comparesCompactBilingualRecognitionOnAudioPrefixes`
+compares Parakeet v3 INT8 and a pinned [TranscribePsy 250M EU INT8
+export](https://huggingface.co/pantinor/transcribepsy-250m-eu-sherpa/tree/6a233aada1e8888233c788e9c8a1632db8f814ff).
+Both use sherpa-onnx's offline NeMo transducer with one CPU thread.
+The phone runs Parakeet, TranscribePsy, TranscribePsy and Parakeet in
+that order. Model verification happens before the open timer. Each
+model transcribes the same public PCM in both language orders without
+a split or a language hint. The test also measures prefixes ending one
+second and half a second before playback ends.
+
+| Model | Open time | Full mixed decode | Edits in both full orders |
+| --- | ---: | ---: | ---: |
+| Parakeet v3 INT8 | 2.59 to 2.78 s | 2.03 to 2.07 s | 18/28 |
+| TranscribePsy 250M EU INT8 | 2.15 to 2.25 s | 1.11 to 1.19 s | 2/28 |
+
+Parakeet's unsplit result omitted English. The app can recover missing
+speech through its existing final routing. TranscribePsy transcribed
+the half-second-short English-first prefix with zero edits and the
+Czech-first prefix with one. Those
+decodes took 1.06 to 1.09 s, so starting them at that cutoff would
+finish after playback ends, before any cost of writing to the editor.
+TranscribePsy matched the English-only control and made one edit in
+the Czech-only control. Parakeet matched both controls.
+After the full mixed decodes, the measured app PSS was 649 to 654 MiB
+for TranscribePsy and 1,003 to 1,173 MiB for Parakeet. These are app
+process samples in one test sequence, including allocator reuse.
+
+On the separate 33-word FLEURS recording from the blank-result
+regression, both compact-model runs instead produced
+`<unk> he said. července`, with 30 edits. Raw Parakeet preserved most
+of the English and had 15 edits. The app's routed final decode
+recovered both languages with 10 edits, and Undo restored the text
+and caret. The compact model stayed outside the app catalog.
+
+Pass `-e psyOfflinePreview true` and stage the four verified files
+listed in the test under `files/models/catalog-v1/transcribepsy-eu-probe`.
+Use the ordinary ready marker with the same hashes and sizes. Stage
+`parakeet-en.wav` and `parakeet-cs.wav` in the test app's files directory.
+Add `-e psyHeldOut true` and the three pinned inputs in
+`shortBilingualRecoveryFixture` to include the FLEURS case.
+The opt-in model lives in the test catalog only. The comparison measures
+native inference on Huawei over USB. Live publication, microphone
+accuracy, and battery-only use remain open.
+
 #### English words inserted into the editor
 
 The offline Huawei used the saved route combination of English Zipformer,

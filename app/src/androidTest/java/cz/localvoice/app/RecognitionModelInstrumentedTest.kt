@@ -27,7 +27,12 @@ import androidx.core.content.ContextCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.WaveReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -753,6 +758,89 @@ internal class BatteryConnectionMonitor : BroadcastReceiver() {
 
 @RunWith(AndroidJUnit4::class)
 class RecognitionModelInstrumentedTest {
+    @Test
+    fun comparesCompactBilingualRecognitionOnAudioPrefixes() = runBlocking<Unit>(Dispatchers.Default) {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("psyOfflinePreview") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val parakeet = checkNotNull(ModelCatalog.byId(ModelCatalog.PARAKEET_V3_MODEL_ID))
+        val source = "https://huggingface.co/pantinor/transcribepsy-250m-eu-sherpa"
+        val pinned = "$source/resolve/6a233aada1e8888233c788e9c8a1632db8f814ff"
+        val psy = parakeet.copy(
+            id = "transcribepsy-eu-probe", name = "TranscribePsy 250M EU", sourceUrl = source,
+            license = "Apache-2.0", benchmarks = emptyList(),
+            files = listOf(
+                ModelFile("encoder.onnx", "$pinned/encoder.onnx", 269_930_725,
+                    "b8bb98c98e0eaba9f7005abf0e30ec17aa386a8bbe1d6cd45c9ddb685a041cac"),
+                ModelFile("decoder.onnx", "$pinned/decoder.onnx", 8_543_695,
+                    "2c0e8d272d5c42754538883581fc422b191f0cd7f7a3e3406ccdd08d08a14cad"),
+                ModelFile("joiner.onnx", "$pinned/joiner.onnx", 6_109_808,
+                    "1501bd4cc2943d22294564c86f7ec35a0417c650fddc8f5d293b719d1a5304ef"),
+                ModelFile("tokens.txt", "$pinned/tokens.txt", 93_939,
+                    "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+            ),
+        )
+        val repository = ModelRepository(File(context.filesDir, "models/catalog-v1"), listOf(parakeet, psy), { SpeakConfig() })
+        val rate = AudioCapture.SAMPLE_RATE
+        val (english, czech) = continuousBilingualFixtures(context)
+        val cases = mutableListOf(
+            Triple("en", english, ENGLISH_REFERENCE),
+            Triple("cs", czech, CZECH_REFERENCE),
+            Triple("en_cs", english + czech, "$ENGLISH_REFERENCE $CZECH_REFERENCE"),
+            Triple("cs_en", czech + english, "$CZECH_REFERENCE $ENGLISH_REFERENCE"),
+        )
+        if (args.getString("psyHeldOut") == "true") {
+            val (samples, reference) = shortBilingualRecoveryFixture(context)
+            cases.add(Triple("heldout_en_cs", samples, reference))
+        }
+        for (model in listOf(parakeet, psy, psy, parakeet)) {
+            DictationModelFiles(repository::acquireVerified).use { files ->
+                files.verify(model)
+                val opening = SystemClock.elapsedRealtime()
+                val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = rate, featureDim = 128),
+                    modelConfig = OfflineModelConfig(
+                        transducer = OfflineTransducerModelConfig(
+                            encoder = repository.file(model, "encoder.onnx").path,
+                            decoder = repository.file(model, "decoder.onnx").path,
+                            joiner = repository.file(model, "joiner.onnx").path,
+                        ),
+                        tokens = repository.file(model, "tokens.txt").path,
+                        modelType = "nemo_transducer",
+                        numThreads = 1,
+                    ),
+                ))
+                try {
+                    Log.i("SeliaSpeakQA", "compact_bilingual model=${model.id} open_ms=${SystemClock.elapsedRealtime() - opening}")
+                    for ((name, sourceAudio, reference) in cases) {
+                        val samples = publicFixturePcm16(sourceAudio).normalizedPcm16()
+                        val cuts = if (name in setOf("en_cs", "cs_en")) listOf(rate, rate / 2, 0) else listOf(0)
+                        for (shortOfEnd in cuts) {
+                            val clock = SystemClock.elapsedRealtime()
+                            val cpu = Process.getElapsedCpuTime()
+                            val stream = recognizer.createStream()
+                            val text = try {
+                                stream.acceptWaveform(samples.copyOf(samples.size - shortOfEnd), rate)
+                                recognizer.decode(stream)
+                                recognizer.getResult(stream).text
+                            } finally {
+                                stream.release()
+                            }
+                            val elapsed = SystemClock.elapsedRealtime() - clock
+                            val cpuMs = Process.getElapsedCpuTime() - cpu
+                            val edits = wordEdits(reference.wordsOnly(), text.wordsOnly())
+                            Log.i("SeliaSpeakQA", "compact_bilingual model=${model.id} fixture=$name " +
+                                "short_samples=$shortOfEnd elapsed_ms=$elapsed cpu_ms=$cpuMs edits=$edits " +
+                                "pss_kib=${Debug.getPss()} text=$text")
+                        }
+                    }
+                } finally {
+                    recognizer.release()
+                }
+            }
+        }
+    }
+
     @Test
     fun decodesCaptureSpanLikeACroppedCopy() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("captureSpanCheck") == "true")
@@ -4701,6 +4789,26 @@ internal fun temporarilyHideModelReadiness(context: Context, model: ModelSpec): 
             }
         }
     }
+
+internal fun shortBilingualRecoveryFixture(context: Context): Pair<FloatArray, String> {
+    val trim = SpeechGate(paddingMs = 20)
+    fun leveled(name: String, digest: String): FloatArray {
+        val samples = pinnedFixture(context, name, digest)
+        val rms = kotlin.math.sqrt(samples.sumOf { (it * it).toDouble() } / samples.size).toFloat()
+        val boost = minOf(0.06f / rms, 0.75f / samples.maxOf { kotlin.math.abs(it) })
+        return trim.trim(FloatArray(samples.size) { samples[it] * boost }, AudioCapture.SAMPLE_RATE)
+    }
+    val first = leveled("en-18352318493708579158.wav",
+        "94ff9e1a36f5135fe5eddec2f581e93fb0a1e27ed50f71d3f8dc55256d281107")
+    val second = leveled("en-5013644788394205460.wav",
+        "5e1b6a3a40794f4d2d5462a81644f1ff39943a315197a226c571dea3a2aa369d")
+    val ending = leveled("cs-193624626168378395.wav",
+        "c2e613eb400ba546f2c9b6cd880f6527f7621a8e4a8e04f298abdf73da7c038e")
+    val reference = "He built a WiFi door bell, he said. " +
+        "Police said that the body appeared to have been there for about a day. " +
+        "První případy nemoci se v této sezóně objevily na konci července."
+    return (first + second + ending) to reference
+}
 
 internal fun pinnedFixture(context: Context, name: String, sha256: String): FloatArray {
     val fixture = File(context.filesDir, name)

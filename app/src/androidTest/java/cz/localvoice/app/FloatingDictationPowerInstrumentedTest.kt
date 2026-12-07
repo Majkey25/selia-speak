@@ -3178,23 +3178,8 @@ class FloatingDictationPowerInstrumentedTest {
             val rate = AudioCapture.SAMPLE_RATE
             if (auditArguments.getString("parakeetBlankRecovery") == "true") {
                 check(replayRoutingAudio)
-                val trim = SpeechGate(paddingMs = 20)
-                fun leveled(name: String, digest: String): FloatArray {
-                    val samples = pinnedFixture(context, name, digest)
-                    val rms = kotlin.math.sqrt(samples.sumOf { (it * it).toDouble() } / samples.size).toFloat()
-                    val boost = minOf(0.06f / rms, 0.75f / samples.maxOf(::abs))
-                    return trim.trim(FloatArray(samples.size) { samples[it] * boost }, rate)
-                }
-                val first = leveled("en-18352318493708579158.wav",
-                    "94ff9e1a36f5135fe5eddec2f581e93fb0a1e27ed50f71d3f8dc55256d281107")
-                val second = leveled("en-5013644788394205460.wav",
-                    "5e1b6a3a40794f4d2d5462a81644f1ff39943a315197a226c571dea3a2aa369d")
-                val ending = leveled("cs-193624626168378395.wav",
-                    "c2e613eb400ba546f2c9b6cd880f6527f7621a8e4a8e04f298abdf73da7c038e")
-                val reference = ("He built a WiFi door bell, he said. " +
-                    "Police said that the body appeared to have been there for about a day. " +
-                    "První případy nemoci se v této sezóně objevily na konci července.").wordsOnly()
-                val mixed = first + second + ending
+                val (mixed, transcript) = shortBilingualRecoveryFixture(context)
+                val reference = transcript.wordsOnly()
                 val observed = CompletableDeferred<Pair<RecognitionChoice, CapturedSpeech>>()
                 check(DictationRecognition.observeBatchAudioForTest == null)
                 DictationRecognition.observeBatchAudioForTest = { choice, captured -> observed.complete(choice to captured) }
