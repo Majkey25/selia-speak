@@ -2965,10 +2965,11 @@ for matching PCM. Add `-e completeShortEndingBaseline true` on Preview 105.
 The final decoder can drop a Czech ending after routing has already
 confirmed the language switch. When a matching streaming opening and
 the pause check confirm both languages, Selia Speak can retry the Czech
-ending with the assigned FastConformer model. It retries only when the
-last Orukeet segment returned no words and exactly matches the confirmed
-ending. It closes Orukeet before opening FastConformer. A failed retry
-leaves the existing text available.
+ending with the assigned FastConformer model. The last Orukeet segment
+must be blank, end at the confirmed sample, and start at either the
+confirmed pause or the start of the gated ending. Selia closes Orukeet
+before opening FastConformer and retries the actual blank segment.
+A failed retry leaves the existing text available.
 
 An offline Huawei YAL-L21 captured the same public English and Czech
 fixtures through the speaker and microphone. On the baseline take,
@@ -2996,6 +2997,15 @@ Use the short complete ending editor setup above with
 omit PCM replay and add `-e completeShortEndingAuditPause true` and
 `-e completeShortEndingRescue true`. The strict test requires an actual
 blank confirmed ending before it checks the exact recovered text.
+
+The pause-start regression used `cs-6672510053332439564.wav` on the
+offline Huawei with USB power. The released source and the candidate
+both captured a blank Orukeet segment from `153280..201919`.
+The confirmed pause was `153280`. The speech gate started the ending
+later at `167040`. The released source omitted all eight Czech words.
+The candidate retried the blank segment and committed all 34 introductory
+English words plus a Czech ending with three edits. Stop to editor ready
+was 5.745 and 7.053 seconds on the separate acoustic captures.
 
 #### Confirming the same live speech after Stop
 
@@ -3267,14 +3277,17 @@ without the empty clause fails this assertion.
 
 #### Restoring speech before a rejected final language window
 
-With live preview off, VoxLingua can identify the ending's configured
-language in a narrow window that lacks the beginning of the phrase.
+VoxLingua can identify the ending's configured language in a narrow
+window that lacks the beginning of the phrase.
 When Silero rejects that window, Selia can check an overlapping,
 longer ending from a pause. The longer ending must contain two complete
 windows of a sustained Silero-confirmed speech run before the narrow
 window starts. VoxLingua must identify the same language in both
 endings. The leading language and its speech must also agree with the
 opening check before the app switches to Orukeet.
+When both gated windows start on the same sample, the wider check starts
+at the confirmed pause. With live preview on, the streaming opening
+must agree with the final opening choice before this check can run.
 
 On the Huawei, the digital comparison kept all 26 decisions, including
 the 18 English, Slovak and Slovenian controls and seeded noise. On the
@@ -3293,6 +3306,17 @@ test failed when its log lookup missed the routing event that the
 continuous trace recorded. A subsequent editor take kept Zipformer and
 made eight edits. These editor takes were separate acoustic captures.
 The phone was offline and connected to USB.
+
+On a quieter microphone take, both energy windows started at sample
+`170240`. The two-second window read Czech but failed sustained speech
+confirmation. Starting at the confirmed pause at `153600` retained
+enough early speech for Silero and still read Czech. Native replays of
+identical PCM changed from Zipformer with eight edits to Orukeet with
+five edits in 42 words, with preview on and off. All 34 English words
+matched. With preview on, final recognition took 3.594 s before and
+6.083 s after in those runs. These are final recognition timings.
+A replay through the recorder and editor committed the same candidate
+text in 6.720 s after Stop. Undo restored the text and caret.
 
 The opt-in editor check uses the [short complete ending setup](#complete-short-czech-endings-after-english).
 Set `completeShortEndingEditor` to `cs-6672510053332439564.wav` and

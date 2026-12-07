@@ -3684,7 +3684,8 @@ class FloatingDictationPowerInstrumentedTest {
                 val pause = paused.get()
                 val clauses = nativeClauses.toList()
                 val (tail, empty) = clauses.lastOrNull() ?: (IntRange.EMPTY to false)
-                val emptyConfirmedEnding = pause?.second == tail && clauses.dropLast(1).any { !it.second } && empty
+                val emptyConfirmedEnding = empty && clauses.dropLast(1).any { !it.second } &&
+                    pause?.second?.let { it.last == tail.last && (tail.first == it.first || tail.first == pause.first) } == true
                 suspend fun decodeEnding(speech: CapturedSpeech, files: DictationModelFiles): String {
                     val fast = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
                     files.verify(fast)
@@ -3759,8 +3760,13 @@ class FloatingDictationPowerInstrumentedTest {
                             Log.i("SeliaSpeakQA", "pause_decode rescue_edits=${wordEdits(reference, candidate)} " +
                                 "czech_edits=${wordEdits(ending.reference.joinToString(" "), recovered)} text=$candidate")
                             if (requireRescue) {
-                                check(candidate == text) { "Recovered tail did not match the editor text" }
-                                check(wordEdits(reference, candidate) < ending.reference.size) {
+                                val primary = DictationRecognition(context).recognizeBatch(choice, files::verify) { speech }
+                                val primaryText = checkNotNull(primary.result).text.wordsOnly()
+                                val primaryEdits = wordEdits(reference, primaryText)
+                                val editorEdits = wordEdits(reference, text)
+                                Log.i("SeliaSpeakQA", "empty_ending_comparison primary_edits=$primaryEdits editor_edits=$editorEdits")
+                                check("$primaryText $recovered" == text) { "Recovered tail did not match the editor text" }
+                                check(editorEdits < minOf(ending.reference.size, primaryEdits)) {
                                     "Tail retry did not improve the editor text"
                                 }
                             }

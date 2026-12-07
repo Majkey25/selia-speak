@@ -193,8 +193,14 @@ internal class DictationRecognition(
         val choice: RecognitionChoice,
         val splitAt: Int? = null,
         val bilingualLanguages: Pair<String, String>? = null,
-        val retryEnding: Pair<RecognitionChoice, IntRange>? = null,
+        val retryEnding: ConfirmedEndingRetry? = null,
     )
+
+    internal data class ConfirmedEndingRetry(val choice: RecognitionChoice, val span: IntRange, val pause: Int) {
+        // The decoder can retain the quiet lead-in from the confirmed language pause.
+        fun matches(clause: IntRange): Boolean =
+            clause.last == span.last && (clause.first == span.first || clause.first == pause)
+    }
 
     internal data class ConfirmedSwitch(
         val route: FinalRoute,
@@ -1094,8 +1100,10 @@ internal class DictationRecognition(
         } else null
         val rejected = rejectedEnding?.first
         val endingSpan = if (rejected == null) restored ?: ending.audio else {
-            if (ending.audio.first >= rejected.first || rejected.first !in ending.audio) return null
-            ending.audio.first..maxOf(ending.audio.last, rejected.last)
+            if (rejected.first !in ending.audio || pause >= rejected.first) return null
+            // Both energy windows can clip the same quiet onset. Start at the pause and let Silero verify the added samples.
+            val first = if (ending.audio.first < rejected.first) ending.audio.first else pause
+            first..maxOf(ending.audio.last, rejected.last)
         }
         if (rejected != null && !hasConfirmedSpeech(samples, endingSpan, onsetBefore = rejected.first)) return null
         return try {
@@ -1134,8 +1142,8 @@ internal class DictationRecognition(
             val retry = ModelCatalog.byId(config.routes[after])
                 ?.takeIf { it.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && (streamedOpening || reused == null) }
                 ?.takeIf { liveEnding == null || liveEnding.span.first in ending.audio && liveEnding.span.last in ending.audio }
-                ?.let { RecognitionChoice(it, after) to retrySpan }
-            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.second, liveEnding != null)
+                ?.let { ConfirmedEndingRetry(RecognitionChoice(it, after), retrySpan, pause) }
+            if (BuildConfig.DEBUG) observeConfirmedPauseForTest?.invoke(pause, retry?.span, liveEnding != null)
             FinalRoute(choice, retryEnding = retry)
         } catch (error: LanguageDetectorException) {
             if (propagateDetectorFailure) throw error
@@ -1245,9 +1253,10 @@ internal class DictationRecognition(
                     it.span.first <= tail.audio.last && it.span.last >= tail.audio.first
             }
             if (live == null) {
-                if (!canRetry || config.livePreview || !bounds.ordinaryOnset || tailLanguage != detected) return unchanged
+                if (!canRetry || !bounds.ordinaryOnset || tailLanguage != detected) return unchanged
                 return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
-                    checkedOpening = language, rejectedEnding = tail.audio to detected) ?: unchanged
+                    checkedOpening = language, streamedOpening = streamedContext != null,
+                    rejectedEnding = tail.audio to detected) ?: unchanged
             }
             // Stop's trimmed window can miss voiced samples from the same post-pause utterance.
             return checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,
@@ -1392,7 +1401,7 @@ internal class DictationRecognition(
             recognizer.transcribe(speech.samples, splitOrukeetAtPauses = true, span = range,
                 recoverParakeetEdge = range == span && bilingualLanguages != null,
                 onEmptyOrukeetEnding = if (retry != null && captureEndingRetry != null) { actual ->
-                    if (actual == retry.second) captureEndingRetry(EndingRetry(retry.first, speech.samples, actual))
+                    if (retry.matches(actual)) captureEndingRetry(EndingRetry(retry.choice, speech.samples, actual))
                 } else null)
         }
         val recovered = if (result.text.isBlank() && bilingualLanguages != null && verifyDetector != null) {

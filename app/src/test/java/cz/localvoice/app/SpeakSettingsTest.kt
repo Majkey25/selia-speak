@@ -653,11 +653,17 @@ class SpeakSettingsTest {
         val handoff = checkNotNull(prepared?.confirmedSwitch)
         assertSame(speech, handoff.speech)
         assertEquals(RecognitionChoice(fallback, null), handoff.route.choice)
-        val (retryChoice, retrySpan) = checkNotNull(handoff.route.retryEnding)
+        val retry = checkNotNull(handoff.route.retryEnding)
+        val (retryChoice, retrySpan, pause) = retry
         assertEquals(czech, retryChoice.model.id)
         assertEquals("cs", retryChoice.language)
         assertTrue(retrySpan.first <= 9 * rate)
         assertEquals(bounds.audio.last, retrySpan.last)
+        assertTrue(pause < retrySpan.first)
+        assertTrue(retry.matches(retrySpan))
+        assertTrue(retry.matches(pause..retrySpan.last))
+        assertFalse(retry.matches(pause - 1..retrySpan.last))
+        assertFalse(retry.matches(pause..retrySpan.last - 1))
     }
 
     @Test fun restoresAPostPauseWindowShortenedByTheEnergyGate() = runBlocking<Unit> {
@@ -784,19 +790,25 @@ class SpeakSettingsTest {
         val gate = SpeechGate()
         fun phrase(samples: Int, level: Float) = FloatArray(samples) { if (it % 2 == 0) level else -level }
         val head = phrase(9 * rate, 0.1f)
-        val czechStart = head.size + rate / 2
-        val audio = (head + FloatArray(rate / 2) + phrase(4 * rate, 0.2f)).apply { this[czechStart + 7] = 0.22f }
-        val bounds = gate.speechRange(audio, rate)
-        val end = bounds.routingStart + bounds.routingSamples
-        val narrow = checkNotNull(gate.findSpeechRange(audio, rate, startInclusive = bounds.routingStart + ROUTING_FINAL_SAMPLES,
-            endExclusive = end)).audio
-        assertTrue(narrow.first > czechStart)
         class Selected(val model: ModelSpec) : RuntimeException()
 
         suspend fun choose(
             earlierSpeech: Boolean = true, expandedLanguage: String = "cs", leadSpeech: Boolean = true,
             preview: Boolean = false, narrowLanguage: String = "cs", prepare: Boolean = false,
+            gap: Int = rate / 2, streaming: Boolean = false,
         ): ModelSpec {
+            val czechStart = head.size + gap
+            val audio = (head + FloatArray(gap) + phrase(4 * rate, 0.2f)).apply { this[czechStart + 7] = 0.22f }
+            val bounds = gate.speechRange(audio, rate)
+            val end = bounds.routingStart + bounds.routingSamples
+            val narrow = checkNotNull(gate.findSpeechRange(audio, rate,
+                startInclusive = bounds.routingStart + ROUTING_FINAL_SAMPLES, endExclusive = end)).audio
+            if (gap == rate / 2) {
+                assertTrue(narrow.first > czechStart)
+            } else {
+                val pause = checkNotNull(gate.languagePauseMidpoint(audio, rate, end - 6 * rate until end - 2 * rate) {})
+                assertEquals(narrow, gate.findSpeechRange(audio, rate, startInclusive = pause, endExclusive = end)?.audio)
+            }
             val recognition = DictationRecognition(context,
                 confirmTailSpeech = { _, span -> leadSpeech && span.last < czechStart },
                 confirmEarlierSpeech = { _, span, cutoff ->
@@ -827,9 +839,11 @@ class SpeakSettingsTest {
                 assertEquals(narrow.last, span.last)
                 return route.choice.model
             }
+            val streamed = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate).takeIf { streaming }
             return assertFailsWith<Selected> {
-                recognition.finish(config.copy(livePreview = preview), null, false, audio, bounds,
-                    verifyModel = { throw Selected(it) }, detectLanguage = detect, retireLiveCleanup = {})
+                recognition.finish(config.copy(livePreview = preview), streamed, false, audio, bounds,
+                    verifyModel = { throw Selected(it) }, detectLanguage = detect,
+                    previewLanguage = "en".takeIf { streaming }, retireLiveCleanup = {})
             }.model
         }
 
@@ -840,6 +854,10 @@ class SpeakSettingsTest {
         assertEquals(english, choose(leadSpeech = false))
         assertEquals(english, choose(preview = true))
         assertEquals(english, choose(narrowLanguage = "cy"))
+        val alignedGap = 3 * rate / 2 + rate / 50
+        assertEquals(fallback, choose(gap = alignedGap, preview = true, streaming = true))
+        assertEquals(english, choose(gap = alignedGap, preview = true, streaming = true, earlierSpeech = false))
+        assertEquals(english, choose(gap = alignedGap, preview = true, streaming = true, expandedLanguage = "sk"))
     }
 
     @Test fun exactLiveSpeechCanRescueAClippedFinalConfirmation() = runBlocking<Unit> {
