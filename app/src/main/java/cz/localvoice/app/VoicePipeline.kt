@@ -384,21 +384,19 @@ object SemanticDraft {
         val editRequest = request(previousDraft, spokenInput, language)
         val contiguousChunk = previousInputChunk?.lastOrNull()?.isWhitespace() == false &&
             !spokenInput.first().isWhitespace()
-        val first = parseResponse(generate(editRequest.json))
-        if (previousInputChunk != null && previousDraft.isNotBlank() && first["op"] == "append") {
-            val visibleTail = previousDraft.substring(editRequest.tailStart)
-            val trimmed = spokenInput.trim()
-            val spoken = when (first.getValue("text")) {
-                appendText(visibleTail, spokenInput, !contiguousChunk),
-                appendText(spokenInput, visibleTail, separate = true) -> spokenInput
-                appendText(visibleTail, trimmed, !contiguousChunk),
-                appendText(trimmed, visibleTail, separate = true) -> trimmed
+        val first = parseResponse(generate(editRequest.json)).let { fields ->
+            val tail = previousDraft.substring(editRequest.tailStart).trim()
+            val text = fields.getValue("text")
+            // An automatic continuation that repeats the visible draft around the new section would insert it twice.
+            val section = when {
+                previousInputChunk == null || tail.isEmpty() || fields["op"] != "append" -> null
+                text.trimStart().startsWith(tail) && !spokenInput.trimStart().startsWith(tail) ->
+                    text.trimStart().removePrefix(tail).trimStart()
+                text.trimEnd().endsWith(tail) && !spokenInput.trimEnd().endsWith(tail) ->
+                    text.trimEnd().removeSuffix(tail).trimEnd() + spokenInput.takeLastWhile { it.isWhitespace() }
                 else -> null
             }
-            // A verbatim echo of the visible draft and new speech would insert the draft twice.
-            if (visibleTail.isNotBlank() && spoken != null) {
-                return apply(editRequest, first + ("text" to spoken), separateAppend = !contiguousChunk)
-            }
+            if (section == null) fields else fields + ("text" to section)
         }
         fun applyEdit(fields: Map<String, String>): String {
             val op = fields.getValue("op")

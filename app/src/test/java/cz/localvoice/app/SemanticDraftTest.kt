@@ -337,6 +337,26 @@ class SemanticDraftTest {
     }
 
     @Test
+    fun automaticAppendDropsAnEchoedDraftTailAroundACorrectedSection() = runBlocking<Unit> {
+        val previous = "Earlier draft. ".repeat(100) + "Bring the red folder."
+        val corrected = "Pick us up at eight in the morning."
+        for (echoAfterSpeech in listOf(false, true)) {
+            val actual = SemanticDraft.edit(previous, "Pick us up at ate in the morning.", "en",
+                previousInputChunk = "Bring the red folder. ") { request ->
+                val tail = JSONObject(request).getString("draft_tail")
+                val text = if (echoAfterSpeech) "$corrected $tail" else "$tail $corrected"
+                JSONObject().put("op", "append").put("text", text).toString()
+            }
+            assertEquals("$previous $corrected", actual)
+        }
+        // Speech that itself repeats the whole visible tail is kept.
+        val short = "Bring the red folder."
+        assertEquals("$short $short Now.", SemanticDraft.edit(short, "$short Now.", "en", previousInputChunk = "$short ") {
+            JSONObject().put("op", "append").put("text", "$short Now.").toString()
+        })
+    }
+
+    @Test
     fun unicodeChunksPreserveEveryCharacterAndCompleteCodePoints() {
         val transcript = "Žluťoučký kůň 日本語 😀 ".repeat(300)
         val chunks = SemanticDraft.chunks(transcript)
