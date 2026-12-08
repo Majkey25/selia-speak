@@ -10246,6 +10246,16 @@ from chunked audio and whole-file playback. This checks inference on one
 public fixture. It provides no model grade, battery measurement, or overall
 device performance rating.
 
+On 8 December 2026 the same phone decoded the six English clips of the
+pinned short routing set (`cases.tsv` SHA-256
+`289bb5f0b31bf5614e14e710157666380f64b646ea71784ce630df6c0117b80b`, 70
+reference words) with `measureSelectedRecognizersOnPinnedCases`. Parakeet
+Unified took 18.6 to 27.4 s per 2.7 to 4.0 s clip, about 6.9 times slower
+than real time, and returned text for one clip. It cannot provide live
+English text on this phone. Parakeet TDT v2 made 16 word edits in 70 words
+at 0.19 times real time. Zipformer returned no text for these whole-file
+short clips in this harness, so that row says nothing about its live use.
+
 ### In-app Test mode on Huawei
 
 The 12-case Huawei Android 10 suite checked the dashboard, the two new
