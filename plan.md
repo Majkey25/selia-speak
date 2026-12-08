@@ -96,4 +96,4 @@ check truly needs it, and stop it afterwards.
 
 * 2026-12-08: plan created from the thread history.
 * 2026-12-08: Preview 132 published. It adds restricted-settings guidance for APKs installed from a file on Android 13+, and drops an echoed draft around a corrected cleanup section.
-* 2026-12-08: dashboard polish on the Huawei. Cloud providers and Appearance got their own icons; Pause dictation shows only once the floating microphone can run.
+* 2026-12-08: dashboard polish on the Huawei. Cloud providers and Appearance got their own icons; Pause dictation shows only once the floating microphone can run. Model browser chip rows wrap instead of scrolling sideways, so every filter and sort option is visible.

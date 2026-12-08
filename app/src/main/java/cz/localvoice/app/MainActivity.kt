@@ -20,13 +20,13 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -1355,8 +1355,9 @@ class MainActivity : ComponentActivity() {
                 } }
                 // Lazy items stack their children without spacing, so the controls share one spaced column.
                 item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (browserRole == ModelRole.ASR || browserRole == ModelRole.SEMANTIC) Row(
-                        Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Chips wrap at large font sizes; their 48 dp touch targets already separate the rows.
+                    if (browserRole == ModelRole.ASR || browserRole == ModelRole.SEMANTIC) FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(ModelRole.ASR, ModelRole.SEMANTIC).forEach { role ->
                             CatalogChip(roleName(role), roleIcon(role), browserRole == role) {
@@ -1367,7 +1368,7 @@ class MainActivity : ComponentActivity() {
                     }
                     OutlinedTextField(query, { query = it.take(100) }, Modifier.fillMaxWidth(), singleLine = true,
                         leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_models)) })
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CatalogChip(getString(R.string.all_models), R.drawable.ic_models, !installedOnly) { installedOnly = false }
                         CatalogChip(getString(R.string.installed_filter), R.drawable.ic_check, installedOnly) { installedOnly = true }
                     }
@@ -1391,13 +1392,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         ExpandDetails(filtersExpanded, 8.dp) {
-                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(null, 200_000_000L, 600_000_000L, 2_000_000_000L).forEach { limit ->
                                     CatalogChip(limit?.let { getString(R.string.up_to_size, size(it)) } ?: getString(R.string.any_size),
                                         R.drawable.ic_download, maxBytes == limit) { maxBytes = limit }
                                 }
                             }
-                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (browserRole == ModelRole.ASR) {
                                     if (ModelCatalog.asrModels.any { it.benchmarks.isNotEmpty() }) {
                                         CatalogChip(getString(R.string.measured_accuracy_filter), R.drawable.ic_check, measuredOnly) {
@@ -1418,7 +1419,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CatalogChip(getString(R.string.sort_size), R.drawable.ic_sort, effectiveSort == ModelSort.SIZE) {
                                     sort = ModelSort.SIZE
                                 }
