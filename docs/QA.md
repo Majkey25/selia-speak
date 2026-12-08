@@ -3747,6 +3747,17 @@ three held-out retraction cases. A rule telling Gemma not to repeat
 continuation append. Gemma still repeats the visible draft in a
 continuation append; the existing echo handling keeps only the new section.
 
+That handling first required the response to equal the draft plus the
+unchanged new speech. An echo that also corrected the new section did not
+match, so the whole visible draft was appended a second time. A JVM
+regression reproduced the duplicate. The editor now drops the visible tail
+whenever an automatic continuation starts or ends with it. The rest goes
+through the usual shortening checks, unless the spoken section itself
+repeats the tail. On the Huawei the long Czech passage still had 0 word edits
+in both modes after Gemma echoed all 894 visible characters. A local probe
+changed `sklad` to `slad` in the last section. Gemma echoed it without the
+correction, so the device did not reproduce an echo with a correction.
+
 Through the floating microphone Orukeet wrote the retraction as separate
 sentences: "Tell him I will be late. Actually, never mind. Just say okay."
 Gemma returned "Just say okay." One more example with a sentence-split
@@ -14203,3 +14214,30 @@ adb -s EMULATOR shell settings put secure accessibility_enabled 1
 adb -s EMULATOR shell am start -a android.settings.SETTINGS
 adb -s EMULATOR shell dumpsys activity processes com.majkeylab.seliaspeak
 ```
+
+## Restricted settings for an APK installed from a file
+
+On the same Android 16 emulator, the debug APK was opened from the Files
+app and installed by `com.google.android.packageinstaller`. Turning on the
+service in Accessibility settings showed "App was denied access". App info
+then offered **Allow restricted settings** in its ⋮ menu, and choosing it
+showed "Restricted settings allowed for Selia Speak". Google's help and
+Kaspersky's Czech guide describe the same path; the menu item appears only
+after Android has blocked the toggle once.
+
+The setup screen now shows this path while the service is off on Android 13
+and later, unless Google Play installed the app. Android exposes no public
+API for the restriction itself, so an `adb install` also shows the hint.
+In English and Czech the hint appeared under the access button and
+disappeared once the service was enabled. The microphone help now shows
+only while microphone access is missing.
+
+After restricted settings were allowed, the toggle showed Android's normal
+full-control consent dialog. With the disclosure accepted and Zipformer
+English downloaded and selected in the app, the floating microphone appeared
+above Gboard in Settings search. A tap started a `VOICE_RECOGNITION` capture
+at 16 kHz that `dumpsys audio` reported as not silenced. The status bar
+showed the microphone indicator and the bubble switched to Stop and Cancel.
+Stop released the capture and the field stayed empty. The emulator's host
+microphone carried no speech, so recognition through the bubble on Android
+16 remains unverified.
