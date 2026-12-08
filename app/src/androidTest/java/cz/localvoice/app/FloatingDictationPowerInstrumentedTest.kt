@@ -522,7 +522,7 @@ class FloatingDictationPowerInstrumentedTest {
     }
 
     /**
-     * Dictates the pinned English clip into whatever empty field of `-e realAppPackage` has focus, then
+     * Dictates the pinned English clip at the end of the focused field of `-e realAppPackage`, then
      * checks the inserted words and Undo. Focus the field with adb after `real_app stage=waiting_for_field`.
      */
     @Test
@@ -569,10 +569,11 @@ class FloatingDictationPowerInstrumentedTest {
             val startControl = automation.awaitControl(start, 180_000L, editorOwner = owner, editorId = null)
             field()?.let {
                 Log.i("SeliaSpeakQA", "real_app field class=${it.className} text=[${it.text}] hint=[${it.hintText}] " +
-                    "showing_hint=${it.isShowingHintText} selection=${it.textSelectionStart}..${it.textSelectionEnd}")
+                    "showing_hint=${it.isShowingHintText} selection=${it.textSelectionStart}..${it.textSelectionEnd} " +
+                    "input_type=${it.inputType} set_text=${it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_SET_TEXT }}")
             }
+            // Existing text must stay in front of the dictation; fields without a caret append to their end.
             val before = text(field())
-            check(before.isEmpty()) { "Focus an empty field so the inserted words can be compared" }
             check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, deliver))
             // `-e realAppTrace true` logs every text or selection change the field reports.
             val trace = if (arguments.getString("realAppTrace") == "true") launch {
@@ -596,18 +597,20 @@ class FloatingDictationPowerInstrumentedTest {
             val stopped = SystemClock.elapsedRealtime()
             automation.tap(automation.awaitControl(stop, editorOwner = owner, editorId = null))
             automation.awaitControl(undo, 30_000L, editorOwner = owner, editorId = null)
-            val inserted = text(field())
+            val after = text(field())
+            check(after.startsWith(before)) { "The dictation changed the existing text: $after" }
+            val inserted = after.removePrefix(before)
             val reference = ENGLISH_REFERENCE.wordsOnly()
             val edits = wordEdits(reference, inserted.wordsOnly())
             Log.i("SeliaSpeakQA", "real_app owner=$owner class=${field()?.className} live_words=${live.wordsOnly().split(' ').size} " +
                 "edits=$edits words=${reference.split(' ').size} stop_to_undo_ms=${SystemClock.elapsedRealtime() - stopped}")
             automation.tap(automation.awaitControl(undo, editorOwner = owner, editorId = null))
             val restored = withTimeoutOrNull(10_000L) {
-                while (text(field()).isNotEmpty()) delay(100)
+                while (text(field()) != before) delay(100)
             } != null
-            Log.i("SeliaSpeakQA", "real_app owner=$owner undo_restored=$restored")
+            Log.i("SeliaSpeakQA", "real_app owner=$owner before_chars=${before.length} undo_restored=$restored")
             check(edits <= 2) { "The app received $edits word edits: $inserted" }
-            check(restored) { "Undo did not restore the empty field" }
+            check(restored) { "Undo did not restore the original field" }
         } finally {
             VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(deliver, null)
             serviceInfo.flags = previousFlags

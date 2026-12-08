@@ -133,6 +133,28 @@ class FieldMappingTest {
         }
     }
 
+    @Test fun composeFieldsWithoutACaretAppendToTheirText() {
+        val service = VoiceAccessibilityService()
+        // Selia Weather's Compose field on the Huawei: EditText class, TYPE_NULL and no caret, even after a write.
+        val node = editableNode().apply {
+            inputType = InputType.TYPE_NULL
+            className = "android.widget.EditText"
+            addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+            text = "Before"
+            setTextSelection(-1, -1)
+        }
+        shadowOf(node).setRefreshReturnValue(true)
+        shadowOf(node).setOnPerformActionListener { _, arguments ->
+            node.text = arguments.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)
+            true
+        }
+        val facts = with(service) { assertNotNull(node.toFacts(emptySet())) }
+        assertEquals(6, facts.selectionStart)
+        assertEquals(6, facts.selectionEnd)
+        assertTrue(service.setField(node, "Before Hello", 12, 12, emptySet()))
+        assertEquals("Before Hello", node.text.toString())
+    }
+
     @Test fun delayedEditorWritesWaitForTheOriginalOrRequestedStateAndSetTheCursorOnce() {
         val service = VoiceAccessibilityService()
         val node = editableNode().apply {

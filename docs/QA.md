@@ -13142,22 +13142,30 @@ compares the 17 reference words, taps Undo and requires the empty field back.
 | Settings search, placeholder reported as hint | 0 edits, Undo restored |
 | Google Drive search, placeholder reported as hint | 0 edits, Undo restored |
 | Selia Weather city field, Jetpack Compose | Cancelled after the first word before the fix; 0 edits and Undo restored after it |
+| The same Compose field after typing `Praha` | Dictation followed `Praha`, 0 edits, Undo restored `Praha` |
 
-All but the last field were platform `EditText`s that report a caret. The
-Compose field reported `-1..-1` for its selection, before and after every
-write. Selia Speak treated non-empty text with an unknown caret as an unusable
-field, so its second preview write saw a changed field and cancelled with
-"The active text field changed". The field reader now reuses the caret of a
-state the service itself wrote into the same node when the reported text is
-identical. An unknown caret in any other text still blocks dictation, and the
-existing unit tests for that rule pass. The pause and caret-change editor test
-also passed afterwards. Two Play Store failures came from the test harness
-sending delete keys or a tap into the field while dictation ran; Selia Speak
-cancelled as designed. Notepad, Contacts, the Huawei browser, ChatGPT and
-T3 Code were skipped because they hold personal data, an unaccepted agreement
-or an active account.
+All but the Compose field were platform `EditText`s that report a caret. The
+Compose field reported class `android.widget.EditText`, input type `TYPE_NULL`,
+`ACTION_SET_TEXT` and selection `-1..-1` before and after every write. Selia
+Speak treated non-empty text with an unknown caret as an unusable field, so
+its second preview write saw a changed field and cancelled with "The active
+text field changed". A field that already held text could not be dictated
+into at all. Fields with that Compose signature and no caret now count as
+having the caret at the end of their text, so dictation appends. An unknown
+caret in any other non-empty field still blocks dictation; the existing unit
+test for that rule passes beside a new one for the Compose case. The pause and
+caret-change editor test passed afterwards, and Chrome passed again.
 
-Focus an empty field in the target app after `real_app stage=waiting_for_field`.
+Three failures came from the test harness: delete keys or a tap reached the
+field while dictation already ran, and Selia Speak cancelled as designed. In
+one Chrome run the restored address bar was already focused, so the scripted
+tap hit a suggestion and submitted an offline search; its queued page load
+was cancelled. Notepad, Contacts, the Huawei browser, ChatGPT and T3 Code were
+skipped because they hold personal data, an unaccepted agreement or an
+active account.
+
+Focus the field in the target app after `real_app stage=waiting_for_field`.
+The test keeps any existing text and checks that the dictation follows it.
 Add `-e realAppTrace true` to log every reported text and selection.
 
 ```powershell
