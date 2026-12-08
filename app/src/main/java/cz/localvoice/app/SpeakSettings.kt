@@ -71,7 +71,8 @@ object SpeakSettings {
     private const val MAX_CONFIGURATION_CHARS = 524_288
     private val preferredBilingualModels = mapOf(
         "cs" to listOf(ModelCatalog.ORUKEET_MODEL_ID, ModelCatalog.PARAKEET_V3_MODEL_ID),
-        "en" to listOf("zipformer-en-streaming"),
+        // Parakeet v2 had 25 word edits in 260 words through the Huawei microphone; Zipformer had 103.
+        "en" to listOf(ModelCatalog.PARAKEET_V2_MODEL_ID, "zipformer-en-streaming"),
     )
 
     fun load(context: Context): SpeakConfig = try {

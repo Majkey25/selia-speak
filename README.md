@@ -115,7 +115,9 @@ Advanced settings are collapsed by default:
   assignments and fills missing routes. If you have selected FastConformer
   Czech as your speech model, the preset can carry it into a missing Czech
   route. Otherwise it prefers installed Orukeet, then Parakeet v3 for Czech.
-  It prefers installed Zipformer for English and keeps your compatible
+  For English it prefers installed Parakeet TDT v2, which made far fewer
+  errors through the test phone's microphone but shows its text after Stop,
+  then Zipformer, which shows text live. It keeps your compatible
   detector or selects installed VoxLingua. Turn on language routing to use
   the assignments per recording.
 * With routing on, **Set default** changes the default model while your

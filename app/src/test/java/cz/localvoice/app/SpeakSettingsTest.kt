@@ -1501,6 +1501,18 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun bilingualPresetPrefersTheMoreAccurateInstalledEnglishModel() {
+        listOf(ModelCatalog.VOXLINGUA_MODEL_ID, ModelCatalog.ORUKEET_MODEL_ID, "zipformer-en-streaming").forEach(::markModelInstalled)
+        val repository = ModelRepository(context)
+        val config = SpeakConfig(activeModelId = "zipformer-en-streaming", language = "en")
+        assertEquals("zipformer-en-streaming", SpeakSettings.czechEnglishPreset(config, repository::isInstalled)?.english?.id)
+
+        markModelInstalled(ModelCatalog.PARAKEET_V2_MODEL_ID)
+        assertEquals(ModelCatalog.PARAKEET_V2_MODEL_ID,
+            SpeakSettings.czechEnglishPreset(config, repository::isInstalled)?.english?.id)
+    }
+
+    @Test
     fun bilingualPresetPreservesAUserSelectedCzechModel() {
         val detector = ModelCatalog.VOXLINGUA_MODEL_ID
         val czech = ModelCatalog.PARAKEET_V3_MODEL_ID
