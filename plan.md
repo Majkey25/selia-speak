@@ -87,8 +87,13 @@ Status as of 2026-12-08. Update a row whenever its status changes.
 Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
 APK with the local preview signing script, and publish a GitHub pre-release
 `v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Latest published:
-Preview 131 (2026-12-08).
+[Preview 132](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.132) (2026-12-08).
+
+Device testing uses the connected Huawei. Start the emulator only when a
+check truly needs it, and stop it afterwards.
 
 ## Log
 
-* 2026-12-08: plan created from the thread history. In progress for Preview 132: restricted-settings guidance for APKs installed from a file on Android 13+, and dropping an echoed draft around a corrected cleanup section.
+* 2026-12-08: plan created from the thread history.
+* 2026-12-08: Preview 132 published. It adds restricted-settings guidance for APKs installed from a file on Android 13+, and drops an echoed draft around a corrected cleanup section.
+* 2026-12-08: dashboard polish on the Huawei. Cloud providers and Appearance got their own icons; Pause dictation shows only once the floating microphone can run.

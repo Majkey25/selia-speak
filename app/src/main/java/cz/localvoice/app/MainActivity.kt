@@ -204,13 +204,13 @@ class MainActivity : ComponentActivity() {
                     Screen.WELCOME -> Introduction()
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
-                    Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_settings, back = true) {
+                    Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_cloud, back = true) {
                         CloudSettingsScreen(cloudRevision, ::openUrl)
                     }
                     Screen.PERMISSIONS -> Page(getString(R.string.permissions), R.drawable.ic_shield, back = true) { Permissions() }
                     Screen.PRACTICE -> Practice()
                     Screen.DEVELOPER_OPTIONS -> DeveloperOptions()
-                    Screen.APPEARANCE -> Page(getString(R.string.appearance_title), R.drawable.ic_settings, back = true) {
+                    Screen.APPEARANCE -> Page(getString(R.string.appearance_title), R.drawable.ic_contrast, back = true) {
                         AppearanceSettings(appearance, onPlace = { screen = Screen.PLACEMENT }) { next ->
                             UserSettings.saveAppearance(this@MainActivity, next)
                             appearance = next
@@ -692,7 +692,8 @@ class MainActivity : ComponentActivity() {
                     if (ready) Primary(getString(R.string.try_dictation), R.drawable.ic_mic) { screen = Screen.PRACTICE }
                     else Secondary(getString(R.string.open_practice), R.drawable.ic_keyboard) { screen = Screen.PRACTICE }
                 }
-                if (config.enabled) TextButton(onClick = { persist { SpeakSettings.setDictationEnabled(this@MainActivity, false) } },
+                // Pausing means nothing until the floating microphone can run.
+                if (config.enabled && floatingReady) TextButton(onClick = { persist { SpeakSettings.setDictationEnabled(this@MainActivity, false) } },
                     enabled = !settingsBusy,
                     modifier = Modifier.heightIn(min = 48.dp)) {
                     IconLabel(getString(R.string.stop_dictation), R.drawable.ic_pause)
@@ -740,9 +741,9 @@ class MainActivity : ComponentActivity() {
                 Text(cloudCleanup.model, style = MaterialTheme.typography.titleLarge)
                 Text(cloudCleanup.baseUrl)
             } else Section { TextCleanup() }
-            Secondary(getString(R.string.cloud_settings), R.drawable.ic_settings) { screen = Screen.CLOUD }
+            Secondary(getString(R.string.cloud_settings), R.drawable.ic_cloud) { screen = Screen.CLOUD }
             Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
-            Secondary(getString(R.string.appearance_title), R.drawable.ic_settings) { screen = Screen.APPEARANCE }
+            Secondary(getString(R.string.appearance_title), R.drawable.ic_contrast) { screen = Screen.APPEARANCE }
             Column {
                 TextButton(onClick = { advanced = !advanced }, modifier = Modifier.heightIn(min = 48.dp)) {
                     IconLabel(getString(if (advanced) R.string.hide_advanced else R.string.advanced_settings),
