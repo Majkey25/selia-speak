@@ -2,9 +2,13 @@
 
 Private Android dictation. Keep your keyboard and choose your local speech model.
 
-Development build. Native speech recognition passed on Huawei Android 10 and an
-Android 9 emulator, including offline inference. Full floating-dictation acceptance
-is still pending; see [QA](docs/QA.md).
+Development preview. On a Huawei YAL-L21 with Android 10 and no network, a
+recording replayed through the floating microphone was dictated into fields of
+installed apps, including YouTube, Chrome, Play Store, Settings and Google Drive
+search, and Undo restored them.
+Speech recognition also passed on an Android 9 emulator. Speech through the
+floating microphone on Android 11 and later, TalkBack, OEM keyboards and
+unplugged battery use remain unverified; see [QA](docs/QA.md).
 
 Android 9 or later, with an arm64 phone or x86_64 emulator. Application ID:
 `com.majkeylab.seliaspeak`. English and Czech UI follows the device language.
