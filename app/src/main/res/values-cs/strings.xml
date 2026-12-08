@@ -19,6 +19,7 @@
     <string name="allow_microphone">Povolit mikrofon</string>
     <string name="review_accessibility">Zkontrolovat přístup plovoucího mikrofonu</string>
     <string name="permission_denied_help">Pokud se Android na přístup k mikrofonu znovu nezeptá, povolte ho v nastavení aplikace.</string>
+    <string name="restricted_settings_help">Instalace mimo Google Play? Pokud Android přístup zablokuje, otevřete nastavení aplikace, klepněte na ⋮ a zvolte Povolit omezená nastavení. Pak plovoucí mikrofon zapněte znovu.</string>
     <string name="open_app_settings">Otevřít nastavení aplikace</string>
     <string name="settings_unavailable">Tuto obrazovku nelze otevřít. Otevřete Selia Speak v nastavení Androidu.</string>
     <string name="settings_error">Nastavení nelze načíst nebo uložit. Zkontrolujte nainstalované modely a znovu vyberte model.</string>

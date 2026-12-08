@@ -14,6 +14,10 @@ Speech languages are independent of interface language.
 
 1. Finish the short introduction and grant microphone access.
 2. Read the separate accessibility explanation and enable Selia Speak's service.
+   Android 13 and later block this for an APK installed from a file. If Android
+   denies access, open Selia Speak's App info, tap ⋮, choose **Allow restricted
+   settings**, and enable the service again. The setup screen shows this hint
+   unless Google Play installed the app.
 3. Search the model catalog by language. Download and select a speech model.
 4. Open an editable field with your usual keyboard. Drag the floating microphone
    to a comfortable position, tap to start, and tap again to finish.

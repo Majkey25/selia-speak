@@ -19,6 +19,7 @@
     <string name="allow_microphone">Allow microphone</string>
     <string name="review_accessibility">Review floating microphone access</string>
     <string name="permission_denied_help">If Android no longer asks for microphone access, enable it in app settings.</string>
+    <string name="restricted_settings_help">Installed outside Google Play? If Android blocks access, open app settings, tap ⋮ and choose Allow restricted settings. Then turn on the floating microphone again.</string>
     <string name="open_app_settings">Open app settings</string>
     <string name="settings_unavailable">This screen could not be opened. Open Selia Speak in Android settings.</string>
     <string name="settings_error">Settings could not be loaded or saved. Check installed models and select a model again.</string>

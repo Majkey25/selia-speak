@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -121,6 +122,11 @@ class MainActivity : ComponentActivity() {
     private var microphoneGranted by mutableStateOf(false)
     private var accessibilityEnabled by mutableStateOf(false)
     private var disclosureAccepted by mutableStateOf(false)
+    // Android 13+ blocks accessibility for apps installed from a file until App info allows restricted settings.
+    private val restrictedSettingsPossible by lazy {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            packageManager.getInstallSourceInfo(packageName).installingPackageName != "com.android.vending"
+    }
     private var settingsBusy by mutableStateOf(true)
     private var cloudProfiles by mutableStateOf<Map<CloudTask, CloudProfile>>(emptyMap())
     private var cloudRevision by mutableIntStateOf(0)
@@ -1021,8 +1027,10 @@ class MainActivity : ComponentActivity() {
         if (microphoneGranted && !floatingReady) {
             Primary(getString(R.string.review_accessibility), R.drawable.ic_shield, action = reviewAccess)
         } else Secondary(getString(R.string.review_accessibility), R.drawable.ic_shield, action = reviewAccess)
-        Text(getString(R.string.permission_denied_help), color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall)
+        if (!accessibilityEnabled && restrictedSettingsPossible) Text(getString(R.string.restricted_settings_help),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (!microphoneGranted) Text(getString(R.string.permission_denied_help),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         TextButton(onClick = ::openAppDetails) {
             IconLabel(getString(R.string.open_app_settings), R.drawable.ic_settings)
         }
