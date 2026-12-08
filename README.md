@@ -251,7 +251,8 @@ Accessibility identifies the active field and inserts requested text. Fields
 reported as passwords, numeric or phone inputs are blocked. Compose editors that
 omit their input type are supported only as editable text controls with a text
 replacement action. Their numeric intent cannot be inferred reliably; password
-flags still block access. In Chromium web editors that omit their input type
+flags still block access. When such an editor reports no caret, dictation is
+added at the end of its text. In Chromium web editors that omit their input type
 and native editors that report formatting, Stop offers the transcript to
 copy so existing formatting stays intact. The same Copy option is available
 when Android reports a field at its text snapshot limit. When cleanup produces

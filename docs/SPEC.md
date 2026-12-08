@@ -18,6 +18,9 @@ Reported password, numeric and phone input types are refused. Some Compose edito
 report no input type. Compatibility requires an editable Android EditText with a
 text replacement action, plus every existing visibility, password and package
 guard. Opaque numeric intent cannot be inferred and is not claimed to be blocked.
+Such Compose editors can also report no caret. Their caret then counts as the
+end of their text, so dictation appends. Any other non-empty field with an
+unknown caret is refused.
 
 ## Ownership
 
