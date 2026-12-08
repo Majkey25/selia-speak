@@ -2077,7 +2077,7 @@ class SpeakSettingsTest {
     @Test
     fun cleanupSelectionSurvivesReloadAndLegacySettingsKeepTheirOriginalModel() {
         val selected = SpeakConfig(semanticModelId = "qwen3-17b-editing")
-        assertEquals(selected.semanticModelId, SpeakSettings.load(context).semanticModelId)
+        assertEquals("gemma-4-e2b-editing", SpeakSettings.load(context).semanticModelId)
         SpeakSettings.save(context, selected)
         assertEquals(selected, SpeakSettings.load(context))
         assertEquals(selected.semanticModelId, SpeakSettings.semanticModel(selected).id)

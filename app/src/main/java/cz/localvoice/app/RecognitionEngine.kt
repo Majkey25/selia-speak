@@ -195,7 +195,7 @@ class LocalRecognizer internal constructor(
                         ),
                     )
                 }
-                ModelFamily.VOXLINGUA, ModelFamily.QWEN, ModelFamily.HORIZON ->
+                ModelFamily.VOXLINGUA, ModelFamily.QWEN, ModelFamily.GEMMA, ModelFamily.HORIZON ->
                     error("Selected model is not a speech recognizer")
             }
         } catch (error: Throwable) {

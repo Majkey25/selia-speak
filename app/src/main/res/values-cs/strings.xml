@@ -112,8 +112,8 @@
     <string name="correction_cue_help">Povel vyslovte jako samostatnou větu a pak zopakujte celou opravenou větu. Po zastavení klepněte na Použít zkrácenou úpravu. Tím nahradíte větu před povelem. Prázdná fráze povel vypne.</string>
     <string name="correction_cue_invalid">Zadejte slova nebo čísla oddělená mezerami, nejvýše %1$d znaků.</string>
     <string name="correction_cue_save">Uložit</string>
-    <string name="semantic_large_stream_after_stop">Na tomto zařízení upravuje Qwen3 1.7B nahrávky pořízené s modelem Orukeet, Nemotron nebo Parakeet Unified až po zastavení. Průběžný náhled zobrazuje původní přepis.</string>
-    <string name="semantic_small_limit">Tento menší model může ponechat text, který chcete zahodit. Pro hlasové opravy použijte Qwen3 1.7B.</string>
+    <string name="semantic_large_stream_after_stop">Na tomto zařízení proběhne úprava modelem %1$s u nahrávek pořízených s modelem Orukeet, Nemotron nebo Parakeet Unified až po zastavení. Průběžný náhled zobrazuje původní přepis.</string>
+    <string name="semantic_small_limit">Tento menší model může ponechat text, který chcete zahodit. Pro hlasové opravy použijte Gemma 4 E2B.</string>
     <string name="install_semantic">Vybrat model pro úpravu textu</string>
     <string name="enable_semantic">Upravovat diktovaný text</string>
     <string name="semantic_resource_help">Vyžaduje další paměť a čas na zpracování. Pokud závěrečná úprava selže, můžete zkopírovat původní přepis.</string>
@@ -170,6 +170,7 @@
     <string name="error_unmeasured">Bez známky: chybovost není známa</string>
     <string name="grade_badge">Známka %1$s</string>
     <string name="recommended_for">Doporučeno pro jazyk %1$s: nejnižší naměřená chybovost</string>
+    <string name="recommended_cleanup">Doporučeno: nejpřesnější v našich testech úprav textu</string>
     <string name="grade_measurement">%1$s %2$.2f %% · %3$s</string>
     <string name="grade_audio_file_dataset">Zvukové soubory · %1$s</string>
     <string name="grade_description">%1$s. %2$s %3$.2f procenta, %4$s. %5$s.</string>

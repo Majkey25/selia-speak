@@ -2,7 +2,7 @@ package cz.localvoice.app
 
 import java.util.Locale
 
-enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, NEMO_CTC, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN, HORIZON }
+enum class ModelFamily { WHISPER, ZIPFORMER, NEMOTRON, PARAKEET, PARAKEET_UNIFIED, NEMO_CTC, MOONSHINE, OMNILINGUAL, VOXLINGUA, QWEN, GEMMA, HORIZON }
 
 enum class ModelRole { ASR, LANGUAGE_DETECTOR, SEMANTIC, FORMATTER }
 
@@ -104,11 +104,15 @@ object ModelCatalog {
     internal const val VOXLINGUA_MODEL_ID = "voxlingua107-ecapa-int8-lid"
     private const val VOXLINGUA_SOURCE = "https://huggingface.co/krut42/voice-lid-ecapa-voxlingua107"
     private const val VOXLINGUA_REVISION = "f050aac33e6908a2da7a74f6dde9790b79b69673"
-    private const val QWEN_17B_MODEL_ID = "qwen3-17b-editing"
+    internal const val QWEN_17B_MODEL_ID = "qwen3-17b-editing"
+    internal const val GEMMA_E2B_MODEL_ID = "gemma-4-e2b-editing"
+    private const val GEMMA_SOURCE = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm"
+    private const val GEMMA_REVISION = "2e12bfd869b2962984f97a1f2a26807316d534cc"
     private const val FORMATTER_SOURCE = "https://huggingface.co/Horizon-Labs/multilingual-punctuation-truecase-small"
     private const val FORMATTER_REVISION = "7659418dcd2c0e44ecc6da3ea92e8443e3cf0f85"
     private const val LARGE_LIVE_CLEANUP_MIN_RAM = 6L * 1_024 * 1_024 * 1_024
-    const val DEFAULT_SEMANTIC_MODEL_ID = QWEN_17B_MODEL_ID
+    // Gemma kept the long Czech passage and answered short edits faster than Qwen3 1.7B on Huawei. See docs/QA.md.
+    const val DEFAULT_SEMANTIC_MODEL_ID = GEMMA_E2B_MODEL_ID
 
     internal fun supportsRoutedParakeetPreparation(id: String?): Boolean =
         id == PARAKEET_V2_MODEL_ID || id == PARAKEET_V3_MODEL_ID
@@ -134,9 +138,9 @@ object ModelCatalog {
     )
 
     // Nemotron and Orukeet with Qwen3 1.7B disrupted dictation on a 5.5 GiB Huawei.
-    // Parakeet Unified has a similar weight size.
+    // Parakeet Unified has a similar weight size. Gemma 4 E2B reached the same process memory as Qwen3 1.7B.
     internal fun allowsLiveCleanup(speech: ModelSpec, cleanup: ModelSpec, totalRamBytes: Long): Boolean =
-        cleanup.id != QWEN_17B_MODEL_ID || totalRamBytes >= LARGE_LIVE_CLEANUP_MIN_RAM ||
+        cleanup.id != QWEN_17B_MODEL_ID && cleanup.id != GEMMA_E2B_MODEL_ID || totalRamBytes >= LARGE_LIVE_CLEANUP_MIN_RAM ||
             (speech.id != ORUKEET_MODEL_ID && speech.family != ModelFamily.NEMOTRON &&
                 speech.family != ModelFamily.PARAKEET_UNIFIED)
     // Whisper tiny/base/small have 99 language tokens; Cantonese belongs to newer large-v3 models.
@@ -597,6 +601,18 @@ object ModelCatalog {
                 ),
             ),
             license = "Apache-2.0", sourceUrl = "https://huggingface.co/litert-community/Qwen3-1.7B",
+        ),
+        ModelSpec(
+            id = GEMMA_E2B_MODEL_ID, name = "Gemma 4 E2B local editing", family = ModelFamily.GEMMA,
+            role = ModelRole.SEMANTIC, languages = emptySet(), autoLanguage = false,
+            languageIdentification = false, streaming = false, minRamBytes = null,
+            files = listOf(
+                ModelFile(
+                    "model.litertlm", "$GEMMA_SOURCE/resolve/$GEMMA_REVISION/gemma-4-E2B-it.litertlm",
+                    2_588_147_712, "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+                ),
+            ),
+            license = "Apache-2.0", sourceUrl = "$GEMMA_SOURCE/tree/$GEMMA_REVISION",
         ),
     )
 

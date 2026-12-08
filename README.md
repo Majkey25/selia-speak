@@ -42,7 +42,8 @@ multilingual Nemotron 3.5 ASR Streaming INT8, and FastConformer Czech INT8.
 FastConformer is a 21 MB Czech-only option. It can handle Czech directly or
 through a Czech language route and shows the transcript after Stop.
 Whisper Tiny/Base/Small and VoxLingua107 INT8 are separate language detector
-downloads. Qwen3 0.6B and 1.7B handle text editing. Exact revisions, sizes, hashes,
+downloads. Gemma 4 E2B is the recommended text editing model. Qwen3 1.7B and 0.6B
+are smaller alternatives. Exact revisions, sizes, hashes,
 languages, and licenses live in [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt).
 The catalog is a checked set of compatible exports, not every model on the internet.
 
@@ -157,7 +158,7 @@ of the draft while new words keep appearing. Pending previews coalesce so slow
 inference cannot create an unbounded queue.
 On devices where Android reports less than 6 GiB of total RAM, Orukeet,
 Nemotron and Parakeet Unified can show raw text while recording. When paired
-with Qwen3 1.7B, these models start cleanup after Stop.
+with Gemma 4 E2B or Qwen3 1.7B, these models start cleanup after Stop.
 Stop finishes the full Orukeet transcript and runs its optional text cleanup.
 With live preview on and no text selected, you can see the transcript while
 cleanup runs after Stop. The result replaces that draft when cleanup finishes.
@@ -170,8 +171,12 @@ the original text to copy.
 Cleanup edits only this dictation, including when
 you discard a thought and dictate a replacement. It does not rewrite older field text.
 Choose the active cleanup model separately from the speech model. Several can be
-installed; only the selected cleanup model runs. This feature remains experimental
-and off by default. Review the result.
+installed; only the selected cleanup model runs. The browser marks Gemma 4 E2B
+as recommended. On the test Huawei it kept a 963-character Czech passage intact
+and answered short edits in about 8 seconds, where Qwen3 1.7B dropped most of
+that passage and took about 14 seconds. It is a 2.6 GB download.
+[Measurements](docs/QA.md#gemma-4-e2b-as-the-default-cleanup-model). This feature
+remains experimental and off by default. Review the result.
 
 **Spoken correction cue** is a separate setting in Text cleanup. Enter a
 phrase such as `Dictation correction`. Dictate a sentence, pause, say the
@@ -297,8 +302,8 @@ machines. It is separate from Google's Play App Signing key. The command verifie
 the signed bundle and refuses to overwrite an existing destination.
 
 The explicit `SemanticModelInstrumentedTest` requires the installed catalog editing
-model. Set `-e semanticModel qwen3-17b-editing` to test 1.7B or omit the flag to
-test 0.6B. The test exercises real inference and fails when the model is missing.
+model. Set `-e semanticModel` to `gemma-4-e2b-editing`, `qwen3-17b-editing` or
+`qwen3-06b-editing` where a test accepts it. The test exercises real inference and fails when the model is missing.
 `LiveDictationInstrumentedTest` requires Zipformer, Qwen3 1.7B and the pinned public
 audio fixture. It combines native recognition and cleanup with a supplied final
 correction, without testing microphone capture or accessibility insertion.

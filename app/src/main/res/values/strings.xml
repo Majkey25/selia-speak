@@ -112,8 +112,8 @@
     <string name="correction_cue_help">Say your cue as a separate sentence, then repeat the full corrected sentence. After Stop, tap Use shorter edit to replace the preceding sentence. Leave the cue blank to turn it off.</string>
     <string name="correction_cue_invalid">Enter words or numbers separated by spaces, up to %1$d characters.</string>
     <string name="correction_cue_save">Save</string>
-    <string name="semantic_large_stream_after_stop">On this device, Qwen3 1.7B edits recordings made with Orukeet, Nemotron or Parakeet Unified after you stop. The live preview shows the raw transcript.</string>
-    <string name="semantic_small_limit">This smaller model can keep text you asked to discard. Use Qwen3 1.7B for spoken corrections.</string>
+    <string name="semantic_large_stream_after_stop">On this device, cleanup with %1$s runs after you stop for recordings made with Orukeet, Nemotron or Parakeet Unified. The live preview shows the raw transcript.</string>
+    <string name="semantic_small_limit">This smaller model can keep text you asked to discard. Use Gemma 4 E2B for spoken corrections.</string>
     <string name="install_semantic">Choose cleanup model</string>
     <string name="enable_semantic">Clean up dictated text</string>
     <string name="semantic_resource_help">Uses additional memory and processing time. If final cleanup fails, you can copy the raw transcript.</string>
@@ -170,6 +170,7 @@
     <string name="error_unmeasured">No grade: error rate unknown</string>
     <string name="grade_badge">Grade %1$s</string>
     <string name="recommended_for">Recommended for %1$s: lowest measured error</string>
+    <string name="recommended_cleanup">Recommended: most accurate in our cleanup tests</string>
     <string name="grade_measurement">%1$s %2$.2f%% · %3$s</string>
     <string name="grade_audio_file_dataset">Audio files · %1$s</string>
     <string name="grade_description">%1$s. %2$s %3$.2f percent, %4$s. %5$s.</string>

@@ -80,6 +80,10 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.allowsLiveCleanup(orukeet, large, huaweiRam))
         assertTrue(ModelCatalog.allowsLiveCleanup(orukeet, small, huaweiRam))
         assertTrue(ModelCatalog.allowsLiveCleanup(orukeet, large, 6L * 1_024 * 1_024 * 1_024))
+        // Gemma 4 E2B reached the same process memory as Qwen3 1.7B on the Huawei.
+        val gemma = requireNotNull(ModelCatalog.byId(ModelCatalog.GEMMA_E2B_MODEL_ID))
+        assertFalse(ModelCatalog.allowsLiveCleanup(orukeet, gemma, huaweiRam))
+        assertTrue(ModelCatalog.allowsLiveCleanup(english, gemma, huaweiRam))
     }
 
     @Test

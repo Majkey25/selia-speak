@@ -3680,6 +3680,101 @@ Orukeet, Zipformer, and VoxLingua. Keep the floating microphone service disabled
 adb -s DEVICE shell am instrument -w -e savedRoutingCheck true -e savedRoutingMicrophone true -e class 'cz.localvoice.app.DashboardInstrumentedTest#savedModelSelectionsAndLanguageRoutesDriveNativeDictation' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Gemma 4 E2B as the default cleanup model
+
+These checks ran on 8 December 2026 on the Huawei YAL-L21 with Android 10,
+LiteRT-LM 0.19.0 on GPU and USB power. The model is the pinned
+[Gemma 4 E2B export](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/2e12bfd869b2962984f97a1f2a26807316d534cc)
+`gemma-4-E2B-it.litertlm`, 2,588,147,712 bytes, SHA-256
+`181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`,
+under Apache-2.0.
+
+#### Where short edits spend their time
+
+LiteRT-LM reports token counts and rates when `-e cleanupBenchmark true`
+enables its benchmark flag. On four short edits Qwen3 1.7B prefilled 1,024 to
+1,474 tokens at 74 to 91 tokens per second. The first token arrived after
+11.4 to 20.2 s. It then decoded 11 to 16 tokens at 4.5 to 8.6 tokens per
+second. The fixed instructions and examples account for 985 of those tokens.
+
+A clone of a conversation with that prefix already processed answered the
+first edit in 3.5 s instead of 15.4 s. The process then died during the next
+clone at about 3.2 GiB of sampled PSS, with both 4,096 and 2,048 token
+contexts. At 2,048 tokens the second clone took 10.3 s to first text and
+8.8 s of process CPU. The device logs gave no native crash. Cloning stays out
+of the app.
+
+Gemma prefilled the same kind of requests at 126 to 180 tokens per second.
+With `SpeculativeDecodingMode.ON` its decode rate rose from 7.6 to 8.3 tokens
+per second to 7.8 to 13.8 tokens per second, with the largest gain on long
+outputs. All 10 staged cases kept the same output length and word edits.
+The two-section Czech passage took 63.5 s instead
+of 97.6 s, with 29.4 s instead of 53.9 s of process CPU. The app turns
+speculative decoding on for Gemma only.
+
+#### Accuracy against Qwen3 1.7B
+
+| Check | Qwen3 1.7B | Gemma 4 E2B |
+| --- | ---: | ---: |
+| 963-character Czech passage, word edits against 152 words | 102 | 0 |
+| 80-word English homophone passage, word edits | 1 | 0 |
+| 11 short retraction, literal and dialogue cases | 10 | 11 |
+| 13 independent contextual repair cases | 9 | 12 |
+
+The passage rows for Qwen come from [Fidelity of long passages](#fidelity-of-long-passages).
+The short and contextual rows ran on the same build. Gemma kept "Forget
+the old printer, the new one works fine." unchanged; Qwen cut it to its
+second clause. Both missed `plamene` to `pramene`. In the contextual suite
+Gemma took 8.0 to 17.9 s per case. Qwen ran right after on a warmer phone and
+took 13.4 to 41.0 s.
+
+Gemma needed its own prompt variant. It has no `/no_think` switch. Each
+intermediate variant failed one check: without the exact-quote rule from the
+Qwen3 0.6B variant `/stop` lost its slash, the shared retraction wording kept
+`napiš jen` in the result, and without one example of a non-command
+"Never mind" the sentence "Never mind the rain, we will still go." lost its
+opening. The final variant passed all 24 checks in the full suite, including
+three held-out retraction cases. A rule telling Gemma not to repeat
+`draft_tail` had no effect and was removed. Gemma still repeats the visible
+draft in a continuation append; the existing echo handling keeps only the
+new section.
+
+GPU initialization took 59 to 62 s with an empty cache and 5.3 to 6.9 s with
+it, compared with 12.6 to 12.8 s for Qwen. Sampled process PSS peaked at
+3.04 GiB, close to the 3.09 to 3.19 GiB measured for Qwen3 1.7B. Gemma therefore uses the same rule
+as Qwen3 1.7B: below 6 GiB of RAM, Orukeet, Nemotron and Parakeet Unified
+start cleanup after Stop.
+
+#### Through the floating microphone
+
+The fixtures `raw-english-restart.wav` and `raw-english-scratch.wav` were
+regenerated with Microsoft David Desktop and matched their pinned hashes.
+With Orukeet and cleanup after Stop, Orukeet heard "Wr exactly the words
+cancel the appointment." Gemma returned `cancel the appointment`. The
+external editor committed it and Undo restored the field. Cleanup started
+6.4 s after the tap, verified the model in 1.6 s, initialized in 5.0 s
+and edited in 9.8 s.
+
+With Zipformer and live cleanup, the recognizer heard "Right exactly. The
+words cancel the appointment". Gemma kept that text, so the live correction
+check timed out. Qwen3 1.7B had turned the same fixture into the command
+result in earlier runs. For the scratch fixture Zipformer heard "The report
+is due to Morrow Scratch that only right reading" and the test stopped at
+its raw-text check. Gemma returned "only right reading". Both failures start
+with recognition errors in the synthetic voice.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#comparesFullPassageCleanupFidelity' -e cleanupFidelityProbe true -e semanticModel gemma-4-e2b-editing -e cleanupSpeculative on com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelInstrumentedTest#contextRepairsRecognitionErrorsWithoutChangingLiteralText' -e contextualCleanup true -e contextualAll true -e semanticModel gemma-4-e2b-editing com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE shell am instrument -w -e externalLiveCleanup true -e routedPcmReplay true -e externalCleanupTiming true -e externalSpeechModel orukeet-v0-1-0-int8 -e externalCleanupAfterStop true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#revisesAnExternalEditorBeforeStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Add `-e cleanupFidelitySelfCorrection true` to the first command for the short
+cases only. Add `-e cleanupBenchmark true` to log token counts and rates, and
+`-e cleanupPrefillProbe true` to the phase probe below for the clone test.
+On this Huawei, enable the accessibility service a few seconds after starting
+an editor test; a service enabled before the run can stay in the binding state.
+
 ### Qwen cleanup latency phases on Huawei
 
 An opt-in probe runs four fixed Czech and English edits on the LiteRT-LM

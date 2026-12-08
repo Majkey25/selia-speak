@@ -750,7 +750,7 @@ class MainActivity : ComponentActivity() {
             val defersCleanup = config.livePreview && speechIds.mapNotNull(ModelCatalog::byId).any { speech ->
                 speech.id in installedIds && !ModelCatalog.allowsLiveCleanup(speech, installed, totalRamBytes)
             }
-            Text(getString(if (defersCleanup) R.string.semantic_large_stream_after_stop else R.string.semantic_mode),
+            Text(if (defersCleanup) getString(R.string.semantic_large_stream_after_stop, installed.name) else getString(R.string.semantic_mode),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Secondary(getString(R.string.install_semantic), R.drawable.ic_models) { openModels(ModelRole.SEMANTIC) }
@@ -1275,7 +1275,11 @@ class MainActivity : ComponentActivity() {
         val ranking = if (effectiveSort == ModelSort.SPEED) speedComparison else errorComparison
         // Recommend for the filtered language, else the dictation language, else the phone language.
         val recommendationLanguage = language ?: config.language ?: resources.configuration.locales[0].language
-        val recommendedId = if (browserRole == ModelRole.ASR) recommendedSpeechModel(ModelCatalog.models, recommendationLanguage) else null
+        val recommendedId = when (browserRole) {
+            ModelRole.ASR -> recommendedSpeechModel(ModelCatalog.models, recommendationLanguage)
+            ModelRole.SEMANTIC -> ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID
+            else -> null
+        }
         val visible = when (effectiveSort) {
             ModelSort.SIZE -> matching.sortedWith(compareBy<ModelSpec> { it.id != recommendedId }.thenBy(ModelSpec::totalBytes))
             ModelSort.ERROR -> matching.sortedBy { ranking[it.id]?.errorRate ?: Double.POSITIVE_INFINITY }
@@ -1406,7 +1410,11 @@ class MainActivity : ComponentActivity() {
                         Heading(getString(R.string.other_model_measurements), MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(12.dp))
                     }
-                    ModelRow(model, languages, ranking[model.id], recommendedFor = recommendationLanguage.takeIf { model.id == recommendedId })
+                    ModelRow(model, languages, ranking[model.id], recommendation = when {
+                        model.id != recommendedId -> null
+                        model.role == ModelRole.SEMANTIC -> getString(R.string.recommended_cleanup)
+                        else -> getString(R.string.recommended_for, languageName(recommendationLanguage))
+                    })
                 }
                 item { PolicyLink() }
             }
@@ -1414,7 +1422,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ModelRow(model: ModelSpec, languages: Set<String>, comparisonResult: ModelBenchmark?, recommendedFor: String? = null) {
+    private fun ModelRow(model: ModelSpec, languages: Set<String>, comparisonResult: ModelBenchmark?, recommendation: String? = null) {
         val language = languages.singleOrNull()
         val installed = model.id in installedIds
         val selected = when (model.role) {
@@ -1430,9 +1438,9 @@ class MainActivity : ComponentActivity() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HorizontalDivider()
             Heading(model.name, MaterialTheme.typography.titleMedium, roleIcon(model.role))
-            if (recommendedFor != null) {
+            if (recommendation != null) {
                 Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer) {
-                    Text(getString(R.string.recommended_for, languageName(recommendedFor)), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    Text(recommendation, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
                 }
             }

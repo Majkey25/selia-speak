@@ -189,7 +189,7 @@ conversation. If decoding begins after the first cancellation request, the
 first streamed message triggers another request. Synchronous model loading,
 conversation setup and native speech decoding release resources after returning.
 On devices that report less than 6 GiB of RAM to Android, Nemotron streams raw
-recognition and Qwen3 1.7B starts cleanup after the recognizer closes. If final
+recognition and Gemma 4 E2B or Qwen3 1.7B starts cleanup after the recognizer closes. If final
 language detection switches to Nemotron, the service first closes any existing
 live cleanup worker for this combination and starts fresh cleanup after recognition.
 After cancellation, a new dictation waits for field rollback and any remaining

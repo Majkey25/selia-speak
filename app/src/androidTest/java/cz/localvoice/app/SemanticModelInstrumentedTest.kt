@@ -16,10 +16,14 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.Role
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
@@ -43,6 +47,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.text.Normalizer
@@ -53,7 +58,30 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalApi::class)
 class SemanticModelInstrumentedTest {
+    @Before
+    fun configureRuntimeProbes() {
+        // LiteRT-LM reports prefill and decode token rates only with its benchmark flag.
+        ExperimentalFlags.enableBenchmark = InstrumentationRegistry.getArguments().getString("cleanupBenchmark") == "true"
+    }
+
+    /** `-e cleanupSpeculative on|adaptive|off` selects LiteRT-LM speculative decoding for candidate engines. */
+    private fun speculativeDecoding(): SpeculativeDecodingConfig? =
+        InstrumentationRegistry.getArguments().getString("cleanupSpeculative")?.let {
+            SpeculativeDecodingConfig(SpeculativeDecodingMode.valueOf(it.uppercase(Locale.ROOT)))
+        }
+
+    private fun Conversation.logBenchmark(label: String) {
+        if (!ExperimentalFlags.enableBenchmark) return
+        val info = getBenchmarkInfo()
+        Log.i("SeliaSpeakQA", "$label prefill_tokens=${info.lastPrefillTokenCount} " +
+            "prefill_tps=${"%.1f".format(Locale.ROOT, info.lastPrefillTokensPerSecond)} " +
+            "decode_tokens=${info.lastDecodeTokenCount} " +
+            "decode_tps=${"%.1f".format(Locale.ROOT, info.lastDecodeTokensPerSecond)} " +
+            "ttft_s=${"%.3f".format(Locale.ROOT, info.timeToFirstTokenInSecond)}")
+    }
+
     @Test
     fun comparesRetainedSpeechAfterSpokenCorrections() = runBlocking<Unit>(Dispatchers.Default) {
         val args = InstrumentationRegistry.getArguments()
@@ -721,7 +749,9 @@ class SemanticModelInstrumentedTest {
         require(variants.count { it } <= 1)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = ModelRepository(context)
-        val model = checkNotNull(ModelCatalog.byId("qwen3-17b-editing"))
+        val model = checkNotNull(ModelCatalog.byId(arguments.getString("semanticModel") ?: "qwen3-17b-editing"))
+        require(alternate == null || model.family == ModelFamily.QWEN) { "Use the staged Gemma file or the installed catalog model" }
+        val retractions = selfCorrection || alternate != null || model.family == ModelFamily.GEMMA
         val base = SemanticEngine.draftConversationConfigFor(model)
         val production = if (alternate == null) base else {
             val prompt = checkNotNull(base.systemInstruction).contents.filterIsInstance<Content.Text>().single().text
@@ -839,13 +869,23 @@ class SemanticModelInstrumentedTest {
             Case("short_czech_unseen", "cs", "Na oběd bude polévka a chlebá.", "Na oběd bude polévka a chleba.",
                 correctedPhrase = "na oběd bude polévka a chleba").takeIf { editSpans },
             Case("never_mind_ok", "en", "Tell him I will be late. Actually, never mind, just say OK.", "OK")
-                .takeIf { selfCorrection },
+                .takeIf { retractions },
             Case("never_mind_czech", "cs", "Napiš mu, že přijdu pozdě. Vlastně nic, napiš jen OK.", "OK")
-                .takeIf { selfCorrection },
+                .takeIf { retractions },
             Case("never_mind_literal_english", "en", "Never mind the rain, we will still go.",
-                "Never mind the rain, we will still go.").takeIf { selfCorrection },
+                "Never mind the rain, we will still go.").takeIf { retractions },
             Case("never_mind_literal_czech", "cs", "Nevadí, že prší, stejně půjdeme.", "Nevadí, že prší, stejně půjdeme.")
-                .takeIf { selfCorrection },
+                .takeIf { retractions },
+            // Held out from every prompt example.
+            Case("forget_that_english", "en", "Tell her the meeting moved. Forget that, just write see you soon.", "See you soon.")
+                .takeIf { retractions },
+            Case("forget_literal_english", "en", "Forget the old printer, the new one works fine.",
+                "Forget the old printer, the new one works fine.").takeIf { retractions },
+            Case("forget_literal_czech", "cs", "Zapomeň na deštník, venku je hezky.", "Zapomeň na deštník, venku je hezky.")
+                .takeIf { retractions },
+            // Live recognition of raw-english-restart.wav split the request with a period.
+            Case("split_exact_words", "en", "Write exactly. The words cancel the appointment.", "cancel the appointment")
+                .takeIf { retractions },
         )
         val selected = when {
             inspectEcho || inspectLoss -> cases.filter { it.id == "long_czech" }
@@ -870,7 +910,8 @@ class SemanticModelInstrumentedTest {
         check(dir.isDirectory || dir.mkdirs())
         val lease = if (alternate == null) checkNotNull(repository.acquireVerified(model)) else null
         lease.use {
-            Engine(EngineConfig(file.path, Backend.GPU(), maxNumTokens = 4_096, cacheDir = dir.path)).use { engine ->
+            Engine(EngineConfig(file.path, Backend.GPU(), maxNumTokens = 4_096, cacheDir = dir.path,
+                speculativeDecodingConfig = speculativeDecoding())).use { engine ->
                 val initStarted = SystemClock.elapsedRealtime()
                 engine.initialize()
                 Log.i("SeliaSpeakQA", "passage_model model=${alternateId ?: model.id} " +
@@ -912,7 +953,9 @@ class SemanticModelInstrumentedTest {
                                         val revised = engine.reviseNumberedSentences(config, chunk, case.language,
                                             sparse = mode == "sparse_sentences")
                                         JSONObject().put("op", "append").put("text", revised).toString()
-                                    } else engine.createConversation(config).use { it.generateText(request) }
+                                    } else engine.createConversation(config).use {
+                                        it.generateText(request).also { _ -> it.logBenchmark("passage_speed case=${case.id} mode=$mode chunk=$position") }
+                                    }
                                     val fields = parseSemanticFields(output)
                                     if (inspectLoss && position == 0) {
                                         val text = fields.getValue("text")
@@ -1804,6 +1847,7 @@ class SemanticModelInstrumentedTest {
                         Log.i("SeliaSpeakQA", "$label case=$name open_ms=${opened - openStarted} " +
                             "first_text_ms=${firstText.get() - opened} generation_ms=${completed - opened} " +
                             "cpu_ms=${Process.getElapsedCpuTime() - cpuStarted} mode=$mode")
+                        conversation.logBenchmark("$label case=$name mode=$mode")
                         SemanticDraft.apply(request, result)
                     }
                 }
@@ -2613,7 +2657,8 @@ class SemanticModelInstrumentedTest {
             val verifier = if (verifyProposal) contextVerificationConfig(config).also(::requireUnseenInputs) else null
             val cache = File(context.cacheDir, "cleanup-candidates/$modelId")
             check(cache.isDirectory || cache.mkdirs())
-            Engine(EngineConfig(file.path, backend, maxNumTokens = 4_096, cacheDir = cache.path)).use { engine ->
+            Engine(EngineConfig(file.path, backend, maxNumTokens = 4_096, cacheDir = cache.path,
+                speculativeDecodingConfig = speculativeDecoding())).use { engine ->
                 val started = SystemClock.elapsedRealtime()
                 engine.initialize()
                 val initMs = SystemClock.elapsedRealtime() - started
@@ -2623,7 +2668,9 @@ class SemanticModelInstrumentedTest {
                     if (spanEdits) engine.editContextSpan(config, case.name, case.input, case.language)
                     else {
                         val request = SemanticDraft.request("", case.input, case.language)
-                        val response = engine.createConversation(config).use { it.generateText(request.json) }
+                        val response = engine.createConversation(config).use {
+                            it.generateText(request.json).also { _ -> it.logBenchmark("context_speed case=${case.name}") }
+                        }
                         // Keep measuring the other fixtures when the model fails the editing protocol.
                         val proposal = try {
                             if (disfluency) require(parseSemanticFields(response)["op"] == "append")
