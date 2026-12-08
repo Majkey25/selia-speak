@@ -172,6 +172,7 @@
     <string name="recommended_for">Recommended for %1$s: lowest measured error</string>
     <string name="recommended_cleanup">Recommended: most accurate in our cleanup tests</string>
     <string name="preparing_cleanup_model">Preparing this model for its first use. This can take about a minute.</string>
+    <string name="cleanup_prepare_failed">%1$s could not start on this phone. If cleanup fails while you dictate, you can still use the original transcript.</string>
     <string name="grade_measurement">%1$s %2$.2f%% · %3$s</string>
     <string name="grade_audio_file_dataset">Audio files · %1$s</string>
     <string name="grade_description">%1$s. %2$s %3$.2f percent, %4$s. %5$s.</string>

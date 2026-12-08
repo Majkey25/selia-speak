@@ -3733,16 +3733,26 @@ intermediate variant failed one check: without the exact-quote rule from the
 Qwen3 0.6B variant `/stop` lost its slash, the shared retraction wording kept
 `napiš jen` in the result, and without one example of a non-command
 "Never mind" the sentence "Never mind the rain, we will still go." lost its
-opening. The final variant passed all 24 checks in the full suite, including
+opening. That variant passed all 24 checks in the full suite, including
 three held-out retraction cases. A rule telling Gemma not to repeat
-`draft_tail` had no effect and was removed. Gemma still repeats the visible
-draft in a continuation append; the existing echo handling keeps only the
-new section.
+`draft_tail` had no effect and was removed, as was a later example of a
+continuation append. Gemma still repeats the visible draft in a
+continuation append; the existing echo handling keeps only the new section.
+
+Through the floating microphone Orukeet wrote the retraction as separate
+sentences: "Tell him I will be late. Actually, never mind. Just say okay."
+Gemma returned "Just say okay." One more example with a sentence-split
+retraction fixed it. The full suite then passed all 30 checks, including
+English and Czech sentence-split cases, and the contextual suite again
+passed 12 of 13 with the same `plamene` miss.
 
 GPU initialization took 59 to 62 s with an empty cache and 5.3 to 6.9 s with
-it, compared with 12.6 to 12.8 s for Qwen. The app now prepares a cleanup
-model right after its download, behind the same process-wide lock that
-dictation cleanup uses. In the app, Qwen3 0.6B was removed and downloaded
+it, compared with 12.6 to 12.8 s for Qwen. The app now prepares the selected
+cleanup model after its download or when it is selected, while the app is
+visible, behind the same process-wide lock that dictation cleanup uses. A
+failed preparation shows an error on the model, and Remove waits until
+preparation ends. Speculative decoding stays off on the untested CPU
+fallback. In the app, Qwen3 0.6B was removed and downloaded
 again over Wi-Fi in 51 s. The row then showed the preparation notice, the
 298 MB weight cache and 3.6 MB program cache appeared, and the notice
 cleared. A later engine start from that cache took 6.2 s. Sampled process PSS peaked at
@@ -3760,6 +3770,14 @@ external editor committed it and Undo restored the field. Cleanup started
 6.4 s after the tap, verified the model in 1.6 s, initialized in 5.0 s
 and edited in 9.8 s.
 
+A new pinned fixture, `raw-english-never-mind.wav`, says "Tell him I will
+be late. Actually, never mind, just say OK." with the same voice and format
+(SHA-256 `a422737c4fd4a9f3968a3c2bfa9da32d586efe9b943b22071ed034d02c575dfe`).
+With Orukeet and cleanup after Stop, the external editor committed `okay`
+and Undo restored the field. Cleanup started 10.3 s after the tap, the engine
+initialized in 6.5 s and the edit took 10.6 s. Zipformer heard the ending as
+"just say, o King", so that run stopped at the correction check.
+
 With Zipformer and live cleanup, the recognizer heard "Right exactly. The
 words cancel the appointment". Gemma kept that text, so the live correction
 check timed out. Qwen3 1.7B had turned the same fixture into the command
@@ -3774,6 +3792,8 @@ adb -s DEVICE shell am instrument -w -e class 'cz.localvoice.app.SemanticModelIn
 adb -s DEVICE shell am instrument -w -e externalLiveCleanup true -e routedPcmReplay true -e externalCleanupTiming true -e externalSpeechModel orukeet-v0-1-0-int8 -e externalCleanupAfterStop true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#revisesAnExternalEditorBeforeStop' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+Add `-e externalNeverMind true` to the editor command and stage
+`files/raw-english-never-mind.wav` for the retraction fixture.
 Add `-e cleanupFidelitySelfCorrection true` to the first command for the short
 cases only. Add `-e cleanupBenchmark true` to log token counts and rates, and
 `-e cleanupPrefillProbe true` to the phase probe below for the clone test.

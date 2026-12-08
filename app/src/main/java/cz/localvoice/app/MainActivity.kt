@@ -100,6 +100,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withStarted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -128,7 +129,7 @@ class MainActivity : ComponentActivity() {
     private var message by mutableStateOf<String?>(null)
     private var downloads by mutableStateOf<Map<String, DownloadProgress>>(emptyMap())
     private val downloadJobs = mutableMapOf<String, Job>()
-    private var preparingCleanupId by mutableStateOf<String?>(null)
+    private var preparingCleanupIds by mutableStateOf<Set<String>>(emptySet())
     private var libraryJob: Job? = null
     private var browserRole by mutableStateOf(ModelRole.ASR)
     private var browseLiveModels = false
@@ -360,6 +361,7 @@ class MainActivity : ComponentActivity() {
             languageRequest = LanguageRequest(model.languages, null, false, onPick = ::select)
         } else {
             select(null)
+            if (model.role == ModelRole.SEMANTIC) prepareCleanupModel(model)
         }
     }
 
@@ -477,7 +479,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (model.role == ModelRole.SEMANTIC) prepareCleanupModel(model)
+                if (model.role == ModelRole.SEMANTIC && model.id == config.semanticModelId) prepareCleanupModel(model)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -495,19 +497,28 @@ class MainActivity : ComponentActivity() {
     // The first GPU initialization compiles kernels into the model cache. Gemma 4 E2B took about 60 s on
     // the Huawei, later starts about 6 s. Doing it here keeps that wait out of the first dictation.
     private fun prepareCleanupModel(model: ModelSpec) {
-        if (preparingCleanupId != null) return
-        preparingCleanupId = model.id
+        if (model.id in preparingCleanupIds) return
+        preparingCleanupIds = preparingCleanupIds + model.id
         lifecycleScope.launch {
+            var failed = false
             try {
+                // Start only while the app is visible, not beside a recognizer the service is running.
+                lifecycle.withStarted {}
                 SemanticEngine.processWork.withLock {
-                    repository.acquireVerified(model)?.use { SemanticEngine(applicationContext, model).use { it.prepare() } }
+                    val lease = repository.acquireVerified(model)
+                    failed = lease == null
+                    lease?.use { SemanticEngine(applicationContext, model).use { it.prepare() } }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                // Dictation initializes the engine again and reports a failure there.
+                failed = true
             } finally {
-                preparingCleanupId = null
+                preparingCleanupIds = preparingCleanupIds - model.id
+                if (failed) {
+                    modelErrors = modelErrors + (model.id to getString(R.string.cleanup_prepare_failed, model.name))
+                    refreshLibrary()
+                }
             }
         }
     }
@@ -757,7 +768,8 @@ class MainActivity : ComponentActivity() {
         Heading(getString(R.string.semantic_title), icon = R.drawable.ic_edit)
         if (installed != null) Text(installed.name, style = MaterialTheme.typography.titleMedium)
         if (config.semanticEnabled && config.semanticModelId == "qwen3-06b-editing") {
-            Text(getString(R.string.semantic_small_limit), color = MaterialTheme.colorScheme.error)
+            Text(getString(R.string.semantic_small_limit), color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
         }
         // A disabled switch states why it is disabled.
         SettingSwitch(R.string.enable_semantic,
@@ -1497,7 +1509,7 @@ class MainActivity : ComponentActivity() {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
             }
             if (!memoryFits) Text(getString(R.string.memory_incompatible), color = MaterialTheme.colorScheme.error)
-            if (preparingCleanupId == model.id) {
+            if (model.id in preparingCleanupIds) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(getString(R.string.preparing_cleanup_model), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodyMedium)
@@ -1523,7 +1535,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val remove: @Composable (Modifier) -> Unit = { modifier ->
-                    TextButton(onClick = { remove(model) }, enabled = !used && !settingsBusy,
+                    TextButton(onClick = { remove(model) }, enabled = !used && !settingsBusy && model.id !in preparingCleanupIds,
                         modifier = modifier.heightIn(min = 48.dp)) {
                         ActionLabel(R.string.remove_model, model.name, R.drawable.ic_delete)
                     }

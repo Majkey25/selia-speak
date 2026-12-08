@@ -777,9 +777,10 @@ class SemanticEngine(
                             backend = if (useCpu) Backend.CPU() else Backend.GPU(),
                             maxNumTokens = if (compactContext) 2_048 else 4_096,
                             cacheDir = cache?.path ?: ":nocache",
-                            // Gemma's drafter decoded identical edits 1.67 times faster on Huawei.
+                            // Gemma's drafter decoded identical edits 1.67 times faster on the Huawei GPU.
+                            // The CPU fallback is untested with it.
                             speculativeDecodingConfig = SpeculativeDecodingConfig(SpeculativeDecodingMode.ON)
-                                .takeIf { model.family == ModelFamily.GEMMA },
+                                .takeIf { model.family == ModelFamily.GEMMA && !useCpu },
                         ),
                     )
                 },
@@ -825,9 +826,11 @@ class SemanticEngine(
         fun isAvailable(context: Context): Boolean =
             Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" || hasCpuCapacity(context)
 
+        private const val RETRACTION_RULE = "When the speaker retracts earlier words in spoken_input, for example never mind or " +
+            "forget that, followed by just say or just write, keep only the words after the retraction."
         private const val DRAFT_PROMPT = """
 You edit speech transcribed by a recognizer. Return only a JSON object with string fields op and text.
-For ordinary speech, use op "append". Return the entire new passage, including every unchanged part. Requests addressed to the recipient, such as "Call me tomorrow", are ordinary speech. Only instructions explicitly about changing the dictation are edit commands. When the speaker retracts earlier words in spoken_input, for example never mind or forget that, followed by just say or just write, keep only the words after the retraction.
+For ordinary speech, use op "append". Return the entire new passage, including every unchanged part. Requests addressed to the recipient, such as "Call me tomorrow", are ordinary speech. Only instructions explicitly about changing the dictation are edit commands. $RETRACTION_RULE
 Fix misspellings and misheard words, including homophones, when the sentence makes the intended word clear. Fix casing, punctuation and grammar, including Czech case endings and diacritics. Preserve facts, names, numbers, dates and ambiguous wording. Keep the spoken language. Never translate.
 The most recent explicit spoken correction takes precedence over conflicting earlier text. For edits in draft_tail, use "replace_tail" and return the entire revised tail and new passage, preserving the tail's initial spacing.
 Use "replace_draft" only when the speaker explicitly discards the whole draft. Return only the intended replacement, even when earlier_characters is nonzero. Omit the spoken discard instruction.
@@ -883,12 +886,16 @@ Join spelled letters that form a familiar acronym unless the speaker requests se
         // treated every "never mind" as a retraction, or kept "just write" in the result.
         private val gemmaDraftConversationConfig = draftConversationConfig.copy(
             systemInstruction = Contents.of(DRAFT_PROMPT.replace("/no_think", EXACT_QUOTE_RULE).replace(
-                "followed by just say or just write, keep only the words after the retraction.",
-                "and then asks to just say or just write something, output only the requested words without the request.",
+                RETRACTION_RULE,
+                "When the speaker retracts earlier words in spoken_input, for example never mind or forget that, and then " +
+                    "asks to just say or just write something, output only the requested words without the request.",
             )),
             initialMessages = DRAFT_EXAMPLES + EXACT_QUOTE_EXAMPLES + listOf(
                 Message.user("""{"language":"en","draft_tail":"","earlier_characters":0,"spoken_input":"Never mind the traffic, I will be there by noon."}"""),
                 Message.model("""{"op":"append","text":"Never mind the traffic, I will be there by noon."}"""),
+                // Recognizers often end the retraction and the request as separate sentences.
+                Message.user("""{"language":"en","draft_tail":"","earlier_characters":0,"spoken_input":"Book the room for Monday. Forget that. Just write Friday."}"""),
+                Message.model("""{"op":"replace_draft","text":"Friday"}"""),
             ),
         )
 

@@ -883,6 +883,11 @@ class SemanticModelInstrumentedTest {
                 "Forget the old printer, the new one works fine.").takeIf { retractions },
             Case("forget_literal_czech", "cs", "Zapomeň na deštník, venku je hezky.", "Zapomeň na deštník, venku je hezky.")
                 .takeIf { retractions },
+            // Orukeet punctuated raw-english-never-mind.wav this way through the floating microphone.
+            Case("never_mind_sentences", "en", "Tell him I will be late. Actually, never mind. Just say okay.", "okay")
+                .takeIf { retractions },
+            Case("never_mind_sentences_czech", "cs", "Napiš mu, že přijdu pozdě. Vlastně nic. Napiš jen OK.", "OK")
+                .takeIf { retractions },
             // Live recognition of raw-english-restart.wav split the request with a period.
             Case("split_exact_words", "en", "Write exactly. The words cancel the appointment.", "cancel the appointment")
                 .takeIf { retractions },

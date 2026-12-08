@@ -1258,17 +1258,21 @@ class FloatingDictationPowerInstrumentedTest {
         val compact = compactMode == "live"
         require(compactMode == null || compactMode in setOf("baseline", "live"))
         val measure = args.getString("externalCleanupTiming") == "true" || czech
-        val cleanupModel = args.getString("semanticModel") ?: ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID
+        // The compact Czech context experiment applies only to Qwen3 1.7B.
+        val cleanupModel = args.getString("semanticModel")
+            ?: if (czech) ModelCatalog.QWEN_17B_MODEL_ID else ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID
         val speechModel = if (czech) ModelCatalog.ORUKEET_MODEL_ID else
             args.getString("externalSpeechModel") ?: "zipformer-en-streaming"
         val editsAfterStop = args.getString("externalCleanupAfterStop") == "true" || compactMode == "baseline"
-        val scratchDraft = args.getString("externalScratchDraft") == "true"
+        val neverMind = args.getString("externalNeverMind") == "true"
+        // Both fixtures discard what was said first and keep only the requested words.
+        val scratchDraft = args.getString("externalScratchDraft") == "true" || neverMind
         val keepOriginalWithPendingEdit = args.getString("externalPendingCleanupWrite") == "true"
         val cleanupFailure = args.getString("externalCleanupFailure")
         require(cleanupFailure == null || cleanupFailure in setOf("insert", "copy", "move") &&
             !keepOriginalWithPendingEdit && !editsAfterStop && !scratchDraft)
         require(!keepOriginalWithPendingEdit || !editsAfterStop && !scratchDraft)
-        require(!czech || replay && cleanupModel == ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID &&
+        require(!czech || replay && cleanupModel == ModelCatalog.QWEN_17B_MODEL_ID &&
             !scratchDraft && !keepOriginalWithPendingEdit && cleanupFailure == null &&
             (!compact || !editsAfterStop))
         require(speechModel == "zipformer-en-streaming" || speechModel == ModelCatalog.ORUKEET_MODEL_ID)
@@ -1290,6 +1294,8 @@ class FloatingDictationPowerInstrumentedTest {
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         val fixture = if (czech) pinnedFixture(context, "context-cleanup/cs-restart.wav",
             "b4575a298c01a12a7ef62c8e706032adabd116db96fd34a6352131ddce084669")
+        else if (neverMind) pinnedFixture(context, "raw-english-never-mind.wav",
+            "a422737c4fd4a9f3968a3c2bfa9da32d586efe9b943b22071ed034d02c575dfe")
         else if (scratchDraft) pinnedFixture(context, "raw-english-scratch.wav",
             "f8c5a7885abfb5daa6b4d2fc04c6634a69c84e5dd7452af32d78bddd4da5bfa7")
         else pinnedFixture(context, "raw-english-restart.wav",
@@ -1353,6 +1359,7 @@ class FloatingDictationPowerInstrumentedTest {
                 val words = inserted(it)
                 when {
                     czech -> "zítra pošlu zprávu" in words && "napiš jen" in words
+                    neverMind -> "late" in words.split(' ') && "mind" in words.split(' ')
                     scratchDraft -> "report" in words.split(' ') && "tomorrow" in words.split(' ')
                     else -> "exactly the words" in words && words.endsWith("cancel the appointment")
                 }
@@ -1360,6 +1367,7 @@ class FloatingDictationPowerInstrumentedTest {
             Log.i("SeliaSpeakQA", "external_live_cleanup stage=raw_before_stop preview_ms=${SystemClock.elapsedRealtime() - started}")
             fun corrected(field: AccessibilityNodeInfo): Boolean =
                 if (czech) insertedText(field).trim() == "OK"
+                else if (neverMind) inserted(field) in setOf("ok", "okay")
                 else inserted(field) == if (scratchDraft) "ready" else "cancel the appointment"
             fun logCzechEditor(stage: String) {
                 val value = automation.windows.focusedTestEditor(owner)?.let(::insertedText).orEmpty().trim()
