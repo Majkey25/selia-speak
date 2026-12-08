@@ -1819,6 +1819,7 @@ class SemanticModelInstrumentedTest {
                 backend = Backend.GPU(),
                 maxNumTokens = contextLimit ?: 4_096,
                 cacheDir = cache,
+                speculativeDecodingConfig = speculativeDecoding(),
             )).use engineUse@{ engine ->
                 val beforeInitPss = Debug.getPss()
                 val initCpu = Process.getElapsedCpuTime()

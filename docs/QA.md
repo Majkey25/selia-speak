@@ -3701,8 +3701,16 @@ A clone of a conversation with that prefix already processed answered the
 first edit in 3.5 s instead of 15.4 s. The process then died during the next
 clone at about 3.2 GiB of sampled PSS, with both 4,096 and 2,048 token
 contexts. At 2,048 tokens the second clone took 10.3 s to first text and
-8.8 s of process CPU. The device logs gave no native crash. Cloning stays out
-of the app.
+8.8 s of process CPU. The device logs gave no native crash.
+
+Gemma survived the same clone probe, with and without speculative decoding.
+Its four cloned edits matched the fresh outputs and finished in 1.7 to 5.9 s
+instead of 7.8 to 11.6 s, with sampled PSS up to 3.18 GB. A production
+build then cloned one processed prompt for every edit in the 13-case
+contextual suite. The first eight edits matched and took 5.7 to 8.0 s, but
+each used 4.0 to 6.1 s of process CPU, against about 1 to 2 s fresh. The
+ninth returned a response the parser rejected, although the same case passes
+with fresh conversations. Cloning stays out of the app.
 
 Gemma prefilled the same kind of requests at 126 to 180 tokens per second.
 With `SpeculativeDecodingMode.ON` its decode rate rose from 7.6 to 8.3 tokens
@@ -3807,7 +3815,7 @@ Add `-e externalNeverMind true` to the editor command and stage
 `files/raw-english-never-mind.wav` for the retraction fixture.
 Add `-e cleanupFidelitySelfCorrection true` to the first command for the short
 cases only. Add `-e cleanupBenchmark true` to log token counts and rates, and
-`-e cleanupPrefillProbe true` to the phase probe below for the clone test.
+`-e cleanupPrefillProbe true` to the phase probe below for the clone test; `-e cleanupSpeculative on` applies there too.
 On this Huawei, enable the accessibility service a few seconds after starting
 an editor test; a service enabled before the run can stay in the binding state.
 
