@@ -105,6 +105,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -127,6 +128,7 @@ class MainActivity : ComponentActivity() {
     private var message by mutableStateOf<String?>(null)
     private var downloads by mutableStateOf<Map<String, DownloadProgress>>(emptyMap())
     private val downloadJobs = mutableMapOf<String, Job>()
+    private var preparingCleanupId by mutableStateOf<String?>(null)
     private var libraryJob: Job? = null
     private var browserRole by mutableStateOf(ModelRole.ASR)
     private var browseLiveModels = false
@@ -475,6 +477,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (model.role == ModelRole.SEMANTIC) prepareCleanupModel(model)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -487,6 +490,26 @@ class MainActivity : ComponentActivity() {
         }
         downloadJobs[model.id] = downloadJob
         downloadJob.start()
+    }
+
+    // The first GPU initialization compiles kernels into the model cache. Gemma 4 E2B took about 60 s on
+    // the Huawei, later starts about 6 s. Doing it here keeps that wait out of the first dictation.
+    private fun prepareCleanupModel(model: ModelSpec) {
+        if (preparingCleanupId != null) return
+        preparingCleanupId = model.id
+        lifecycleScope.launch {
+            try {
+                SemanticEngine.processWork.withLock {
+                    repository.acquireVerified(model)?.use { SemanticEngine(applicationContext, model).use { it.prepare() } }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Dictation initializes the engine again and reports a failure there.
+            } finally {
+                preparingCleanupId = null
+            }
+        }
     }
 
     private fun remove(model: ModelSpec) {
@@ -1474,6 +1497,11 @@ class MainActivity : ComponentActivity() {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
             }
             if (!memoryFits) Text(getString(R.string.memory_incompatible), color = MaterialTheme.colorScheme.error)
+            if (preparingCleanupId == model.id) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(getString(R.string.preparing_cleanup_model), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
+            }
             if (progress != null) {
                 LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth())
                 Text(getString(R.string.download_progress, size(progress.complete), size(progress.total)), fontFamily = FontFamily.Monospace)

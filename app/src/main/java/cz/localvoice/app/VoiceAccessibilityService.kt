@@ -124,7 +124,6 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
         }
     }
-    private val semanticWork = Mutex()
     private var state = State.HIDDEN
     private var configuration: SpeakConfig? = null
     private var session: DictationSession? = null
@@ -421,7 +420,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val measure = BuildConfig.DEBUG && measureNextLiveCleanupForTest.getAndSet(false)
         val started = if (measure) SystemClock.elapsedRealtime() else 0L
         val worker = scope.async {
-            semanticWork.withLock {
+            SemanticEngine.processWork.withLock {
                 val model = SpeakSettings.semanticModel(running.config)
                 val engine = SemanticEngine(this@VoiceAccessibilityService, model)
                 var verification: Result<Unit>? = null
@@ -735,7 +734,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     edited
                 }
                 scope.async(Dispatchers.Default) {
-                    semanticWork.withLock {
+                    SemanticEngine.processWork.withLock {
                         val model = SpeakSettings.semanticModel(running.config)
                         val measure = BuildConfig.DEBUG && measureNextFinalCleanupForTest.getAndSet(false)
                         val started = if (measure) SystemClock.elapsedRealtime() else 0L

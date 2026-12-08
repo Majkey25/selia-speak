@@ -816,6 +816,9 @@ class SemanticEngine(
     companion object {
         internal val compactContextForTest = AtomicBoolean(false)
 
+        // One engine at a time per process: two loaded cleanup models do not fit beside speech on a 6 GiB phone.
+        internal val processWork = Mutex()
+
         internal fun usesCompactContextForTest(model: ModelSpec): Boolean = BuildConfig.DEBUG &&
             model.id == ModelCatalog.QWEN_17B_MODEL_ID && compactContextForTest.get()
 

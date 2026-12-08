@@ -174,7 +174,9 @@ Choose the active cleanup model separately from the speech model. Several can be
 installed; only the selected cleanup model runs. The browser marks Gemma 4 E2B
 as recommended. On the test Huawei it kept a 963-character Czech passage intact
 and answered short edits in about 8 seconds, where Qwen3 1.7B dropped most of
-that passage and took about 14 seconds. It is a 2.6 GB download.
+that passage and took about 14 seconds. It is a 2.6 GB download. After a cleanup
+model downloads, the app prepares it once on the GPU, so the first dictation does
+not wait for that one-time step.
 [Measurements](docs/QA.md#gemma-4-e2b-as-the-default-cleanup-model). This feature
 remains experimental and off by default. Review the result.
 

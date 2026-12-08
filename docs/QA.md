@@ -3740,7 +3740,12 @@ draft in a continuation append; the existing echo handling keeps only the
 new section.
 
 GPU initialization took 59 to 62 s with an empty cache and 5.3 to 6.9 s with
-it, compared with 12.6 to 12.8 s for Qwen. Sampled process PSS peaked at
+it, compared with 12.6 to 12.8 s for Qwen. The app now prepares a cleanup
+model right after its download, behind the same process-wide lock that
+dictation cleanup uses. In the app, Qwen3 0.6B was removed and downloaded
+again over Wi-Fi in 51 s. The row then showed the preparation notice, the
+298 MB weight cache and 3.6 MB program cache appeared, and the notice
+cleared. A later engine start from that cache took 6.2 s. Sampled process PSS peaked at
 3.04 GiB, close to the 3.09 to 3.19 GiB measured for Qwen3 1.7B. Gemma therefore uses the same rule
 as Qwen3 1.7B: below 6 GiB of RAM, Orukeet, Nemotron and Parakeet Unified
 start cleanup after Stop.
