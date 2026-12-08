@@ -43,6 +43,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -517,6 +518,105 @@ class FloatingDictationPowerInstrumentedTest {
             context.startActivity(Intent(intent).putExtra(OverlayPowerEditorActivity.CLOSE, true))
             serviceInfo.flags = previousFlags
             automation.serviceInfo = serviceInfo
+        }
+    }
+
+    /**
+     * Dictates the pinned English clip into whatever empty field of `-e realAppPackage` has focus, then
+     * checks the inserted words and Undo. Focus the field with adb after `real_app stage=waiting_for_field`.
+     */
+    @Test
+    fun dictatesIntoAFieldOfAnInstalledApp() = runBlocking<Unit>(Dispatchers.Default) {
+        val arguments = InstrumentationRegistry.getArguments()
+        val owner = arguments.getString("realAppPackage")
+        assumeTrue("Real app dictation is opt-in", owner != null)
+        checkNotNull(owner)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = checkNotNull(instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES))
+        val serviceInfo = automation.serviceInfo
+        val previousFlags = serviceInfo.flags
+        val speechModel = arguments.getString("realAppSpeechModel") ?: "zipformer-en-streaming"
+        val start = context.getString(R.string.dictation_start)
+        val stop = context.getString(R.string.dictation_finish)
+        val undo = context.getString(R.string.undo_last_insertion)
+        val audio = FloatArray(AudioCapture.SAMPLE_RATE / 2) +
+            pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256) + FloatArray(AudioCapture.SAMPLE_RATE)
+        val samples = publicFixturePcm16(audio)
+        val complete = CompletableDeferred<Unit>()
+        var offset = 0
+        val deliver: (ShortArray) -> Unit = { chunk ->
+            val count = minOf(chunk.size, samples.size - offset)
+            samples.copyInto(chunk, startIndex = offset, endIndex = offset + count)
+            chunk.fill(0, fromIndex = count)
+            offset += count
+            if (offset == samples.size) complete.complete(Unit)
+        }
+        fun field() = automation.windows.focusedTestEditor(owner, editorId = null)
+        fun text(node: AccessibilityNodeInfo?) = if (node == null || node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        val settings = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
+        val (original, testSettings) = synchronized(ModelRepository.mutationLock) {
+            val stored = settings.getString(SpeakSettings.CONFIGURATION_KEY, null)
+            SpeakSettings.save(context, SpeakSettings.load(context).copy(activeModelId = speechModel, language = "en",
+                enabled = true, livePreview = true, routingEnabled = false, semanticEnabled = false))
+            stored to checkNotNull(settings.getString(SpeakSettings.CONFIGURATION_KEY, null))
+        }
+        serviceInfo.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        automation.serviceInfo = serviceInfo
+        try {
+            Log.i("SeliaSpeakQA", "real_app stage=waiting_for_field owner=$owner model=$speechModel")
+            val startControl = automation.awaitControl(start, 180_000L, editorOwner = owner, editorId = null)
+            field()?.let {
+                Log.i("SeliaSpeakQA", "real_app field class=${it.className} text=[${it.text}] hint=[${it.hintText}] " +
+                    "showing_hint=${it.isShowingHintText} selection=${it.textSelectionStart}..${it.textSelectionEnd}")
+            }
+            val before = text(field())
+            check(before.isEmpty()) { "Focus an empty field so the inserted words can be compared" }
+            check(VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(null, deliver))
+            // `-e realAppTrace true` logs every text or selection change the field reports.
+            val trace = if (arguments.getString("realAppTrace") == "true") launch {
+                var last = ""
+                while (true) {
+                    val node = field()
+                    val state = "text=[${text(node)}] selection=${node?.textSelectionStart}..${node?.textSelectionEnd}"
+                    if (state != last) Log.i("SeliaSpeakQA", "real_app_trace $state")
+                    last = state
+                    delay(50)
+                }
+            } else null
+            automation.tap(startControl)
+            automation.awaitControl(stop, editorOwner = owner, editorId = null)
+            try {
+                withTimeout(audio.size * 1_000L / AudioCapture.SAMPLE_RATE + 4_000L) { complete.await() }
+            } finally {
+                trace?.cancel()
+            }
+            val live = text(field())
+            val stopped = SystemClock.elapsedRealtime()
+            automation.tap(automation.awaitControl(stop, editorOwner = owner, editorId = null))
+            automation.awaitControl(undo, 30_000L, editorOwner = owner, editorId = null)
+            val inserted = text(field())
+            val reference = ENGLISH_REFERENCE.wordsOnly()
+            val edits = wordEdits(reference, inserted.wordsOnly())
+            Log.i("SeliaSpeakQA", "real_app owner=$owner class=${field()?.className} live_words=${live.wordsOnly().split(' ').size} " +
+                "edits=$edits words=${reference.split(' ').size} stop_to_undo_ms=${SystemClock.elapsedRealtime() - stopped}")
+            automation.tap(automation.awaitControl(undo, editorOwner = owner, editorId = null))
+            val restored = withTimeoutOrNull(10_000L) {
+                while (text(field()).isNotEmpty()) delay(100)
+            } != null
+            Log.i("SeliaSpeakQA", "real_app owner=$owner undo_restored=$restored")
+            check(edits <= 2) { "The app received $edits word edits: $inserted" }
+            check(restored) { "Undo did not restore the empty field" }
+        } finally {
+            VoiceAccessibilityService.nextReplayPcm16ForTest.compareAndSet(deliver, null)
+            serviceInfo.flags = previousFlags
+            automation.serviceInfo = serviceInfo
+            synchronized(ModelRepository.mutationLock) {
+                if (settings.getString(SpeakSettings.CONFIGURATION_KEY, null) == testSettings) {
+                    check(settings.edit().putString(SpeakSettings.CONFIGURATION_KEY, original).commit())
+                }
+            }
         }
     }
 

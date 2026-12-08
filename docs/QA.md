@@ -13126,6 +13126,44 @@ adb -s DEVICE shell am instrument -w -e orukeetAcousticSearch true -e class 'cz.
 adb -s DEVICE logcat -d -v raw -s SeliaSpeakAsrBench:I '*:S' | Select-String '^orukeet_acoustic_search'
 ```
 
+#### Dictation into fields of installed apps
+
+On 8 December 2026 the offline Huawei YAL-L21 replayed the pinned
+`parakeet-en.wav` PCM through the floating microphone into empty fields of
+installed apps, with Zipformer English, live preview and no text cleanup.
+The test waits until a field of the named package has focus, records, stops,
+compares the 17 reference words, taps Undo and requires the empty field back.
+
+| App and field | Result |
+| --- | --- |
+| YouTube search | 0 edits, live text, Undo restored |
+| Chrome address bar | 0 edits, live text, Undo restored |
+| Play Store search | 0 edits in 3 of 3 runs, Undo restored |
+| Settings search, placeholder reported as hint | 0 edits, Undo restored |
+| Google Drive search, placeholder reported as hint | 0 edits, Undo restored |
+| Selia Weather city field, Jetpack Compose | Cancelled after the first word before the fix; 0 edits and Undo restored after it |
+
+All but the last field were platform `EditText`s that report a caret. The
+Compose field reported `-1..-1` for its selection, before and after every
+write. Selia Speak treated non-empty text with an unknown caret as an unusable
+field, so its second preview write saw a changed field and cancelled with
+"The active text field changed". The field reader now reuses the caret of a
+state the service itself wrote into the same node when the reported text is
+identical. An unknown caret in any other text still blocks dictation, and the
+existing unit tests for that rule pass. The pause and caret-change editor test
+also passed afterwards. Two Play Store failures came from the test harness
+sending delete keys or a tap into the field while dictation ran; Selia Speak
+cancelled as designed. Notepad, Contacts, the Huawei browser, ChatGPT and
+T3 Code were skipped because they hold personal data, an unaccepted agreement
+or an active account.
+
+Focus an empty field in the target app after `real_app stage=waiting_for_field`.
+Add `-e realAppTrace true` to log every reported text and selection.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e realAppPackage com.android.chrome -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#dictatesIntoAFieldOfAnInstalledApp' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 #### Dictation into Chromium WebView fields
 
 Huawei YAL-L21, Android 10, and Android System WebView 157.0.8103.50.

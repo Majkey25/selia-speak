@@ -2106,9 +2106,14 @@ class VoiceAccessibilityService : AccessibilityService() {
         val value = if (isShowingHintText) "" else text ?: ""
         if (value.length > MAX_ACCESSIBILITY_TEXT_CHARS) return null
         val mayBeClipped = value.length > MAX_FIELD_CHARS
+        // Some Compose fields stop reporting a caret after ACTION_SET_TEXT. Text identical to a state this
+        // service wrote into the same node keeps that state's caret; an unknown caret elsewhere still blocks dictation.
+        val written = if (value.isNotEmpty() && textSelectionStart < 0 && textSelectionEnd < 0) {
+            writtenState(metadata.node, value.toString())
+        } else null
         // Empty editors can omit selection metadata; zero is their only valid position.
-        val anchor = if (value.isEmpty()) 0 else textSelectionStart
-        val focus = if (value.isEmpty()) 0 else textSelectionEnd
+        val anchor = if (value.isEmpty()) 0 else written?.selectionStart ?: textSelectionStart
+        val focus = if (value.isEmpty()) 0 else written?.selectionEnd ?: textSelectionEnd
         if (anchor < 0 || focus < 0 || !mayBeClipped && maxOf(anchor, focus) > value.length) return null
         return metadata.copy(
             text = value.toString(),
@@ -2130,6 +2135,12 @@ class VoiceAccessibilityService : AccessibilityService() {
         // A whole-field plain-text write erases document spans, including those outside the dictation.
         start < end && getSpanFlags(span) and Spanned.SPAN_COMPOSING == 0 &&
             (span is Annotation || span is ParagraphStyle || span is CharacterStyle && span !is SuggestionSpan)
+    }
+
+    private fun writtenState(node: AccessibilityNodeInfo?, text: String): FieldFacts? {
+        val running = session
+        return listOfNotNull(running?.pendingWrite?.destination, running?.draft?.expected, undo?.after, undo?.before)
+            .map(FieldSnapshot::facts).firstOrNull { it.node == node && it.text == text }
     }
 
     private fun AccessibilityNodeInfo.fieldMetadata(excluded: Set<String>): FieldFacts? {
