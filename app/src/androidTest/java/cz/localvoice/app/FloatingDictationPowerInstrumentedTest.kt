@@ -1264,7 +1264,9 @@ class FloatingDictationPowerInstrumentedTest {
         val speechModel = if (czech) ModelCatalog.ORUKEET_MODEL_ID else
             args.getString("externalSpeechModel") ?: "zipformer-en-streaming"
         val editsAfterStop = args.getString("externalCleanupAfterStop") == "true" || compactMode == "baseline"
-        val neverMind = args.getString("externalNeverMind") == "true"
+        // `true` replays the English retraction and `cs` the Czech one.
+        val czechNeverMind = args.getString("externalNeverMind") == "cs"
+        val neverMind = args.getString("externalNeverMind") == "true" || czechNeverMind
         // Both fixtures discard what was said first and keep only the requested words.
         val scratchDraft = args.getString("externalScratchDraft") == "true" || neverMind
         val keepOriginalWithPendingEdit = args.getString("externalPendingCleanupWrite") == "true"
@@ -1294,6 +1296,9 @@ class FloatingDictationPowerInstrumentedTest {
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         val fixture = if (czech) pinnedFixture(context, "context-cleanup/cs-restart.wav",
             "b4575a298c01a12a7ef62c8e706032adabd116db96fd34a6352131ddce084669")
+        // Microsoft Jakub (WinRT) reading "Napiš mu, že přijdu pozdě. Vlastně nic, napiš jen OK."
+        else if (czechNeverMind) pinnedFixture(context, "raw-czech-never-mind.wav",
+            "62fd029266963a442bb17629f801cd3e85ebee1e1bd5e9f2d523f737305ce0fa")
         else if (neverMind) pinnedFixture(context, "raw-english-never-mind.wav",
             "a422737c4fd4a9f3968a3c2bfa9da32d586efe9b943b22071ed034d02c575dfe")
         else if (scratchDraft) pinnedFixture(context, "raw-english-scratch.wav",
@@ -1359,6 +1364,8 @@ class FloatingDictationPowerInstrumentedTest {
                 val words = inserted(it)
                 when {
                     czech -> "zítra pošlu zprávu" in words && "napiš jen" in words
+                    // Orukeet's live phrases misheard the Czech ending; the decode after Stop is checked below.
+                    czechNeverMind -> "pozdě" in words.split(' ')
                     neverMind -> "late" in words.split(' ') && "mind" in words.split(' ')
                     scratchDraft -> "report" in words.split(' ') && "tomorrow" in words.split(' ')
                     else -> "exactly the words" in words && words.endsWith("cancel the appointment")

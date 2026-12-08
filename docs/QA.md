@@ -3778,6 +3778,17 @@ and Undo restored the field. Cleanup started 10.3 s after the tap, the engine
 initialized in 6.5 s and the edit took 10.6 s. Zipformer heard the ending as
 "just say, o King", so that run stopped at the correction check.
 
+The Czech fixture `raw-czech-never-mind.wav` is Microsoft Jakub (WinRT,
+mono 16 kHz PCM16) reading "Napiš mu, že přijdu pozdě. Vlastně nic, napiš
+jen OK." (SHA-256 `62fd029266963a442bb17629f801cd3e85ebee1e1bd5e9f2d523f737305ce0fa`).
+The older `cs-restart.wav` could not be reproduced: the current Jakub voice
+produced a 6.2 s file with a different hash. Orukeet's live phrases heard
+the ending as "Napi się Nok", but its decode after Stop was "Napiš mu, že
+přijdu pozdě. Vlastně nic, napiš jen ok." Gemma returned `OK`, the external
+editor committed it and Undo restored the field. Cleanup started 9.1 s after
+the tap, initialized in 5.6 s and edited in 10.8 s. Use
+`-e externalNeverMind cs` with the same Orukeet command.
+
 With Zipformer and live cleanup, the recognizer heard "Right exactly. The
 words cancel the appointment". Gemma kept that text, so the live correction
 check timed out. Qwen3 1.7B had turned the same fixture into the command
