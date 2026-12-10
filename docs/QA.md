@@ -14745,3 +14745,31 @@ from earlier model downloads, across about four minutes of use: the
 dashboard, two recordings in the practice field with language routing on,
 and both model catalog tabs. Logcat showed no crash. Wi-Fi, Test mode, the
 original APKs and the Selia Speak service were restored afterwards.
+
+## Memory each cleanup model adds on Huawei
+
+`ModelMemoryInstrumentedTest#measuresPeakMemoryWhileAModelCleansText` loads
+one cleanup model in a fresh process on the GPU and makes one short English
+edit. It records peak RSS (`VmHWM`) minus RSS before loading, the same
+measure as for speech models. Each model ran twice on the Huawei YAL-L21.
+
+| Model | Run 1 | Run 2 | Load and edit |
+| --- | ---: | ---: | ---: |
+| Gemma 4 E2B | 2,804,968 KiB | 3,233,668 KiB | 17.8 s, 17.7 s |
+| Qwen3 1.7B | 3,199,196 KiB | 3,217,576 KiB | 30.5 s, 29.8 s |
+| Qwen3 0.6B | 2,478,184 KiB | 2,483,748 KiB | 13.7 s, 13.3 s |
+
+Cleanup cards show the higher run: about 3.3 GB, 3.3 GB and 2.5 GB. Sizes of
+1 GB and more are now shown in GB. A first attempt sampled PSS from
+`/proc/self/smaps_rollup` every 100 ms and peaked at only 0.4 to 0.6 GB,
+while peak RSS reached 2.7 to 3.4 GB. Loading reads the memory-mapped model
+file, and those pages count toward peak RSS, so the sampled PSS missed the
+loading peak. The earlier host-sampled PSS of 3.04 GiB for Gemma agrees
+with peak RSS. Qwen3 0.6B kept the original sentence and appended the
+correction in this edit; correction accuracy is covered by the cleanup
+suites above.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e memoryModel gemma-4-e2b-editing -e class cz.localvoice.app.ModelMemoryInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakMemory:I
+```

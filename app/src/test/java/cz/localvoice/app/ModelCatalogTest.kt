@@ -9,12 +9,14 @@ import kotlin.test.assertTrue
 
 class ModelCatalogTest {
     @Test
-    fun measuredMemoryBelongsToSpeechModelsInTheCatalog() {
+    fun measuredMemoryBelongsToSpeechAndCleanupModelsInTheCatalog() {
         assertTrue(ModelCatalog.measuredMemoryKib.isNotEmpty())
         ModelCatalog.measuredMemoryKib.forEach { (id, kib) ->
-            assertEquals(ModelRole.ASR, ModelCatalog.byId(id)?.role, id)
+            assertTrue(ModelCatalog.byId(id)?.role in setOf(ModelRole.ASR, ModelRole.SEMANTIC), id)
             assertTrue(kib in 1..4_000_000, id)
         }
+        // Every cleanup model shows a measured figure, so none of their cards says the memory is unknown.
+        assertTrue(ModelCatalog.semanticModels.all { it.id in ModelCatalog.measuredMemoryKib })
     }
 
     @Test

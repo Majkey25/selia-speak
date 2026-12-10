@@ -165,6 +165,7 @@
     <string name="memory_requirement">Minimální RAM: %1$s</string>
     <string name="memory_unmeasured">Požadavek na RAM zatím nebyl změřen.</string>
     <string name="memory_measured">Paměť pro přepis krátké nahrávky: asi %1$s na %2$s</string>
+    <string name="memory_measured_cleanup">Paměť pro načtení a krátkou úpravu: asi %1$s na %2$s</string>
     <string name="language_count">Jazyky: %1$d</string>
     <string name="mode_after_stop">Po nahrávání</string>
     <string name="automatic_supported">Automatické vícejazyčné rozpoznávání</string>

@@ -114,9 +114,13 @@ object ModelCatalog {
     // Gemma kept the long Czech passage and answered short edits faster than Qwen3 1.7B on Huawei. See docs/QA.md.
     const val DEFAULT_SEMANTIC_MODEL_ID = GEMMA_E2B_MODEL_ID
     internal const val MEMORY_DEVICE = "Huawei YAL-L21"
-    // Peak memory each speech model added while transcribing a short clip, measured once per model in a fresh
-    // process with ModelMemoryInstrumentedTest. Longer recordings can use more. See docs/QA.md.
+    // Peak memory each model added in a fresh process with ModelMemoryInstrumentedTest: speech models while
+    // transcribing a short clip (one run), cleanup models while loading and making one short edit (higher of two
+    // runs). Longer recordings and edits can use more. See docs/QA.md.
     internal val measuredMemoryKib: Map<String, Long> = mapOf(
+        GEMMA_E2B_MODEL_ID to 3_233_668,
+        QWEN_17B_MODEL_ID to 3_217_576,
+        "qwen3-06b-editing" to 2_483_748,
         "zipformer-en-streaming" to 137_576,
         "moonshine-tiny-en-quantized" to 141_408,
         FASTCONFORMER_CZECH_MODEL_ID to 63_992,

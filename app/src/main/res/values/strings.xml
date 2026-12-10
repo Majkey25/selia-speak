@@ -165,6 +165,7 @@
     <string name="memory_requirement">Minimum RAM: %1$s</string>
     <string name="memory_unmeasured">RAM requirement has not been measured.</string>
     <string name="memory_measured">Memory to transcribe a short clip: about %1$s on %2$s</string>
+    <string name="memory_measured_cleanup">Memory to load and make a short edit: about %1$s on %2$s</string>
     <string name="language_count">Languages: %1$d</string>
     <string name="mode_after_stop">After recording</string>
     <string name="automatic_supported">Automatic multilingual recognition</string>

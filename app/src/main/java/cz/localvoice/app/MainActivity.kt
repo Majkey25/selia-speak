@@ -1673,7 +1673,10 @@ class MainActivity : ComponentActivity() {
             val measuredMemory = ModelCatalog.measuredMemoryKib[model.id]
             Text(when {
                 model.minRamBytes != null -> getString(R.string.memory_requirement, size(model.minRamBytes))
-                measuredMemory != null -> getString(R.string.memory_measured, roughSize(measuredMemory * 1_024), ModelCatalog.MEMORY_DEVICE)
+                measuredMemory != null -> getString(
+                    if (model.role == ModelRole.SEMANTIC) R.string.memory_measured_cleanup else R.string.memory_measured,
+                    roughSize(measuredMemory * 1_024), ModelCatalog.MEMORY_DEVICE,
+                )
                 else -> getString(R.string.memory_unmeasured)
             }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.role == ModelRole.ASR) Text(getString(if (model.autoLanguage) R.string.automatic_supported else R.string.manual_language),
@@ -1970,8 +1973,10 @@ class MainActivity : ComponentActivity() {
     } else String.format(resources.configuration.locales[0], "%.1f MB", bytes / 1_000_000.0)
 
     // Single measurements read better rounded to 10 MB.
-    private fun roughSize(bytes: Long): String =
-        String.format(resources.configuration.locales[0], "%d MB", (bytes / 10_000_000.0).roundToLong() * 10)
+    private fun roughSize(bytes: Long): String = resources.configuration.locales[0].let { locale ->
+        if (bytes >= 995_000_000) String.format(locale, "%.1f GB", bytes / 1e9)
+        else String.format(locale, "%d MB", (bytes / 10_000_000.0).roundToLong() * 10)
+    }
 
     private data class DownloadProgress(val complete: Long, val total: Long) {
         val fraction: Float get() = if (total > 0) (complete.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
