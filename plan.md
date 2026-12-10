@@ -61,7 +61,7 @@ Status as of 2026-12-10. Update a row whenever its status changes.
 | Live text while speaking, for models that stream | Done for streaming models. |
 | Rambler-style local cleanup, e.g. "nvm just say ok" gives "ok" | Works with Gemma 4 E2B in English and Czech. Experimental and off by default. On the 5.5 GiB Huawei, corrected text appeared about 18 s after Stop for the short retraction fixtures. Orukeet finishes in about 1 s, Gemma opens in about 6 s, and the edit takes about 10 s. Longer passages add generation time. |
 | Free and local by default, strong privacy and security | Done. Optional cloud providers exist; whether to hide them waits for the user. |
-| Proprietary license; GitHub repo and Google Play | Proprietary license restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. GitHub repo and pre-releases done; versionCode follows the preview number from 133. Play listing is a draft; upload waits for the user. |
+| Proprietary license; GitHub repo and Google Play | Proprietary license restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. GitHub repo and pre-releases done; versionCode follows the preview number from 133. Play internal testing has version 1 (0.1.0) from 16 November; newer uploads and the listing refresh wait for the user's Play Console login. |
 | Proprietary license in the user's other repos | 9 of 10 done. [SeliaLists #31](https://github.com/Majkey25/selia-lists/pull/31) is still open and needs another maintainer's approval. |
 | Windows, Linux and macOS apps with a shortcut | Later stage. Not started. |
 | Quality bar: 9.8/10 before calling the app finished | Not reached. Do not put the PC to sleep until it is. |

@@ -251,6 +251,8 @@ private payloads in errors.
 
 Minimum API 28. Internal namespace remains cz.localvoice.app. New install identity
 is com.majkeylab.seliaspeak. Google Play version 0.1.0 (1) is published to internal
-testing. Production access remains gated by app setup and closed testing. Cloud
+testing. Newer builds are GitHub pre-releases; from Preview 133 the version code
+equals the preview number, so each one upgrades the last and can be uploaded to
+Play. Production access remains gated by app setup and closed testing. Cloud
 inference, accounts, desktop clients, voice cloning, and acoustic fine-tuning are
 outside this Android iteration.
