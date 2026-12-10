@@ -14623,3 +14623,34 @@ characters cleaned in two halves grew to 999 when the model repeated the
 first half. Echo stripping now counts literal copies of the tail in such
 chunks and in tails without words. The JVM regression fails on the previous
 code.
+
+## Memory each speech model adds on Huawei
+
+`ModelMemoryInstrumentedTest` opens one installed speech model through
+`DictationRecognition.openSpeechModel` in a fresh process, transcribes the
+pinned 3.8 s `parakeet-en.wav` (FastConformer: the pinned 10-word Czech
+`raw-czech-never-mind.wav`) and logs `VmHWM` minus `VmRSS` before loading.
+The Huawei YAL-L21 ran each model once on 10 December, all on USB power.
+Every run returned text.
+
+| Model | Added peak memory | Card shows |
+| --- | ---: | ---: |
+| FastConformer Czech INT8 | 63,992 KiB | 70 MB |
+| Zipformer English INT8 | 137,576 KiB | 140 MB |
+| Moonshine Tiny English Quantized | 141,408 KiB | 140 MB |
+| Whisper Base INT8 | 379,556 KiB | 390 MB |
+| Parakeet TDT 0.6B v2 INT8 | 741,492 KiB | 760 MB |
+| Orukeet v0.1.0 INT8 | 754,196 KiB | 770 MB |
+| Parakeet TDT 0.6B v3 INT8 | 754,288 KiB | 770 MB |
+| Nemotron 3.5 Streaming 560 ms INT8 | 781,988 KiB | 800 MB |
+| Parakeet Unified English 560 ms INT8 | 783,652 KiB | 800 MB |
+
+The catalog shows these as memory to transcribe a short clip on this phone.
+Offline models encode the whole recording, so longer dictations can use
+more. Omnilingual, Whisper Tiny and Small, the language detectors and the
+cleanup models were not measured this way and still show "not measured".
+
+```powershell
+adb -s DEVICE shell am instrument -w -e memoryModel MODEL_ID -e class cz.localvoice.app.ModelMemoryInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+adb -s DEVICE logcat -d -s SeliaSpeakMemory:I
+```

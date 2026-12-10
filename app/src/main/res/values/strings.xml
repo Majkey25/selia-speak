@@ -164,6 +164,7 @@
     <string name="download_size">Download: %1$s</string>
     <string name="memory_requirement">Minimum RAM: %1$s</string>
     <string name="memory_unmeasured">RAM requirement has not been measured.</string>
+    <string name="memory_measured">Memory to transcribe a short clip: about %1$s on %2$s</string>
     <string name="language_count">Languages: %1$d</string>
     <string name="mode_after_stop">After recording</string>
     <string name="automatic_supported">Automatic multilingual recognition</string>
@@ -204,6 +205,7 @@
     <string name="stop_using_model">Stop using this model</string>
     <string name="remove_model">Remove</string>
     <string name="model_in_use">This model is selected or used by a language route. Stop using it before removing it.</string>
+    <string name="model_selected_in_use">This model is in use. Stop using it before removing it.</string>
     <string name="download_model">Download</string>
     <string name="model_source">Model source and license</string>
     <string name="download_error">%1$s could not be downloaded. Check the connection and free space, then try again.</string>

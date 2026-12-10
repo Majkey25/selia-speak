@@ -115,6 +115,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToLong
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: ModelRepository
@@ -1627,7 +1628,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (used) {
-                Text(getString(R.string.model_in_use), style = MaterialTheme.typography.bodySmall)
+                Text(getString(if (model.role == ModelRole.ASR && config.routingEnabled) R.string.model_in_use
+                    else R.string.model_selected_in_use),
+                    style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = { stopUsing(model) }, enabled = !settingsBusy) {
                     ActionLabel(R.string.stop_using_model, model.name, R.drawable.ic_stop)
                 }
@@ -1662,8 +1665,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            Text(model.minRamBytes?.let { getString(R.string.memory_requirement, size(it)) } ?: getString(R.string.memory_unmeasured),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            val measuredMemory = ModelCatalog.measuredMemoryKib[model.id]
+            Text(when {
+                model.minRamBytes != null -> getString(R.string.memory_requirement, size(model.minRamBytes))
+                measuredMemory != null -> getString(R.string.memory_measured, roughSize(measuredMemory * 1_024), ModelCatalog.MEMORY_DEVICE)
+                else -> getString(R.string.memory_unmeasured)
+            }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.role == ModelRole.ASR) Text(getString(if (model.autoLanguage) R.string.automatic_supported else R.string.manual_language),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.role == ModelRole.SEMANTIC) Text(getString(R.string.semantic_mode),
@@ -1956,6 +1963,10 @@ class MainActivity : ComponentActivity() {
     private fun size(bytes: Long): String = if (bytes >= 1_000_000_000L) {
         String.format(resources.configuration.locales[0], "%.2f GB", bytes / 1_000_000_000.0)
     } else String.format(resources.configuration.locales[0], "%.1f MB", bytes / 1_000_000.0)
+
+    // Single measurements read better rounded to 10 MB.
+    private fun roughSize(bytes: Long): String =
+        String.format(resources.configuration.locales[0], "%d MB", (bytes / 10_000_000.0).roundToLong() * 10)
 
     private data class DownloadProgress(val complete: Long, val total: Long) {
         val fraction: Float get() = if (total > 0) (complete.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f

@@ -1,6 +1,21 @@
 # Changelog
 
-## 0.4.0 - 2026-08-25
+## Selia Speak 0.1.0 previews
+
+Each preview since 30 November 2026 is a GitHub pre-release with its signed
+APK, checksum and notes: [releases](https://github.com/Majkey25/selia-speak/releases).
+From Preview 133 the Android version code equals the preview number.
+
+- **Preview 134 - 2026-12-10:** a large cleanup model and a large speech model
+  no longer load together on phones below 6 GiB of RAM; text cleanup keeps
+  Chinese and other unspaced text intact; side-by-side catalog tabs.
+- **Preview 133 - 2026-12-10:** Czech and English in one recording reach the
+  bilingual model more often; corrected text and Undo appear before the
+  cleanup model closes; proprietary license restored.
+
+The sections below record the Local Voice project that Selia Speak is based on.
+
+## Local Voice 0.4.0 - 2026-08-25
 
 ### Added
 
@@ -12,14 +27,14 @@
 - The complete application interface, accessibility disclosure, overlay feedback, errors, and controls now use English by default.
 - New installations default to English speech recognition while saved language profiles remain unchanged.
 
-## 0.3.2 - 2026-08-22
+## Local Voice 0.3.2 - 2026-08-22
 
 ### Fixed
 
 - Recalibration applies confirmed dictionary entries before proposing corrections, so accepted terms are not suggested again.
 - Calibration accuracy now reports raw recognition against cumulative personal corrections.
 
-## 0.3.1 - 2026-08-22
+## Local Voice 0.3.1 - 2026-08-22
 
 ### Changed
 
@@ -30,7 +45,7 @@
 
 - Calibration rejects correction phrases longer than four words instead of creating broad dictionary rules.
 
-## 0.3.0 - 2026-08-22
+## Local Voice 0.3.0 - 2026-08-22
 
 ### Added
 

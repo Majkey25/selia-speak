@@ -113,6 +113,20 @@ object ModelCatalog {
     private const val LARGE_LIVE_CLEANUP_MIN_RAM = 6L * 1_024 * 1_024 * 1_024
     // Gemma kept the long Czech passage and answered short edits faster than Qwen3 1.7B on Huawei. See docs/QA.md.
     const val DEFAULT_SEMANTIC_MODEL_ID = GEMMA_E2B_MODEL_ID
+    internal const val MEMORY_DEVICE = "Huawei YAL-L21"
+    // Peak memory each speech model added while transcribing a short clip, measured once per model in a fresh
+    // process with ModelMemoryInstrumentedTest. Longer recordings can use more. See docs/QA.md.
+    internal val measuredMemoryKib: Map<String, Long> = mapOf(
+        "zipformer-en-streaming" to 137_576,
+        "moonshine-tiny-en-quantized" to 141_408,
+        FASTCONFORMER_CZECH_MODEL_ID to 63_992,
+        "whisper-base-int8" to 379_556,
+        "parakeet-unified-en-560ms-int8" to 783_652,
+        PARAKEET_V2_MODEL_ID to 741_492,
+        PARAKEET_V3_MODEL_ID to 754_288,
+        ORUKEET_MODEL_ID to 754_196,
+        "nemotron-3-5-streaming-560ms-int8" to 781_988,
+    )
 
     internal fun supportsRoutedParakeetPreparation(id: String?): Boolean =
         id == PARAKEET_V2_MODEL_ID || id == PARAKEET_V3_MODEL_ID

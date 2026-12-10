@@ -164,6 +164,7 @@
     <string name="download_size">Stažení: %1$s</string>
     <string name="memory_requirement">Minimální RAM: %1$s</string>
     <string name="memory_unmeasured">Požadavek na RAM zatím nebyl změřen.</string>
+    <string name="memory_measured">Paměť pro přepis krátké nahrávky: asi %1$s na %2$s</string>
     <string name="language_count">Jazyky: %1$d</string>
     <string name="mode_after_stop">Po nahrávání</string>
     <string name="automatic_supported">Automatické vícejazyčné rozpoznávání</string>
@@ -204,6 +205,7 @@
     <string name="stop_using_model">Přestat používat model</string>
     <string name="remove_model">Odstranit</string>
     <string name="model_in_use">Model je vybraný nebo přiřazený k jazyku. Před odstraněním ho přestaňte používat.</string>
+    <string name="model_selected_in_use">Model se používá. Před odstraněním ho přestaňte používat.</string>
     <string name="download_model">Stáhnout</string>
     <string name="model_source">Zdroj modelu a licence</string>
     <string name="download_error">Model %1$s se nepodařilo stáhnout. Zkontrolujte připojení a volné místo a zkuste to znovu.</string>

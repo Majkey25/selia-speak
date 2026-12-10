@@ -47,6 +47,10 @@ From the T3 thread "Lokální Android speech-to-text aplikace"
 * 2026-12-08: "you do not need me those things that need me we will do after the app is complete"
 * 2026-12-08: "Continue until complete do not stop"
 * 2026-12-08: keep this plan in the project and update it in real time.
+* 2026-12-10: "pojdme tu apliakci dodelat tak at je scored 9.5 vice po vsech strankach neprestavej dokud to tak nebude mas k dispozici vsechny modely pouzij fable astra a sol cokoliv hlavne to uz podjme dodelat podle puvodniho zadani ktere najde v tomto chatu"
+* 2026-12-10: "vse postupne nasazuj a aktualizuj"
+* 2026-12-10: "jestlize potrebujes novejsi telefon tak si zapni emulator ale vypni ho a odstran jak ho nebudes potrebovat"
+* 2026-12-10: "mer jen to co je meritelne nahrani do play bude v budoucnu a mereni baterie nejde zmerit..." Battery discharge and the Play upload are out of scope for the rating; measure only what can be measured here.
 
 ## Goals and status
 
@@ -64,7 +68,7 @@ Status as of 2026-12-10. Update a row whenever its status changes.
 | Proprietary license; GitHub repo and Google Play | Proprietary license restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. GitHub repo and pre-releases done; versionCode follows the preview number from 133. Play internal testing has version 1 (0.1.0) from 16 November; newer uploads and the listing refresh wait for the user's Play Console login. |
 | Proprietary license in the user's other repos | 9 of 10 done. [SeliaLists #31](https://github.com/Majkey25/selia-lists/pull/31) is still open and needs another maintainer's approval. |
 | Windows, Linux and macOS apps with a shortcut | Later stage. Not started. |
-| Quality bar: 9.8/10 before calling the app finished | Not reached. Do not put the PC to sleep until it is. |
+| Quality bar: 9.5/10 on every dimension (2026-12-10 request), counting only what can be measured here | Not reached. Independent reviews on 2026-12-10: Fable 6.6 then 7.1, Sol 7.5. Do not put the PC to sleep until it is. |
 
 ## Open work
 
@@ -77,11 +81,12 @@ Status as of 2026-12-10. Update a row whenever its status changes.
   pins a local test-signed release and specifies how to record
   the live microphone and editor results.
 * Speech recognition on Android 11+. The Android 16 emulator passed a Settings Search replay with Gboard, Zipformer live preview, all 17 reference words, and Undo. Physical microphone input on Android 11 and later, TalkBack and OEM keyboards are untested.
-* Play store listing text and screenshots are stale.
+* Play listing: English and Czech text and five English screenshots are in `store/`. Czech screenshots and the 1024x500 feature graphic are missing.
 
 ## Waiting for the user
 
-* Google Play upload: needs a versionCode bump and the user's Play Console login.
+* Later, by the user's decision: Google Play upload of a current preview and the listing from `store/`, with the user's Play Console login.
+* Not measurable here, by the user's decision: unplugged battery discharge.
 * Draft PR or merge of `feat/local-dictation-preview/30-11-2026` into `main`.
 * Whether to trust verified model files by size and modification time.
 * Whether to hide cloud providers.
@@ -92,7 +97,7 @@ Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
 APK with the local preview signing script, and publish a GitHub pre-release
 `v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Set `versionCode` and
 `versionName` in `app/build.gradle.kts` to the preview number first. Latest
-published: [Preview 133](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.133) (2026-12-10).
+published: [Preview 134](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.134) (2026-12-10).
 
 Device testing uses the connected Huawei. Start the emulator only when a
 check truly needs it, and stop it afterwards.
@@ -147,6 +152,7 @@ check truly needs it, and stop it afterwards.
 * 2026-12-10: independently checked the proposed [decoder agreement rule](docs/QA.md#checking-agreement-between-czech-decoders) on 59 stored pairs. Its threshold was chosen after looking at the data. A new paired test needs recordings from independent bilingual speakers before any decoder policy or settings change.
 * 2026-12-10: committed the routing and cleanup work from 8 to 10 December. Fable scored the app 6.6/10 and Sol 7.5/10 against the original assignment. Both found the MIT license, which was then restored to the proprietary terms. Astra's code review found four bugs and one risk. All five were fixed with regression tests that fail on the previous code: echo stripping at word boundaries and spoken repetitions, the Czech recovery path ignoring saved English evidence, the warm-up guard counting an unreachable default model, and a warm-up/dictation overlap in split screen. 292 JVM tests, debug and release lint and all builds passed. On the Huawei the Settings search dictation committed 17/17 words and Undo restored the field. versionCode now follows the preview number, and CI also lints and builds the release and test APKs.
 * 2026-12-10: Preview 133 published. Astra's second review found three more warm-up overlap paths and a contiguous-chunk echo; one gate at native model open now covers all paths, with JVM tests and a passing Huawei dictation and warm-up test. The catalog tabs share one row, the model card is shorter, a manifest test pins permissions, backup and cleartext, and labels and 130% text were checked on the Huawei. The repository now has the English and Czech Play listing and five English screenshots. Preview 134 carries these changes.
+* 2026-12-10: Preview 134 published; Fable re-scored the app at 7.1 (was 6.6). Measured on the Huawei, one fresh process per model, the peak memory each installed speech model adds while transcribing a short clip: FastConformer 70 MB, Zipformer and Moonshine 140 MB, Whisper Base 390 MB, the Parakeet family, Orukeet and Nemotron 760 to 800 MB. Catalog cards show these instead of "not measured".
 
 ## Frozen Czech and English acceptance comparison
 

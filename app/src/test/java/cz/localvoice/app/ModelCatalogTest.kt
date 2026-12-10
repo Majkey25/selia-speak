@@ -9,6 +9,15 @@ import kotlin.test.assertTrue
 
 class ModelCatalogTest {
     @Test
+    fun measuredMemoryBelongsToSpeechModelsInTheCatalog() {
+        assertTrue(ModelCatalog.measuredMemoryKib.isNotEmpty())
+        ModelCatalog.measuredMemoryKib.forEach { (id, kib) ->
+            assertEquals(ModelRole.ASR, ModelCatalog.byId(id)?.role, id)
+            assertTrue(kib in 1..4_000_000, id)
+        }
+    }
+
+    @Test
     fun benchmarkComparisonUsesACompatibleLanguageWithoutChangingThePrimaryChoice() {
         val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         val parakeet = requireNotNull(ModelCatalog.byId("parakeet-tdt-v3-int8"))
