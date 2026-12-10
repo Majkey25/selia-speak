@@ -97,7 +97,7 @@ Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
 APK with the local preview signing script, and publish a GitHub pre-release
 `v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Set `versionCode` and
 `versionName` in `app/build.gradle.kts` to the preview number first. Latest
-published: [Preview 134](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.134) (2026-12-10).
+published: [Preview 135](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.135) (2026-12-10).
 
 Device testing uses the connected Huawei. Start the emulator only when a
 check truly needs it, and stop it afterwards.
