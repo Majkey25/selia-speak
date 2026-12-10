@@ -314,6 +314,20 @@ class SemanticDraftTest {
             }
             assertEquals(transcript, draft, "Chunked append must preserve $language text")
         }
+
+        // A chunk that splits a word can repeat the previous chunk exactly, so only an extra copy is an echo.
+        val repeated = "日".repeat(666)
+        val halves = SemanticDraft.chunks(repeated)
+        assertEquals(listOf("日".repeat(333), "日".repeat(333)), halves)
+        var draft = ""
+        for ((index, chunk) in halves.withIndex()) {
+            draft = SemanticDraft.edit(draft, chunk, "ja", previousInputChunk = halves.getOrNull(index - 1)) { json ->
+                val request = JSONObject(json)
+                JSONObject().put("op", "append")
+                    .put("text", request.getString("draft_tail") + request.getString("spoken_input")).toString()
+            }
+        }
+        assertEquals(repeated, draft)
     }
 
     @Test

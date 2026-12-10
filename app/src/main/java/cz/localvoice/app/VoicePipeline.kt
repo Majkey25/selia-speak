@@ -400,15 +400,22 @@ object SemanticDraft {
                     all.subList(copies * unit.size, (copies + 1) * unit.size) == unit) copies++
                 return copies
             }
+            // Literal copies for chunks that split a word, such as Chinese text, and for tails without words.
+            fun literalCopies(passage: String, atEnd: Boolean): Int {
+                var rest = if (atEnd) passage.trimEnd() else passage.trimStart()
+                var copies = 0
+                while (if (atEnd) rest.endsWith(tail) else rest.startsWith(tail)) {
+                    rest = if (atEnd) rest.removeSuffix(tail).trimEnd() else rest.removePrefix(tail).trimStart()
+                    copies++
+                }
+                return copies
+            }
             // A response copies the tail only beyond the copies in the speech. Outside chunks that split a word,
             // the tail must also end at a word boundary, so "go" never cuts "going".
             fun echoes(atEnd: Boolean): Boolean {
                 val body = if (atEnd) text.trimEnd() else text.trimStart()
                 if (!(if (atEnd) body.endsWith(tail) else body.startsWith(tail))) return false
-                if (contiguousChunk) {
-                    val speech = if (atEnd) spokenInput.trimEnd() else spokenInput.trimStart()
-                    return !(if (atEnd) speech.endsWith(tail) else speech.startsWith(tail))
-                }
+                if (contiguousChunk || tailWords.isEmpty()) return literalCopies(text, atEnd) > literalCopies(spokenInput, atEnd)
                 val next = if (atEnd) body.getOrNull(body.length - tail.length - 1) else body.getOrNull(tail.length)
                 return next?.isLetterOrDigit() != true && tailCopies(text, atEnd) > tailCopies(spokenInput, atEnd)
             }

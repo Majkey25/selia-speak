@@ -14599,3 +14599,27 @@ both halves stay equal.
 `uiautomator dump` on this phone set `enabled_accessibility_services` to
 null and `accessibility_enabled` to 0. Re-enable the service afterwards and
 check that `dumpsys accessibility` lists it as bound.
+
+## One gate for cleanup warm-up and speech engines
+
+A second review of the warm-up guard found three more ways to load a large
+speech engine beside Gemma on a phone below 6 GiB: accepting a retry after an
+unconfigured language, choosing on-device transcription from a cloud
+recording, and cancelling during a native decode. All three open the engine
+through `DictationRecognition.openSpeechModel`, so the gate now sits there.
+`NativeModelGate` records each open speech engine until its native release
+and the cleanup model the dashboard prepares. Preparation waits until no
+incompatible engine is open, and opening an engine waits until an
+incompatible preparation ends. The earlier session flag is gone. JVM tests
+cover both directions, a compatible small model and the wait in
+`openSpeechModel`.
+
+On the Huawei the Settings search dictation committed 17/17 words with Undo
+on this build, and `defersCleanupWarmupWhenTheDashboardLeavesDuringVerification`
+passed with `-e cleanupWarmupVisibility true`.
+
+The same review found an echo case in chunks that split a word: 666 `日`
+characters cleaned in two halves grew to 999 when the model repeated the
+first half. Echo stripping now counts literal copies of the tail in such
+chunks and in tails without words. The JVM regression fails on the previous
+code.

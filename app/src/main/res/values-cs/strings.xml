@@ -49,10 +49,10 @@
     <string name="change_model">Změnit model pro přepis</string>
     <string name="change_default_speech_model">Změnit výchozí model pro přepis</string>
     <string name="review_permissions">Zkontrolovat oprávnění</string>
-    <string name="mode_live">Text se zobrazuje během mluvení.</string>
+    <string name="mode_live">Text se zobrazuje během mluvení. Pokud vyberete text k nahrazení, zobrazí se po dokončení.</string>
     <string name="mode_orukeet_preview">Orukeet zobrazuje náhled po částech už během nahrávání. Celý přepis dokončí po nahrávání, včetně nahrazení označeného textu.</string>
     <string name="mode_phrase_preview">Náhled frází během nahrávání</string>
-    <string name="mode_routing_live">Text se zobrazuje během mluvení, pokud má rozpoznaný jazyk model s živým přepisem.</string>
+    <string name="mode_routing_live">Text se zobrazuje během mluvení, pokud má rozpoznaný jazyk model s živým přepisem a v poli není vybraný text.</string>
     <string name="mode_live_off">Text se zobrazí po dokončení nahrávání. Průběžný náhled textu je vypnutý.</string>
     <string name="mode_batch">Text se zobrazí po dokončení nahrávání.</string>
     <string name="browse_live_models">Zobrazit modely s průběžným přepisem</string>

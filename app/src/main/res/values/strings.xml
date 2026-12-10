@@ -49,10 +49,10 @@
     <string name="change_model">Change speech model</string>
     <string name="change_default_speech_model">Change default speech model</string>
     <string name="review_permissions">Review permissions</string>
-    <string name="mode_live">Text appears while you speak.</string>
+    <string name="mode_live">Text appears while you speak. If you select text to replace, it appears when you finish.</string>
     <string name="mode_orukeet_preview">Orukeet previews phrases during recording. It finishes the full transcript after recording, including when you replace selected text.</string>
     <string name="mode_phrase_preview">Phrase previews while recording</string>
-    <string name="mode_routing_live">Text appears while you speak when the detected language has a live model.</string>
+    <string name="mode_routing_live">Text appears while you speak when the detected language has a live model and no text is selected.</string>
     <string name="mode_live_off">Text appears after you finish recording. Live text preview is off.</string>
     <string name="mode_batch">Text appears after you finish recording.</string>
     <string name="browse_live_models">Browse models with live text</string>
