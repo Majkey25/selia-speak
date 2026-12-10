@@ -932,6 +932,23 @@ internal class DictationRecognition(
             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
             checked.second
         }
+        // A final Czech label cannot rule out speech in another language between the opening and Stop.
+        fun batchChangeFor(czech: RecognitionChoice) = confirmedBatchChange?.takeIf {
+            previewLanguage == "cs" && czech.language == "cs" &&
+                czech.model.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && bounds.ordinaryOnset &&
+                it.span.first >= bounds.routingStart && it.span.last <= bounds.audio.last && it.matches(samples)
+        }
+        suspend fun retainedBatchChange(change: ConfirmedLiveEnding): FinalRoute? {
+            val alternate = try {
+                selectModel(config, change.language, previewLanguage = previewLanguage)
+            } catch (_: MissingLanguageRouteException) {
+                return null
+            }
+            if (alternate.model.id != ModelCatalog.ORUKEET_MODEL_ID || alternate.language != null ||
+                !hasConfirmedSpeech(samples, change.span)) return null
+            if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "retained live batch language=${change.language} span=${change.span}")
+            return FinalRoute(alternate, recoverOrukeetOpening = true)
+        }
         if (detected !in config.routes && config.detectorModelId == ModelCatalog.VOXLINGUA_MODEL_ID &&
             bounds.routingSamples > ROUTING_FINAL_SAMPLES) {
             val end = minOf(bounds.routingStart + bounds.routingSamples, bounds.routingEndLimit, samples.size)
@@ -967,8 +984,9 @@ internal class DictationRecognition(
                             checkParakeetBilingualRoute(config, choice, speech, preparedParakeetLanguage, detectLanguage)
                                 ?.let { return it }
                         }
-                        return checkParakeetBilingualRoute(config, choice, speech, previewLanguage ?: retry, detectLanguage)
-                            ?: FinalRoute(choice)
+                        checkParakeetBilingualRoute(config, choice, speech, previewLanguage ?: retry, detectLanguage)
+                            ?.let { return it }
+                        return batchChangeFor(choice)?.let { retainedBatchChange(it) } ?: FinalRoute(choice)
                     }
                 }
             }
@@ -1020,26 +1038,11 @@ internal class DictationRecognition(
             checkParakeetBilingualRoute(config, opening, speech, preparedParakeetLanguage, detectLanguage,
                 allowPause = false, leadingSamples = PARAKEET_PREPARED_OPENING_SAMPLES)?.let { return it }
         }
-        val matchingBatchChange = confirmedBatchChange?.takeIf {
-            previewLanguage == "cs" && opening.language == "cs" &&
-                opening.model.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID && bounds.ordinaryOnset &&
-                it.span.first >= bounds.routingStart && it.span.last <= bounds.audio.last && it.matches(samples)
-        }
+        val matchingBatchChange = batchChangeFor(opening)
         val route = checkLaterLanguage(config, opening, previewLanguage, speech, range, detectLanguage,
             propagateDetectorFailure, streamingPreview, checkPausedBatchMiddle = matchingBatchChange == null)
-        // A final Czech label cannot rule out speech in another language between the opening and Stop.
         if (matchingBatchChange != null && route == FinalRoute(opening)) {
-            val alternate = try {
-                selectModel(config, matchingBatchChange.language, previewLanguage = previewLanguage)
-            } catch (_: MissingLanguageRouteException) {
-                null
-            }
-            if (alternate != null && alternate.model.id == ModelCatalog.ORUKEET_MODEL_ID && alternate.language == null &&
-                hasConfirmedSpeech(samples, matchingBatchChange.span)) {
-                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting",
-                    "retained live batch language=${matchingBatchChange.language} span=${matchingBatchChange.span}")
-                return FinalRoute(alternate, recoverOrukeetOpening = true)
-            }
+            retainedBatchChange(matchingBatchChange)?.let { return it }
         }
         if (checkShortPauseWithoutPreview && config.livePreview && opening.language != null && route == FinalRoute(opening)) {
             checkLanguageChangeAcrossPause(config, speech, detectLanguage, propagateDetectorFailure,

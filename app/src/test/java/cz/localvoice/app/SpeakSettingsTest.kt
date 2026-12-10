@@ -1547,13 +1547,21 @@ class SpeakSettingsTest {
         val change = ConfirmedLiveEnding("en", span, samples.copyOfRange(span.first, span.last + 1))
         val unchanged = DictationRecognition.FinalRoute(RecognitionChoice(czech, "cs"))
 
-        suspend fun route(evidence: ConfirmedLiveEnding?, enabled: Boolean = true, hasSpeech: Boolean = true) =
-            DictationRecognition(context, confirmTailSpeech = { _, range -> hasSpeech && range == span })
+        suspend fun route(
+            evidence: ConfirmedLiveEnding?, enabled: Boolean = true, hasSpeech: Boolean = true, openingLabel: String = "cs",
+        ): DictationRecognition.FinalRoute {
+            var checks = 0
+            return DictationRecognition(context, confirmTailSpeech = { _, range -> hasSpeech && range == span })
                 .chooseFinalRoute(config.copy(routingFallbackOnLanguageChange = enabled),
-                    speech, speech.routingRange(ModelCatalog.byId(config.detectorModelId)), "cs", { "cs" },
-                    confirmedBatchChange = evidence)
+                    speech, speech.routingRange(ModelCatalog.byId(config.detectorModelId)), "cs",
+                    { if (checks++ == 0) openingLabel else "cs" }, confirmedBatchChange = evidence)
+        }
 
-        assertEquals(DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null), recoverOrukeetOpening = true), route(change))
+        val retained = DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null), recoverOrukeetOpening = true)
+        assertEquals(retained, route(change))
+        // An unconfigured opening label recovers Czech from a later window; the English evidence still applies.
+        assertEquals(retained, route(change, openingLabel = "sk"))
+        assertEquals(unchanged, route(null, openingLabel = "sk"))
         assertEquals(unchanged, route(null))
         assertEquals(unchanged, route(change, enabled = false))
         assertEquals(unchanged, route(change, hasSpeech = false))
