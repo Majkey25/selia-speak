@@ -90,8 +90,9 @@ Status as of 2026-12-10. Update a row whenever its status changes.
 
 Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
 APK with the local preview signing script, and publish a GitHub pre-release
-`v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Latest published:
-[Preview 132](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.132) (2026-12-08).
+`v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Set `versionCode` and
+`versionName` in `app/build.gradle.kts` to the preview number first. Latest
+published: [Preview 133](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.133) (2026-12-10).
 
 Device testing uses the connected Huawei. Start the emulator only when a
 check truly needs it, and stop it afterwards.
@@ -145,6 +146,7 @@ check truly needs it, and stop it afterwards.
 * 2026-12-10: [isolated the Czech errors in the debug follow-up](docs/QA.md#replaying-the-czech-clause-on-identical-audio). Stop chose Orukeet in all six takes. All six replays matched the editor, and the English clauses were exact. On the same Czech ranges, Orukeet made 22 edits in 66 reference words, FastConformer 2 and Parakeet v3 26. Two takes failed the accuracy gate and all six passed Undo. The data cover one phrase pair and leave the production policy unchanged. The handset was restored and passed to Intoniva.
 * 2026-12-10: independently checked the proposed [decoder agreement rule](docs/QA.md#checking-agreement-between-czech-decoders) on 59 stored pairs. Its threshold was chosen after looking at the data. A new paired test needs recordings from independent bilingual speakers before any decoder policy or settings change.
 * 2026-12-10: committed the routing and cleanup work from 8 to 10 December. Fable scored the app 6.6/10 and Sol 7.5/10 against the original assignment. Both found the MIT license, which was then restored to the proprietary terms. Astra's code review found four bugs and one risk. All five were fixed with regression tests that fail on the previous code: echo stripping at word boundaries and spoken repetitions, the Czech recovery path ignoring saved English evidence, the warm-up guard counting an unreachable default model, and a warm-up/dictation overlap in split screen. 292 JVM tests, debug and release lint and all builds passed. On the Huawei the Settings search dictation committed 17/17 words and Undo restored the field. versionCode now follows the preview number, and CI also lints and builds the release and test APKs.
+* 2026-12-10: Preview 133 published. Astra's second review found three more warm-up overlap paths and a contiguous-chunk echo; one gate at native model open now covers all paths, with JVM tests and a passing Huawei dictation and warm-up test. The catalog tabs share one row, the model card is shorter, a manifest test pins permissions, backup and cleartext, and labels and 130% text were checked on the Huawei. The repository now has the English and Czech Play listing and five English screenshots. Preview 134 carries these changes.
 
 ## Frozen Czech and English acceptance comparison
 

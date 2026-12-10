@@ -26,8 +26,8 @@ android {
         minSdk = 28
         targetSdk = 36
         // Each GitHub preview and Play upload uses its preview number, so every published APK is an upgrade.
-        versionCode = 133
-        versionName = "0.1.0-preview.133"
+        versionCode = 134
+        versionName = "0.1.0-preview.134"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
