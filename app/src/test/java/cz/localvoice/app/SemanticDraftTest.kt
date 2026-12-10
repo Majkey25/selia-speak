@@ -349,11 +349,24 @@ class SemanticDraftTest {
             }
             assertEquals("$previous $corrected", actual)
         }
-        // Speech that itself repeats the whole visible tail is kept.
+        // Speech that itself repeats the whole visible tail is kept, and only a second copy counts as an echo.
         val short = "Bring the red folder."
-        assertEquals("$short $short Now.", SemanticDraft.edit(short, "$short Now.", "en", previousInputChunk = "$short ") {
-            JSONObject().put("op", "append").put("text", "$short Now.").toString()
+        for (response in listOf("$short Now.", "$short $short Now.", "Now. $short $short")) {
+            val spoken = if (response.startsWith("Now")) "Now. $short" else "$short Now."
+            assertEquals("$short $spoken", SemanticDraft.edit(short, spoken, "en", previousInputChunk = "$short ") {
+                JSONObject().put("op", "append").put("text", if (response == "$short Now.") spoken else response).toString()
+            }, response)
+        }
+        // Cleanup may change the case and punctuation of a spoken repetition without making it an echo.
+        assertEquals("Thanks. Thanks. See you at eight.", SemanticDraft.edit("Thanks.", "thanks, see you at eight.", "en",
+            previousInputChunk = "Thanks. ") { """{"op":"append","text":"Thanks. See you at eight."}""" })
+        // A response that only echoes the tail drops the new speech and asks for review.
+        var shortened = false
+        assertEquals(previous, SemanticDraft.edit(previous, "Pick us up at ate in the morning.", "en",
+            previousInputChunk = "Bring the red folder. ", onShorteningChanged = { shortened = it }) { request ->
+            JSONObject().put("op", "append").put("text", JSONObject(request).getString("draft_tail")).toString()
         })
+        assertTrue(shortened)
     }
 
     @Test

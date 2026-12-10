@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -387,13 +388,21 @@ object SemanticDraft {
         val first = parseResponse(generate(editRequest.json)).let { fields ->
             val tail = previousDraft.substring(editRequest.tailStart).trim()
             val text = fields.getValue("text")
+            val tailWords = transcriptWord.findAll(tail).map { it.value.lowercase(Locale.ROOT) }.toList()
+            // Words compare without case or punctuation, so cleanup cannot hide a spoken repetition of the tail.
+            fun repeatsTail(passage: String, atEnd: Boolean): Boolean {
+                val words = transcriptWord.findAll(passage).map { it.value.lowercase(Locale.ROOT) }.toList()
+                return tailWords.isNotEmpty() && (if (atEnd) words.takeLast(tailWords.size) else words.take(tailWords.size)) == tailWords
+            }
             // An automatic continuation that repeats the visible draft around the new section would insert it twice.
+            // When the speech itself repeats the tail, only a second copy in the response is an echo.
             val section = when {
                 previousInputChunk == null || tail.isEmpty() || fields["op"] != "append" -> null
-                text.trimStart().startsWith(tail) && !spokenInput.trimStart().startsWith(tail) ->
-                    text.trimStart().removePrefix(tail).trimStart()
-                text.trimEnd().endsWith(tail) && !spokenInput.trimEnd().endsWith(tail) ->
-                    text.trimEnd().removeSuffix(tail).trimEnd() + spokenInput.takeLastWhile { it.isWhitespace() }
+                text.trimStart().startsWith(tail) -> text.trimStart().removePrefix(tail).trimStart()
+                    .takeIf { !repeatsTail(spokenInput, atEnd = false) || repeatsTail(it, atEnd = false) }
+                text.trimEnd().endsWith(tail) ->
+                    (text.trimEnd().removeSuffix(tail).trimEnd() + spokenInput.takeLastWhile { it.isWhitespace() })
+                        .takeIf { !repeatsTail(spokenInput, atEnd = true) || repeatsTail(it, atEnd = true) }
                 else -> null
             }
             if (section == null) fields else fields + ("text" to section)
@@ -805,6 +814,9 @@ class SemanticEngine(
             try {
                 engine?.close()
                 engine = null
+            } catch (error: Exception) {
+                Log.w("SeliaSpeakCleanup", "Native editor shutdown failed: ${error.javaClass.simpleName}")
+                throw error
             } finally {
                 lease?.close()
                 lease = null
