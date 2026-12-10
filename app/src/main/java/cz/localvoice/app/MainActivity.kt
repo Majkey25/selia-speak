@@ -1686,8 +1686,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun GradeLine(result: ModelBenchmark) {
         val grade = getString(R.string.grade_badge, AccuracyGrade.of(result).name)
-        val measurement = getString(R.string.grade_measurement, result.metric, result.errorRate, languageName(result.language))
         val metric = getString(if (result.metric == "CER") R.string.metric_cer else R.string.metric_wer)
+        val measurement = getString(R.string.grade_measurement, metric, result.errorRate, languageName(result.language))
         val dataset = if (result.usesAudioFiles) getString(R.string.grade_audio_file_dataset, result.dataset) else result.dataset
         Column(Modifier.clearAndSetSemantics {
             contentDescription = getString(

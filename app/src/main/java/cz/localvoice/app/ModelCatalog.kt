@@ -399,7 +399,7 @@ object ModelCatalog {
         whisperBase,
         whisperSmall,
         ModelSpec(
-            id = "zipformer-en-streaming", name = "Zipformer English INT8", family = ModelFamily.ZIPFORMER,
+            id = "zipformer-en-streaming", name = "Zipformer English", family = ModelFamily.ZIPFORMER,
             role = ModelRole.ASR, languages = setOf("en"), autoLanguage = false,
             languageIdentification = false, streaming = true, minRamBytes = null,
             files = listOf(
@@ -416,7 +416,7 @@ object ModelCatalog {
             benchmarks = listOf(huaweiFleurs("en", 31.92, 3.33)),
         ),
         ModelSpec(
-            id = "parakeet-unified-en-560ms-int8", name = "Parakeet Unified English 560 ms INT8",
+            id = "parakeet-unified-en-560ms-int8", name = "Parakeet Unified English",
             family = ModelFamily.PARAKEET_UNIFIED, role = ModelRole.ASR, languages = setOf("en"),
             autoLanguage = false, languageIdentification = false, streaming = true, minRamBytes = null,
             files = listOf(
@@ -429,7 +429,7 @@ object ModelCatalog {
             license = "NVIDIA Open Model License", sourceUrl = "$PARAKEET_UNIFIED_SOURCE/tree/$PARAKEET_UNIFIED_REVISION",
         ),
         ModelSpec(
-            id = "moonshine-tiny-en-quantized", name = "Moonshine Tiny English Quantized",
+            id = "moonshine-tiny-en-quantized", name = "Moonshine Tiny English",
             family = ModelFamily.MOONSHINE, role = ModelRole.ASR, languages = setOf("en"),
             autoLanguage = false, languageIdentification = false, streaming = false, minRamBytes = null,
             files = listOf(
@@ -447,7 +447,7 @@ object ModelCatalog {
         // Cache-aware NeMo transducer with per-stream language prompts.
         // Native output is cased and punctuated, and sherpa-onnx strips the auto-detected language tag.
         ModelSpec(
-            id = "nemotron-3-5-streaming-560ms-int8", name = "Nemotron 3.5 ASR Streaming 560 ms INT8",
+            id = "nemotron-3-5-streaming-560ms-int8", name = "Nemotron 3.5 Streaming",
             family = ModelFamily.NEMOTRON, role = ModelRole.ASR, languages = nemotronLanguages,
             autoLanguage = true, languageIdentification = false, streaming = true, minRamBytes = null,
             files = listOf(
@@ -463,7 +463,7 @@ object ModelCatalog {
             benchmarks = listOf(huaweiFleurs("cs", 33.16, 14.92), huaweiFleurs("en", 14.23, 14.74)),
         ),
         ModelSpec(
-            id = PARAKEET_V3_MODEL_ID, name = "Parakeet TDT 0.6B v3 INT8", family = ModelFamily.PARAKEET,
+            id = PARAKEET_V3_MODEL_ID, name = "Parakeet TDT 0.6B v3", family = ModelFamily.PARAKEET,
             role = ModelRole.ASR,
             languages = parakeetLanguages,
             autoLanguage = true, languageIdentification = false, streaming = false, minRamBytes = null,
@@ -486,7 +486,7 @@ object ModelCatalog {
         ),
         // English-only TDT; its README scores the same 300 FLEURS clips with the harness behind v3's results.
         ModelSpec(
-            id = PARAKEET_V2_MODEL_ID, name = "Parakeet TDT 0.6B v2 INT8", family = ModelFamily.PARAKEET,
+            id = PARAKEET_V2_MODEL_ID, name = "Parakeet TDT 0.6B v2", family = ModelFamily.PARAKEET,
             role = ModelRole.ASR, languages = setOf("en"),
             autoLanguage = false, languageIdentification = false, streaming = false, minRamBytes = null,
             files = listOf(
@@ -510,7 +510,7 @@ object ModelCatalog {
         ),
         // Orukeet r3 keeps the Parakeet TDT v3 graph interface and byte-identical tokens.
         ModelSpec(
-            id = ORUKEET_MODEL_ID, name = "Orukeet v0.1.0 INT8", family = ModelFamily.PARAKEET,
+            id = ORUKEET_MODEL_ID, name = "Orukeet v0.1.0", family = ModelFamily.PARAKEET,
             role = ModelRole.ASR, languages = parakeetLanguages,
             autoLanguage = true, languageIdentification = false, streaming = false, minRamBytes = null,
             files = listOf(
@@ -534,7 +534,7 @@ object ModelCatalog {
             manualLanguage = false,
         ),
         ModelSpec(
-            id = FASTCONFORMER_CZECH_MODEL_ID, name = "FastConformer Czech INT8", family = ModelFamily.NEMO_CTC,
+            id = FASTCONFORMER_CZECH_MODEL_ID, name = "FastConformer Czech", family = ModelFamily.NEMO_CTC,
             role = ModelRole.ASR, languages = setOf("cs"), autoLanguage = false, languageIdentification = false,
             streaming = false, minRamBytes = null,
             files = listOf(
@@ -547,7 +547,7 @@ object ModelCatalog {
             sourceUrl = "https://huggingface.co/comodoro/stt_cs_fastconformer_ctc_small/tree/48972df9209ab874a6d885cf4845f6c2c8c07dae",
         ),
         ModelSpec(
-            id = "omnilingual-300m-int8", name = "Omnilingual ASR 300M INT8", family = ModelFamily.OMNILINGUAL,
+            id = "omnilingual-300m-int8", name = "Omnilingual ASR 300M", family = ModelFamily.OMNILINGUAL,
             role = ModelRole.ASR, languages = omnilingualLanguages, autoLanguage = true,
             languageIdentification = false, streaming = false, minRamBytes = null,
             files = listOf(
@@ -570,7 +570,7 @@ object ModelCatalog {
         languageDetector(whisperBase),
         languageDetector(whisperSmall),
         ModelSpec(
-            id = VOXLINGUA_MODEL_ID, name = "VoxLingua107 INT8 language detector", family = ModelFamily.VOXLINGUA,
+            id = VOXLINGUA_MODEL_ID, name = "VoxLingua107 language detector", family = ModelFamily.VOXLINGUA,
             role = ModelRole.LANGUAGE_DETECTOR, autoLanguage = true, languageIdentification = true,
             streaming = false, minRamBytes = null, manualLanguage = false,
             // The pinned label file spells Hebrew as iw. The app uses he.
@@ -653,7 +653,7 @@ object ModelCatalog {
         size: String, revision: String, encoderBytes: Long, encoderSha: String, decoderBytes: Long, decoderSha: String,
         benchmarks: List<ModelBenchmark> = emptyList(),
     ) = ModelSpec(
-        id = "whisper-$size-int8", name = "Whisper ${size.replaceFirstChar(Char::uppercase)} INT8",
+        id = "whisper-$size-int8", name = "Whisper ${size.replaceFirstChar(Char::uppercase)}",
         family = ModelFamily.WHISPER, role = ModelRole.ASR, languages = whisperLanguages,
         autoLanguage = true, languageIdentification = false, streaming = false, minRamBytes = null,
         files = listOf(
@@ -667,7 +667,7 @@ object ModelCatalog {
 
     private fun languageDetector(whisper: ModelSpec) = whisper.copy(
         id = "${whisper.id.removeSuffix("-int8")}-lid",
-        name = "${whisper.name.removeSuffix(" INT8")} language detector",
+        name = "${whisper.name} language detector",
         role = ModelRole.LANGUAGE_DETECTOR,
         languageIdentification = true,
         sourceUrl = "https://k2-fsa.github.io/sherpa/onnx/spoken-language-identification/pretrained_models.html",
