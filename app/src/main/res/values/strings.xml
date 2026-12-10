@@ -49,10 +49,10 @@
     <string name="change_model">Change speech model</string>
     <string name="change_default_speech_model">Change default speech model</string>
     <string name="review_permissions">Review permissions</string>
-    <string name="mode_live">Text appears while you speak. When you replace selected text, the result appears after you finish recording.</string>
+    <string name="mode_live">Text appears while you speak.</string>
     <string name="mode_orukeet_preview">Orukeet previews phrases during recording. It finishes the full transcript after recording, including when you replace selected text.</string>
     <string name="mode_phrase_preview">Phrase previews while recording</string>
-    <string name="mode_routing_live">After language detection, models with live previews show text as you speak or in phrases. Clear any selection in the field to see the preview.</string>
+    <string name="mode_routing_live">Text appears while you speak when the detected language has a live model.</string>
     <string name="mode_live_off">Text appears after you finish recording. Live text preview is off.</string>
     <string name="mode_batch">Text appears after you finish recording.</string>
     <string name="browse_live_models">Browse models with live text</string>
@@ -70,7 +70,7 @@
     <string name="live_preview_unsupported">The selected model transcribes after you finish recording, so it shows no live text.</string>
     <string name="live_preview_route_needed">Assign a model with live text to a language route to see text while speaking.</string>
     <string name="routing_title">Route by language</string>
-    <string name="routing_mode">Automatic installed-model routing</string>
+    <string name="routing_mode">Chooses the model by language</string>
     <string name="routing_help">Language routing picks one model for the whole recording. The app can check the language again at Stop and update the live text.</string>
     <string name="bilingual_recording">Czech and English in one recording</string>
     <string name="bilingual_recording_confirm">Use Orukeet to transcribe Czech and English together. This selects Orukeet and turns off language routing. You can switch back to your saved routes in Advanced settings.</string>

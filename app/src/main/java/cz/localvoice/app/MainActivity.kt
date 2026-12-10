@@ -58,6 +58,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -700,8 +703,7 @@ class MainActivity : ComponentActivity() {
                 Text(getString(step.detail))
                 // The checklist shows how far setup is. It is hidden once the three requirements are met.
                 if (!(modelReady && microphoneGranted && floatingReady)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val modelLabel = if (cloudSpeech != null) R.string.cloud_transcription
-                        else if (config.routingEnabled) R.string.routing_title else R.string.active_model
+                    val modelLabel = if (cloudSpeech != null) R.string.cloud_transcription else R.string.active_model
                     Status(getString(modelLabel), R.drawable.ic_models, modelReady, R.string.check_done, R.string.check_needed)
                     Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted,
                         R.string.check_done, R.string.check_needed)
@@ -1376,14 +1378,16 @@ class MainActivity : ComponentActivity() {
                 } }
                 // Lazy items stack their children without spacing, so the controls share one spaced column.
                 item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Chips wrap at large font sizes; their 48 dp touch targets already separate the rows.
-                    if (browserRole == ModelRole.ASR || browserRole == ModelRole.SEMANTIC) FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(ModelRole.ASR, ModelRole.SEMANTIC).forEach { role ->
-                            CatalogChip(roleName(role), roleIcon(role), browserRole == role) {
-                                browserRole = role
-                                message = null
+                    // The two catalogs share one row; long labels wrap inside their half.
+                    if (browserRole == ModelRole.ASR || browserRole == ModelRole.SEMANTIC) {
+                        val roles = listOf(ModelRole.ASR, ModelRole.SEMANTIC)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            roles.forEachIndexed { index, role ->
+                                SegmentedButton(browserRole == role, onClick = {
+                                    browserRole = role
+                                    message = null
+                                }, shape = SegmentedButtonDefaults.itemShape(index, roles.size),
+                                    icon = { SpeakIcon(roleIcon(role)) }) { Text(roleName(role)) }
                             }
                         }
                     }

@@ -49,10 +49,10 @@
     <string name="change_model">Změnit model pro přepis</string>
     <string name="change_default_speech_model">Změnit výchozí model pro přepis</string>
     <string name="review_permissions">Zkontrolovat oprávnění</string>
-    <string name="mode_live">Text se zobrazuje během mluvení. Při nahrazení označeného textu se výsledek zobrazí po dokončení nahrávání.</string>
+    <string name="mode_live">Text se zobrazuje během mluvení.</string>
     <string name="mode_orukeet_preview">Orukeet zobrazuje náhled po částech už během nahrávání. Celý přepis dokončí po nahrávání, včetně nahrazení označeného textu.</string>
     <string name="mode_phrase_preview">Náhled frází během nahrávání</string>
-    <string name="mode_routing_live">Po rozpoznání jazyka zobrazí podporované modely text průběžně nebo po frázích. Pokud je v poli označený text, zrušte výběr, aby se náhled zobrazil.</string>
+    <string name="mode_routing_live">Text se zobrazuje během mluvení, pokud má rozpoznaný jazyk model s živým přepisem.</string>
     <string name="mode_live_off">Text se zobrazí po dokončení nahrávání. Průběžný náhled textu je vypnutý.</string>
     <string name="mode_batch">Text se zobrazí po dokončení nahrávání.</string>
     <string name="browse_live_models">Zobrazit modely s průběžným přepisem</string>
@@ -70,7 +70,7 @@
     <string name="live_preview_unsupported">Vybraný model přepisuje až po dokončení nahrávání, proto průběžný text nezobrazuje.</string>
     <string name="live_preview_route_needed">V pokročilém nastavení přiřaďte jazyku model, který umí přepisovat už během nahrávání.</string>
     <string name="routing_title">Výběr modelu podle jazyka</string>
-    <string name="routing_mode">Automatický výběr nainstalovaného modelu</string>
+    <string name="routing_mode">Model se vybírá podle jazyka</string>
     <string name="routing_help">Výběr podle jazyka použije jeden model pro celou nahrávku. Při ukončení může aplikace znovu určit jazyk a upravit průběžný přepis.</string>
     <string name="bilingual_recording">Čeština a angličtina v jedné nahrávce</string>
     <string name="bilingual_recording_confirm">Orukeet přepíše češtinu a angličtinu společně. Tímto vyberete Orukeet a vypnete výběr modelu podle jazyka. K uloženým přiřazením se můžete vrátit v pokročilém nastavení.</string>
