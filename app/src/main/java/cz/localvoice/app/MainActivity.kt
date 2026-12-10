@@ -97,6 +97,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -1390,7 +1391,11 @@ class MainActivity : ComponentActivity() {
                                     browserRole = role
                                     message = null
                                 }, shape = SegmentedButtonDefaults.itemShape(index, roles.size), modifier = Modifier.fillMaxHeight(),
-                                    icon = { SpeakIcon(roleIcon(role)) }) { Text(roleName(role)) }
+                                    // The fill marks the selected half; icons left too little room for the labels.
+                                    icon = {}) {
+                                    // The inset keeps a label that fills its half off the divider; longer labels wrap.
+                                    Text(roleName(role), Modifier.padding(horizontal = 4.dp), textAlign = TextAlign.Center)
+                                }
                             }
                         }
                     }
