@@ -16,8 +16,8 @@ title, short description and full description. They fit Play's limits of
 30, 80 and 4,000 characters. Every claim matches the README and the measured
 results in [QA](../docs/QA.md).
 
-`screenshots/en` holds five English phone screenshots from the release
-candidate on a Huawei YAL-L21: the floating microphone over Gboard on the
+`screenshots/en` holds five English phone screenshots from a debug build of
+the Preview 133 source on a Huawei YAL-L21: the floating microphone over Gboard on the
 app's own placement screen, the dashboard, both model catalogs and
 Appearance. They show only Selia Speak screens and no personal data. The
 script below removes the status bar and widens each image with its own edge
