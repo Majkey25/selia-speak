@@ -31,4 +31,17 @@ pwsh -NoProfile -File scripts/crop-store-screenshot.ps1 -Source raw.png -Destina
 emulator with a fresh install (one speech model, routing off) and the app
 language set to Czech. Crop those with `-Top 130`.
 
-A 1024 by 500 feature graphic is still missing.
+`feature-graphic-en.png` and `feature-graphic-cs.png` are the 1024 by 500
+feature graphics, 24-bit PNG without alpha. Both are rendered from
+[feature-graphic.html](feature-graphic.html), which crops the first
+screenshot of each language. Regenerate from the `store` folder with Chrome:
+
+```powershell
+$chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+$page = "file:///$((Resolve-Path feature-graphic.html).Path -replace '\\', '/')"
+& $chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 --window-size=1024,500 --virtual-time-budget=5000 "--screenshot=$PWD\feature-graphic-en.png" "${page}?lang=en"
+& $chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 --window-size=1024,500 --virtual-time-budget=5000 "--screenshot=$PWD\feature-graphic-cs.png" "${page}?lang=cs"
+```
+
+The page loads the Manrope font from Google Fonts, so rendering needs a
+network connection.
