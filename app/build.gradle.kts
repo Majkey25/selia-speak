@@ -30,7 +30,7 @@ android {
         versionName = "0.1.0-preview.134"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a")
         }
         externalNativeBuild.cmake.arguments += "-DSELIA_SHERPA_AAR=${sherpaAar.asFile.invariantSeparatorsPath}"
     }
@@ -43,6 +43,12 @@ android {
     }
 
     buildTypes {
+        // Phones are arm64. Debug builds also run on x86_64 emulators; release APKs leave those libraries out.
+        debug {
+            ndk {
+                abiFilters += listOf("x86_64")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

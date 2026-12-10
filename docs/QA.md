@@ -14654,3 +14654,17 @@ cleanup models were not measured this way and still show "not measured".
 adb -s DEVICE shell am instrument -w -e memoryModel MODEL_ID -e class cz.localvoice.app.ModelMemoryInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 adb -s DEVICE logcat -d -s SeliaSpeakMemory:I
 ```
+
+## Release APK without x86_64 libraries
+
+Preview 134's release APK was 72,966,846 bytes and carried both arm64-v8a
+and x86_64 native libraries. The x86_64 copies of LiteRT-LM, ONNX Runtime
+and sherpa-onnx took about 22 MB compressed and serve only emulators. Release
+builds now package arm64-v8a only; debug builds keep x86_64 for emulators.
+The unsigned release APK fell to 51,200,510 bytes, 30% smaller. Its five
+arm64 libraries have the same SHA-256 as those in the published Preview 134.
+Signed with the debug key and installed over the debug build on the Huawei,
+the release build launched, reported `primaryCpuAbi=arm64-v8a` and showed
+Ready to dictate. The debug test APK cannot instrument a release build
+because internal names differ by variant, so the dictation test ran on the
+debug build.

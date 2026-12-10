@@ -10,7 +10,8 @@ Speech recognition also passed on an Android 9 emulator. Speech through the
 floating microphone on Android 11 and later, TalkBack, OEM keyboards and
 unplugged battery use remain unverified; see [QA](docs/QA.md).
 
-Android 9 or later, with an arm64 phone or x86_64 emulator. Application ID:
+Android 9 or later on an arm64 phone. Release APKs contain only arm64 libraries;
+debug builds also run on x86_64 emulators. Application ID:
 `com.majkeylab.seliaspeak`. English and Czech UI follows the device language.
 Speech languages are independent of interface language.
 
