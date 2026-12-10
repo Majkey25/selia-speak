@@ -14681,3 +14681,56 @@ phone, and spoken order and gesture operation remain untested. The earlier
 label dump still applies: no clickable control lacks a spoken label. TalkBack
 was turned off and Selia Speak was the only enabled and bound service
 afterwards.
+
+## R8 shrinking for release APKs
+
+Release builds now run R8. Native code in sherpa-onnx and LiteRT-LM reads
+fields and calls methods by name, and neither library ships keep rules, so
+both packages are kept whole. App classes are kept too, so release stack
+traces stay readable. R8 shrinks the remaining libraries. The unsigned
+release APK fell from 51,200,514 to 27,890,447 bytes. Its dex code fell
+from 28,642,988 bytes in three files to 5,337,248 bytes in one.
+
+On the Huawei YAL-L21 a release build with R8 and an otherwise identical
+build without it were both signed with the debug key. Each had a discarded
+warm-up launch and then 16 cold launches in two alternating rounds, with
+`am force-stop` before each `am start -W`.
+
+| Build | Median TotalTime | Range |
+| --- | ---: | ---: |
+| Without R8 | 459 ms | 452 to 518 ms |
+| With R8 | 322 ms | 315 to 346 ms |
+
+The test APK cannot instrument a build that R8 has shrunk, because R8
+removes Kotlin standard library methods that only the tests call. A
+verification build with the same keep rules plus whole Kotlin, kotlinx,
+AndroidX and org.json packages passed the native checks on the Huawei:
+streaming Zipformer, Parakeet in Czech and English, VoxLingua routing, live
+dictation with local cleanup, and all nine Gemma 4 E2B correction cases.
+Five model-free UI and storage classes passed 22 tests. Seven
+`DashboardInstrumentedTest` cases fail on this phone with or without R8,
+because language routing is on and the dashboard offers "Change default
+speech model" instead of the button those tests look for. They pass on the
+clean emulators in CI.
+
+The shipped configuration, signed with the debug key, opened the
+dashboard, the model catalog and the practice field. A recording started,
+showed Cancel and Stop, stopped and returned the floating microphone to
+ready with the field unchanged. Logcat showed no crash. The original debug
+APKs, settings and files were restored, and the Selia Speak service was
+bound again.
+
+## Model-free instrumented tests in CI
+
+On fresh Android 9 and Android 16 emulators the whole instrumented suite ran
+205 tests: 24 passed, 175 opt-in probes were skipped and 6 failed because
+they need downloaded models or the phone's speaker. CI now runs the six
+classes that pass without models on API 28 and API 36:
+`CloudSettingsInstrumentedTest`, `DashboardInstrumentedTest`,
+`DictationPowerInstrumentedTest`, `FieldInsertionInstrumentedTest`,
+`LocalPipelineInstrumentedTest` and `SemanticTextInstrumentedTest`. Locally
+they passed 46 of 46 in 81 s on Android 9. On Android 16 the four
+`FieldInsertionInstrumentedTest` cases first failed because a System UI
+"not responding" dialog from the slow software-rendered emulator held focus.
+With the dialog closed they passed twice, so the CI job closes system
+dialogs before running the tests.
