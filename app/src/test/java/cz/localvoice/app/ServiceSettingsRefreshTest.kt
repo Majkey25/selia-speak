@@ -253,6 +253,49 @@ class ServiceSettingsRefreshTest {
             idle()
             assertTrue(mic.performClick())
             assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
+            assertTrue(ServiceConnection.dictating.value)
+        } finally {
+            ServiceConnection.updatePreparingCleanup(null)
+            controller.destroy()
+        }
+        assertFalse(ServiceConnection.dictating.value)
+    }
+
+    @Test
+    fun routedDictationIgnoresADefaultModelThatRoutingCannotReachDuringCleanupPreparation() {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val whisper = requireNotNull(ModelCatalog.byId("whisper-base-int8"))
+        val gemma = requireNotNull(ModelCatalog.byId(ModelCatalog.GEMMA_E2B_MODEL_ID))
+        listOf(english, orukeet, whisper).forEach(::markInstalled)
+        markInstalled(requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID)))
+        val config = SpeakConfig(activeModelId = orukeet.id, enabled = true, livePreview = false, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to orukeet.id),
+            routingFallbackModelId = whisper.id, routingAutomaticFallback = true)
+        SpeakSettings.save(context, config)
+        UserSettings.acceptAccessibilityDisclosure(context)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        shadowOf(service.getSystemService(ActivityManager::class.java)).setMemoryInfo(ActivityManager.MemoryInfo().apply {
+            totalMem = 5_765_952L * 1_024
+        })
+        shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
+        ServiceConnection.updatePreparingCleanup(gemma)
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            val mic = requireNotNull(bubble(service))
+            // A Czech route to Orukeet can load it beside Gemma.
+            assertTrue(mic.performClick())
+            assertEquals(context.getString(R.string.dictation_cleanup_preparing), ShadowToast.getTextOfLatestToast())
+            assertEquals(context.getString(R.string.dictation_start), mic.contentDescription)
+
+            // Orukeet as the default model alone is unreachable while routing is on.
+            SpeakSettings.save(context, config.copy(routes = mapOf("en" to english.id)))
+            idle()
+            assertTrue(mic.performClick())
+            assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
         } finally {
             ServiceConnection.updatePreparingCleanup(null)
             controller.destroy()

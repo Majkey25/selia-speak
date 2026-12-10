@@ -348,9 +348,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         val preparingCleanup = ServiceConnection.preparingCleanup.value
         if (transcription == null && preparingCleanup != null) {
             val memory = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo)
+            // Routing reaches only installed routes and, when enabled, the automatic fallback.
             val speech = if (config.routingEnabled) {
-                listOfNotNull(selected, SpeakSettings.automaticFallbackModel(config)) +
-                    config.routes.values.mapNotNull(ModelCatalog::byId)
+                val fallback = SpeakSettings.automaticFallbackModel(config)
+                    ?.takeIf { config.routingAutomaticFallback || config.routingFallbackOnLanguageChange }
+                (config.routes.values.mapNotNull(ModelCatalog::byId) + listOfNotNull(fallback)).filter(repository::isInstalled)
             } else listOfNotNull(selected)
             if (speech.any { !ModelCatalog.allowsLiveCleanup(it, preparingCleanup, memory.totalMem) }) {
                 toast(getString(R.string.dictation_cleanup_preparing))
@@ -385,6 +387,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             running.formatterInputForTest = nextFormatterInputForTest.getAndSet(null)
         }
         session = running
+        ServiceConnection.updateDictating(true)
         hideUndo(clearSnapshot = true)
         try {
             if ((previewNeeded || orukeetPreview) && config.semanticEnabled && cleanup == null) startLiveCleanup(running)
@@ -704,6 +707,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (session === running && editing !== cleanupDrain) editing?.join()
                 if (session === running) {
                     session = null
+                    ServiceConnection.updateDictating(false)
                     if (committed) {
                         setState(State.READY)
                         showUndo()
@@ -1161,6 +1165,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val liveCleanup = running?.cleanup?.worker
         val processing = processingJob
         session = null
+        ServiceConnection.updateDictating(false)
         if (running?.keepOriginal != null) hideRawBubble()
         val captureRelease = capture.cancel()
         running?.input?.close()
