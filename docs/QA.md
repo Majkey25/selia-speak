@@ -14668,3 +14668,16 @@ the release build launched, reported `primaryCpuAbi=arm64-v8a` and showed
 Ready to dictate. The debug test APK cannot instrument a release build
 because internal names differ by variant, so the dictation test ran on the
 debug build.
+
+## TalkBack attempt on Huawei
+
+On 10 December TalkBack 17.1 was enabled next to the Selia Speak service on
+the Huawei YAL-L21. The first injected right swipe placed accessibility focus
+on the dashboard's "Ready to dictate" heading, the first item in reading
+order. The next ten `adb shell input swipe` gestures, at 120, 250 and 400 ms,
+did not move focus. Huawei also showed a persistent "You're in TalkBack mode"
+banner. Injected gestures are therefore not a reliable TalkBack driver on this
+phone, and spoken order and gesture operation remain untested. The earlier
+label dump still applies: no clickable control lacks a spoken label. TalkBack
+was turned off and Selia Speak was the only enabled and bound service
+afterwards.
