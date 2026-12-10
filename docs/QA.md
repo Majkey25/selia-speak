@@ -14581,3 +14581,21 @@ showed the microphone indicator and the bubble switched to Stop and Cancel.
 Stop released the capture and the field stayed empty. The emulator's host
 microphone carried no speech, so recognition through the bubble on Android
 16 remains unverified.
+
+## Labels and large text on Huawei, 10 December
+
+On the Huawei YAL-L21 with Android 10, accessibility dumps of the
+dashboard, both model catalogs and the expanded catalog filters listed no
+clickable or toggleable control without text or a description on itself or
+a descendant. The floating microphone, Cancel, Undo, original transcript and
+resize controls each set a description in `VoiceAccessibilityService`.
+This checks labels only. Spoken TalkBack order and gestures remain untested.
+
+At a font scale of 1.3 the dashboard, setup checklist, catalog filters and
+cleanup card wrapped without clipping. "Speech recognition" wrapped to two
+lines in the catalog tabs. The row now uses its tallest label's height, so
+both halves stay equal.
+
+`uiautomator dump` on this phone set `enabled_accessibility_services` to
+null and `accessibility_enabled` to 0. Re-enable the service afterwards and
+check that `dumpsys accessibility` lists it as bound.
