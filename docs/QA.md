@@ -14734,3 +14734,14 @@ they passed 46 of 46 in 81 s on Android 9. On Android 16 the four
 "not responding" dialog from the slow software-rendered emulator held focus.
 With the dialog closed they passed twice, so the CI job closes system
 dialogs before running the tests.
+
+## No network traffic from the Preview 136 build
+
+The Preview 136 release APK, R8 included, was signed with the debug key and
+installed over the Huawei's existing models. Wi-Fi was on with a validated
+default network. After `dumpsys netstats --poll`, the app UID's Wi-Fi totals
+stayed at 5,602,888,765 received and 59,632,321 sent bytes, the history
+from earlier model downloads, across about four minutes of use: the
+dashboard, two recordings in the practice field with language routing on,
+and both model catalog tabs. Logcat showed no crash. Wi-Fi, Test mode, the
+original APKs and the Selia Speak service were restored afterwards.
