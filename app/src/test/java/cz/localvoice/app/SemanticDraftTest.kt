@@ -360,6 +360,15 @@ class SemanticDraftTest {
         // Cleanup may change the case and punctuation of a spoken repetition without making it an echo.
         assertEquals("Thanks. Thanks. See you at eight.", SemanticDraft.edit("Thanks.", "thanks, see you at eight.", "en",
             previousInputChunk = "Thanks. ") { """{"op":"append","text":"Thanks. See you at eight."}""" })
+        assertEquals("Thanks. Thanks. Thanks for helping.", SemanticDraft.edit("Thanks.", "thanks thanks for helping", "en",
+            previousInputChunk = "Thanks. ") { """{"op":"append","text":"Thanks. Thanks for helping."}""" })
+        // A tail that only begins or ends a longer word is not an echo.
+        assertEquals("go going home", SemanticDraft.edit("go", "going home", "en", previousInputChunk = "go ") {
+            """{"op":"append","text":"going home"}"""
+        })
+        assertEquals("ring it was during", SemanticDraft.edit("ring", "it was during", "en", previousInputChunk = "ring ") {
+            """{"op":"append","text":"it was during"}"""
+        })
         // A response that only echoes the tail drops the new speech and asks for review.
         var shortened = false
         assertEquals(previous, SemanticDraft.edit(previous, "Pick us up at ate in the morning.", "en",

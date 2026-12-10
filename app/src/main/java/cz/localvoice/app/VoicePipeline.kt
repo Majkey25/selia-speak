@@ -388,21 +388,36 @@ object SemanticDraft {
         val first = parseResponse(generate(editRequest.json)).let { fields ->
             val tail = previousDraft.substring(editRequest.tailStart).trim()
             val text = fields.getValue("text")
-            val tailWords = transcriptWord.findAll(tail).map { it.value.lowercase(Locale.ROOT) }.toList()
-            // Words compare without case or punctuation, so cleanup cannot hide a spoken repetition of the tail.
-            fun repeatsTail(passage: String, atEnd: Boolean): Boolean {
-                val words = transcriptWord.findAll(passage).map { it.value.lowercase(Locale.ROOT) }.toList()
-                return tailWords.isNotEmpty() && (if (atEnd) words.takeLast(tailWords.size) else words.take(tailWords.size)) == tailWords
+            fun words(passage: String) = transcriptWord.findAll(passage).map { it.value.lowercase(Locale.ROOT) }.toList()
+            val tailWords = words(tail)
+            // Consecutive copies of the tail at one edge, without case or punctuation, so cleanup cannot hide a
+            // repetition the speaker said.
+            fun tailCopies(passage: String, atEnd: Boolean): Int {
+                val all = words(passage).let { if (atEnd) it.asReversed() else it }
+                val unit = if (atEnd) tailWords.asReversed() else tailWords
+                var copies = 0
+                while (unit.isNotEmpty() && all.size >= (copies + 1) * unit.size &&
+                    all.subList(copies * unit.size, (copies + 1) * unit.size) == unit) copies++
+                return copies
+            }
+            // A response copies the tail only beyond the copies in the speech. Outside chunks that split a word,
+            // the tail must also end at a word boundary, so "go" never cuts "going".
+            fun echoes(atEnd: Boolean): Boolean {
+                val body = if (atEnd) text.trimEnd() else text.trimStart()
+                if (!(if (atEnd) body.endsWith(tail) else body.startsWith(tail))) return false
+                if (contiguousChunk) {
+                    val speech = if (atEnd) spokenInput.trimEnd() else spokenInput.trimStart()
+                    return !(if (atEnd) speech.endsWith(tail) else speech.startsWith(tail))
+                }
+                val next = if (atEnd) body.getOrNull(body.length - tail.length - 1) else body.getOrNull(tail.length)
+                return next?.isLetterOrDigit() != true && tailCopies(text, atEnd) > tailCopies(spokenInput, atEnd)
             }
             // An automatic continuation that repeats the visible draft around the new section would insert it twice.
-            // When the speech itself repeats the tail, only a second copy in the response is an echo.
             val section = when {
                 previousInputChunk == null || tail.isEmpty() || fields["op"] != "append" -> null
-                text.trimStart().startsWith(tail) -> text.trimStart().removePrefix(tail).trimStart()
-                    .takeIf { !repeatsTail(spokenInput, atEnd = false) || repeatsTail(it, atEnd = false) }
-                text.trimEnd().endsWith(tail) ->
-                    (text.trimEnd().removeSuffix(tail).trimEnd() + spokenInput.takeLastWhile { it.isWhitespace() })
-                        .takeIf { !repeatsTail(spokenInput, atEnd = true) || repeatsTail(it, atEnd = true) }
+                echoes(atEnd = false) -> text.trimStart().removePrefix(tail).trimStart()
+                echoes(atEnd = true) ->
+                    text.trimEnd().removeSuffix(tail).trimEnd() + spokenInput.takeLastWhile { it.isWhitespace() }
                 else -> null
             }
             if (section == null) fields else fields + ("text" to section)
