@@ -97,7 +97,7 @@ Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
 APK with the local preview signing script, and publish a GitHub pre-release
 `v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Set `versionCode` and
 `versionName` in `app/build.gradle.kts` to the preview number first. Latest
-published: [Preview 135](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.135) (2026-12-10).
+published: [Preview 136](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.136) (2026-12-10).
 
 Device testing uses the connected Huawei. Start the emulator only when a
 check truly needs it, and stop it afterwards.
@@ -156,6 +156,7 @@ check truly needs it, and stop it afterwards.
 * 2026-12-10: Preview 135 prepared: measured memory on cards, model names without INT8 or Quantized, "Word error rate" spelled out, and release APKs with arm64 libraries only (73.0 to 51.2 MB, libraries byte-identical). R8 shrinking was considered and deferred: native code needs keep rules and the debug test APK cannot instrument a release build for verification.
 * 2026-12-10: added English and Czech 1024x500 Play feature graphics rendered from `store/feature-graphic.html`. CI now runs the six model-free instrumented test classes on Android 9 and Android 16 emulators; locally they passed 46/46 on both after a System UI dialog was closed on Android 16. The local emulators were deleted afterwards.
 * 2026-12-10: [R8 now shrinks release APKs](docs/QA.md#r8-shrinking-for-release-apks): 51.2 to 27.9 MB, and Huawei cold start from a 459 to a 322 ms median over 16 launches each. Native paths passed on an instrumentable R8 build; the shipped configuration passed a dashboard, catalog and practice-field recording check without crashes. The handset was restored.
+* 2026-12-10: Preview 136 published (27.9 MB, R8, catalog tab labels clear of the divider) after CI passed verify and both emulator jobs; the downloaded APK matched its checksum. With Wi-Fi validated, the Preview 136 build sent and received [zero bytes](docs/QA.md#no-network-traffic-from-the-preview-136-build) across two recordings and both catalogs. Cleanup model cards now show [measured memory](docs/QA.md#memory-each-cleanup-model-adds-on-huawei): about 3.3 GB for Gemma 4 E2B and Qwen3 1.7B and 2.5 GB for Qwen3 0.6B. CI device jobs got their own dependency cache after Maven Central rate-limited two runs.
 
 ## Frozen Czech and English acceptance comparison
 
