@@ -2,6 +2,7 @@ package cz.localvoice.app
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Rect
@@ -221,23 +222,49 @@ class ServiceSettingsRefreshTest {
     }
 
     @Test
+    fun directDictationIgnoresSavedRoutesDuringCleanupPreparation() {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val gemma = requireNotNull(ModelCatalog.byId(ModelCatalog.GEMMA_E2B_MODEL_ID))
+        markInstalled(orukeet)
+        markInstalled(english)
+        val config = SpeakConfig(activeModelId = orukeet.id, enabled = true, livePreview = false,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("cs" to orukeet.id),
+            routingFallbackModelId = orukeet.id)
+        SpeakSettings.save(context, config)
+        UserSettings.acceptAccessibilityDisclosure(context)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        shadowOf(service.getSystemService(ActivityManager::class.java)).setMemoryInfo(ActivityManager.MemoryInfo().apply {
+            totalMem = 5_765_952L * 1_024
+        })
+        shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
+        ServiceConnection.updatePreparingCleanup(gemma)
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            val mic = requireNotNull(bubble(service))
+            assertTrue(mic.performClick())
+            assertEquals(context.getString(R.string.dictation_cleanup_preparing), ShadowToast.getTextOfLatestToast())
+            assertEquals(context.getString(R.string.dictation_start), mic.contentDescription)
+
+            SpeakSettings.save(context, config.copy(activeModelId = english.id, language = "en"))
+            idle()
+            assertTrue(mic.performClick())
+            assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
+        } finally {
+            ServiceConnection.updatePreparingCleanup(null)
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun failedOrukeetPreparationStopsCaptureAndAllowsRetryAfterTheRecorderReleases() {
         val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
-        val repository = ModelRepository(context)
-        val directory = repository.directory(model)
-        assertTrue(directory.mkdirs())
-        val ready = File(directory, "ready")
-        val stamp = model.files.joinToString("\n", prefix = "${model.id}\n") {
-            "${it.name}:${it.size}:${it.sha256}"
-        }
         // Only startup's installed-size check runs. The ready marker disappears before verification.
-        for (file in model.files) {
-            FileChannel.open(repository.file(model, file.name).toPath(),
-                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SPARSE).use {
-                it.position(file.size - 1).write(ByteBuffer.wrap(byteArrayOf(0)))
-            }
-        }
-        ready.writeText(stamp, Charsets.US_ASCII)
+        val ready = markInstalled(model)
+        val stamp = ready.readText(Charsets.US_ASCII)
         SpeakSettings.save(context, SpeakConfig(activeModelId = model.id, enabled = true))
         UserSettings.acceptAccessibilityDisclosure(context)
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
@@ -312,6 +339,22 @@ class ServiceSettingsRefreshTest {
             controller.destroy()
             ShadowAudioRecord.clearSource()
         }
+    }
+
+    private fun markInstalled(model: ModelSpec): File {
+        val repository = ModelRepository(context)
+        val directory = repository.directory(model)
+        assertTrue(directory.mkdirs())
+        for (file in model.files) {
+            FileChannel.open(repository.file(model, file.name).toPath(),
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SPARSE).use {
+                it.position(file.size - 1).write(ByteBuffer.wrap(byteArrayOf(0)))
+            }
+        }
+        val stamp = model.files.joinToString("\n", prefix = "${model.id}\n") {
+            "${it.name}:${it.size}:${it.sha256}"
+        }
+        return File(directory, "ready").also { it.writeText(stamp, Charsets.US_ASCII) }
     }
 
     private fun awaitMain(condition: () -> Boolean) {

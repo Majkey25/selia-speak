@@ -321,7 +321,10 @@ class SpeechGate(
         private var frames = SpeechFrames(frameSize)
         private var size = 0
         private var bufferStart = 0
+        private var consumed = 0
         private var shortPhrase: FloatArray? = null
+        var lastSpan: IntRange? = null
+            private set
         val hasSpeech: Boolean get() = frames.speechStart >= 0
 
         // A prebuffered language window can already contain speech after the first pause.
@@ -348,8 +351,11 @@ class SpeechGate(
             val end = frames.lastActiveEnd
             if (size - end < pause && size - start < maximum) return null
             val padding = paddingSamples(sampleRate, frames.quietOnset)
-            var skip = (start - padding).coerceAtLeast(bufferStart) - bufferStart
-            val phrase = FloatArray(minOf(size, end + padding) - bufferStart - skip)
+            val phraseStart = (start - padding).coerceAtLeast(bufferStart)
+            val phraseEnd = minOf(size, end + padding)
+            val span = consumed + phraseStart until consumed + phraseEnd
+            var skip = phraseStart - bufferStart
+            val phrase = FloatArray(phraseEnd - phraseStart)
             var offset = 0
             for (pending in chunks) {
                 val from = minOf(skip, pending.size)
@@ -361,10 +367,12 @@ class SpeechGate(
             }
             chunks.clear()
             frames = SpeechFrames(frameSize)
+            consumed += size
             size = 0
             bufferStart = 0
             val previous = shortPhrase
             shortPhrase = null
+            lastSpan = span.takeIf { previous == null && end - start >= minimum }
             if (previous != null) return previous + phrase
             if (end - start >= minimum) return phrase
             shortPhrase = phrase

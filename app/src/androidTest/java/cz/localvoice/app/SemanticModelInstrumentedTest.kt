@@ -1800,15 +1800,19 @@ class SemanticModelInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = requireNotNull(ModelCatalog.byId(arguments.getString("semanticModel") ?: "qwen3-17b-editing"))
         val config = SemanticEngine.draftConversationConfigFor(model)
+        val repeatShortEdit = arguments.getString("cleanupRepeatShortEdit") == "true"
         val contextLimit = arguments.getString("cleanupContextWindow")?.toInt()?.also {
             require(it == 2_048 || it == 4_096) { "Expected a 2048- or 4096-token cleanup context window" }
         }
-        val cache = contextLimit?.let { limit ->
+        val repository = ModelRepository(context)
+        val cache = if (repeatShortEdit) {
+            require(contextLimit == null && ExperimentalFlags.enableBenchmark)
+            checkNotNull(repository.semanticCacheDirectory(model)).path
+        } else contextLimit?.let { limit ->
             File(context.cacheDir, "qa-cleanup-context/${model.id}-$limit").apply {
                 check(isDirectory || mkdirs()) { "Could not create independent context test cache" }
             }.path
         } ?: context.cacheDir.path
-        val repository = ModelRepository(context)
         val verifyStarted = SystemClock.elapsedRealtime()
         assertTrue(repository.verify(model))
         val verifyMs = SystemClock.elapsedRealtime() - verifyStarted
@@ -1856,6 +1860,14 @@ class SemanticModelInstrumentedTest {
                         conversation.logBenchmark("$label case=$name mode=$mode")
                         SemanticDraft.apply(request, result)
                     }
+                }
+                if (repeatShortEdit) {
+                    val request = SemanticDraft.request("", "Tell him I will be late. Actually, never mind. Just say OK.", "en")
+                    val first = edit("en_utterance_reset", request, "first") { engine.createConversation(config) }
+                    val second = edit("en_utterance_reset", request, "repeat") { engine.createConversation(config) }
+                    assertEquals(first, second)
+                    assertTrue(first.wordsOnly() in setOf("ok", "okay"))
+                    return@engineUse
                 }
                 data class Trial(val name: String, val request: SemanticDraftRequest, val expected: String)
                 val trials = listOf(

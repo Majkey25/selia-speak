@@ -2674,6 +2674,67 @@ class SpeechModelBenchmarkInstrumentedTest {
     }
 
     @Test
+    fun diagnosesMissingFinalTextOnPairedMicrophoneInput() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("pairedMicrophoneFinal") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = context.getSystemService(AudioManager::class.java)
+        check(!manager.isStreamMute(AudioManager.STREAM_MUSIC) && manager.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+        val (english, czech) = loadPinnedShortBilingualPairs(File(context.filesDir, "short-full-routing")).first()
+        val gap = FloatArray(AudioCapture.SAMPLE_RATE)
+        val inputs = listOf(
+            Triple("en", english.samples, english.reference),
+            Triple("cs", czech.samples, czech.reference),
+            Triple("en_cs", english.samples + czech.samples, english.reference + czech.reference),
+            Triple("cs_en", czech.samples + gap + english.samples, czech.reference + english.reference),
+        )
+        val captures = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            inputs.map { (_, playback, _) -> recordPublicFixture(context, playback) }
+        }
+        val zipformer = "zipformer-en-streaming"
+        val orukeet = ModelCatalog.ORUKEET_MODEL_ID
+        val routing = SpeakConfig(activeModelId = zipformer, language = "en", livePreview = true,
+            routingEnabled = true, detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID,
+            routes = mapOf("en" to zipformer, "cs" to ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID),
+            routingAutomaticFallback = false, routingFallbackModelId = orukeet, routingFallbackOnLanguageChange = true)
+        val direct = routing.copy(activeModelId = orukeet, language = null, routingEnabled = false)
+        val recognition = DictationRecognition(context)
+        val repository = ModelRepository(context)
+        val gate = SpeechGate()
+        DictationModelFiles({ repository.acquireVerified(it, invalidateOnMismatch = false) }).use { files ->
+            for ((index, input) in inputs.withIndex()) {
+                val (name, playback, reference) = input
+                val digital = publicFixturePcm16(playback).normalizedPcm16()
+                for ((source, pcm) in listOf("digital" to digital, "microphone" to captures[index])) {
+                    val fields = "case=$name source=$source samples=${pcm.size} ref_words=${reference.size}"
+                    val ordinary = gate.findCapturedSpeechRange(pcm)
+                    val bounds = ordinary ?: recoverQuietSpeech(context, pcm)
+                    if (bounds == null) {
+                        Log.i(TAG, "paired_microphone_input $fields gate=rejected peak=${pcm.maxOfOrNull(::abs)}")
+                        continue
+                    }
+                    Log.i(TAG, "paired_microphone_input $fields gate=${if (ordinary != null) "ordinary" else "quiet"} " +
+                        "span=${bounds.audio} peak=${pcm.maxOfOrNull(::abs)}")
+                    for ((mode, settings) in listOf("routed" to routing, "direct" to direct)) {
+                        try {
+                            val result = recognition.finish(settings, preview = null, overflow = false, pcm.copyOf(),
+                                bounds, verifyModel = { files.verify(it) }, retireLiveCleanup = {})
+                            val words = checkNotNull(result.result).text.normalizedWords()
+                            Log.i(TAG, "paired_microphone_final $fields mode=$mode model=${result.choice.model.id} " +
+                                "language=${result.choice.language} edits=${align(reference, words).total} " +
+                                "words=${words.size} text=${words.joinToString(" ")}")
+                        } catch (error: MissingLanguageRouteException) {
+                            check(mode == "routed" && error.configuredModelId == null)
+                            Log.i(TAG, "paired_microphone_final $fields mode=$mode refused=${error.detectedLanguage}")
+                        }
+                    }
+                }
+            }
+        }
+        Log.i(TAG, "paired_microphone_done clips=${inputs.size}")
+    }
+
+    @Test
     fun comparesOrukeetGainOnIdenticalMicrophoneSamples() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetMicrophoneGain") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

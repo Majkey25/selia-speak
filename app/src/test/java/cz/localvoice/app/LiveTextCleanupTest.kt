@@ -1,5 +1,6 @@
 package cz.localvoice.app
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -85,9 +86,71 @@ class LiveTextCleanupTest {
         }
         drained.await()
         assertNull(updates.worker)
-        val final = updates.finishOrStart("Text po Stop", "cs") { async { "Čistý text" } }
-        assertSame(final, updates.worker)
-        assertEquals("Čistý text", final.await())
+        val finishClose = CompletableDeferred<Unit>()
+        val final = updates.finishOrStart("Text po Stop", "cs") { publishFinal ->
+            async {
+                val text = "Čistý text"
+                publishFinal(text)
+                finishClose.await()
+                text
+            }
+        }
+        val finishing = checkNotNull(updates.worker)
+        try {
+            assertEquals("Čistý text", final.await())
+            assertFalse(finishing.isCompleted)
+        } finally {
+            finishClose.complete(Unit)
+        }
+        finishing.join()
+    }
+
+    @Test fun finalTextIsAvailableWhileTheLiveWorkerCloses() = runBlocking<Unit> {
+        val cleanup = LiveTextCleanup()
+        val closing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val worker = async {
+            try {
+                cleanup.run({ text, _, _ -> text.uppercase() }, {})
+            } finally {
+                closing.complete(Unit)
+                release.await()
+            }
+        }
+        cleanup.worker = worker
+        val final = cleanup.finishOrStart("meet Jana", "en") { error("Reuse the live worker") }
+        try {
+            closing.await()
+            assertTrue(final.isCompleted)
+            assertEquals("MEET JANA", final.await())
+            assertFalse(worker.isCompleted)
+        } finally {
+            release.complete(Unit)
+        }
+        worker.join()
+    }
+
+    @Test fun finalTextPropagatesWorkerFailure() = runBlocking<Unit> {
+        supervisorScope {
+            val cleanup = LiveTextCleanup()
+            val failure = IllegalStateException("Could not open the model")
+            cleanup.worker = async { cleanup.run({ _, _, _ -> error("The model failed to open") }, {}, { throw failure }) }
+            val final = cleanup.finishOrStart("meet Jana", "en") { error("Reuse the live worker") }
+            assertEquals(failure.message, assertFailsWith<IllegalStateException> { final.await() }.message)
+        }
+    }
+
+    @Test fun cancellingCleanupCancelsThePendingFinalText() = runBlocking<Unit> {
+        val cleanup = LiveTextCleanup()
+        val worker = async<String> { awaitCancellation() }
+        cleanup.worker = worker
+        val final = cleanup.finishOrStart("meet Jana", "en") { error("Reuse the live worker") }
+        cleanup.cancel()
+        try {
+            assertFailsWith<CancellationException> { final.await() }
+        } finally {
+            worker.cancelAndJoin()
+        }
     }
 
     @Test fun cancellingRetirementLeavesTheWorkerForTheRestartBarrier() = runBlocking<Unit> {

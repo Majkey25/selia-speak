@@ -252,6 +252,7 @@ class LocalRecognizer internal constructor(
         verifyOrukeetPauseOpening: Boolean = true,
         onOrukeetEndingForTest: ((IntRange, OfflineRecognizerResult?) -> Unit)? = null,
         recoverParakeetEdge: Boolean = false,
+        recoverOrukeetOpeningAcrossPauses: Boolean = false,
         onEmptyOrukeetEnding: ((IntRange) -> Unit)? = null,
     ): RecognitionResult = withContext(Dispatchers.Default) {
         synchronized(lock) {
@@ -386,8 +387,9 @@ class LocalRecognizer internal constructor(
                     val retryOrukeet = isOrukeet && recoverOrukeetOmissions
                     val retryParakeet = isBilingualParakeet && range == span
                     if ((retryOrukeet || retryParakeet) && !attemptedRecovery) {
+                        val allowPrefix = range == span || recoverOrukeetOpeningAcrossPauses && range.first == span.first
                         val missing = if (retryParakeet) parakeetUntranscribedEdge(segment.size, result.timestamps)
-                            else orukeetUntranscribedEdge(segment, result, allowPrefix = range == span)
+                            else orukeetUntranscribedEdge(segment, result, allowPrefix)
                         if (missing == null && retryOrukeet && range == span && recoverOrukeetInterior && splitOrukeetAtPauses) {
                             recoverInterior(segment, result, part)?.let { repaired ->
                                 if (BuildConfig.DEBUG) onOrukeetRecoveryForTest?.invoke("interior")
@@ -425,7 +427,12 @@ class LocalRecognizer internal constructor(
                     if (BuildConfig.DEBUG) {
                         val edge = if (offset == 0) "opening" else "ending"
                         if (isBilingualParakeet) Log.d("SeliaSpeakRouting", "Parakeet recovered $edge")
-                        else onOrukeetRecoveryForTest?.invoke(edge)
+                        else {
+                            if (edge == "opening" && recoverOrukeetOpeningAcrossPauses) {
+                                Log.d("SeliaSpeakRouting", "Orukeet recovered the mixed opening")
+                            }
+                            onOrukeetRecoveryForTest?.invoke(edge)
+                        }
                     }
                 }
             }
@@ -658,7 +665,7 @@ private fun orukeetUntranscribedEdge(
     val tailStart = ((time + duration + 0.12f) * rate).roundToInt()
     val tail = tailStart until samples.size
     if (hasOrukeetEdgeActivity(samples, tail)) return tail
-    // A leading retry must not consume the retry for a later clause's suffix.
+    // Keep the retry for a later clause's suffix unless the route needs to protect its opening.
     if (!allowPrefix) return null
     // Restrict prefix recovery to a substantial omission, well beyond a slow first word.
     val first = result.timestamps.first()

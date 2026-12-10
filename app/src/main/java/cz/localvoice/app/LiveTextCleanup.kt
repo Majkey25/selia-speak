@@ -3,6 +3,7 @@ package cz.localvoice.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +44,7 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
     private var completed: Edit? = null
     private var shortenedPreview: Pair<Request, ShortenedDictation>? = null
     private var inference: Inference? = null
+    private var finalText: CompletableDeferred<String>? = null
     var worker: Deferred<String>? = null
 
     fun offer(transcript: String, language: String) = submit(transcript, language, final = false)
@@ -54,10 +56,21 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
 
     fun finish(transcript: String, language: String) = submit(transcript, language, final = true)
 
-    fun finishOrStart(transcript: String, language: String, start: () -> Deferred<String>): Deferred<String> {
-        val active = worker ?: return start().also { worker = it }
-        finish(transcript, language)
-        return active
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun finishOrStart(
+        transcript: String, language: String, start: (publishFinal: (String) -> Unit) -> Deferred<String>,
+    ): Deferred<String> {
+        val result = CompletableDeferred<String>()
+        finalText = result
+        val active = worker
+        val editing = active ?: start { result.complete(it) }.also { worker = it }
+        // A worker can hand off text while retaining ownership of native teardown.
+        editing.invokeOnCompletion { error ->
+            if (error == null) result.complete(editing.getCompleted())
+            else result.completeExceptionally(error)
+        }
+        if (active != null) finish(transcript, language)
+        return result
     }
 
     fun previewText(transcript: String, language: String): String? =
@@ -103,6 +116,7 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
         latest = null
         completed = null
         shortenedPreview = null
+        finalText?.cancel()
         pending.cancel()
         previewEnded.complete(Unit)
     }
@@ -188,6 +202,6 @@ internal class LiveTextCleanup(private val revisionWindowMs: Long = 320L) {
                 cleaned.preview(current)?.let { publish(it) }
             }
         }
-        return checkNotNull(result) { "Local cleanup returned no draft" }
+        return checkNotNull(result) { "Local cleanup returned no draft" }.also { finalText?.complete(it) }
     }
 }

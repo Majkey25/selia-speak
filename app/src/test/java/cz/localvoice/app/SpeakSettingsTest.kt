@@ -1271,10 +1271,26 @@ class SpeakSettingsTest {
         assertEquals(czech, choose(samples = overlapping, detectorFailsOnOpening = true))
         assertEquals(czech, choose(samples = overlapping, endingLanguage = "cs"))
         assertEquals(czech, choose(samples = overlapping, previewLanguage = null))
+        val lateAfterthought = opening + FloatArray(3 * rate / 5) + ending + ending.copyOf(3 * rate / 5) +
+            FloatArray(8 * rate / 5) + ending.copyOf(6 * rate / 5)
+        assertEquals(fallback, choose(samples = lateAfterthought))
+        val afterLatePause = opening + FloatArray(rate / 2) + opening.copyOf(3 * rate) +
+            FloatArray(rate) + ending
+        assertEquals(fallback, choose(samples = afterLatePause))
+        assertEquals(czech, choose(samples = afterLatePause, endingLanguage = "cs"))
+        assertEquals(czech, choose(samples = afterLatePause, isolatedOpeningLanguage = "sk"))
+        assertEquals(czech, choose(samples = afterLatePause, confirmedOpeningSpeech = false))
+        assertEquals(czech, choose(samples = afterLatePause, fallbackEnabled = false))
         assertEquals(czech, choose(samples = opening + ending + ending + ending.copyOf(rate)))
         assertEquals(czech, choose(samples = afterLongGap))
         assertEquals(czech, choose(endingLanguage = "cs"))
         assertEquals(czech, choose(endingLanguage = "sk"))
+        val continuous = opening + ending
+        assertEquals(fallback, choose(samples = continuous))
+        assertEquals(czech, choose(samples = continuous, endingLanguage = "cs"))
+        assertEquals(czech, choose(samples = continuous, isolatedOpeningLanguage = "sk"))
+        assertEquals(czech, choose(samples = continuous, confirmedSpeech = false))
+        assertEquals(czech, choose(samples = continuous, previewLanguage = null))
         assertEquals(fallback, choose(previewLanguage = null))
         assertEquals(fallback, choose(previewLanguage = null, combinedLanguage = "en"))
         assertEquals(czech, choose(previewLanguage = null, isolatedOpeningLanguage = "sk"))
@@ -1431,6 +1447,186 @@ class SpeakSettingsTest {
         assertEquals(fallback, route(live, opening = RecognitionChoice(english, null)))
         assertEquals(DictationRecognition.FinalRoute(RecognitionChoice(parakeet, null)), route(live, fallbackModel = parakeet))
         assertEquals(DictationRecognition.FinalRoute(RecognitionChoice(english, "en")), route(live, detected = "en"))
+
+    }
+
+    @Test fun matchingLiveCzechWindowSurvivesAConfirmedReturnToEnglish() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, orukeet.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, livePreview = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = orukeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val audio = FloatArray(21 * rate) { index ->
+            val level = if (index in 10 * rate until 14 * rate) 0.2f else 0.1f
+            if (index % 2 == 0) level else -level
+        }
+        val span = 10 * rate until 12 * rate
+        val evidence = ConfirmedLiveEnding("cs", span, audio.copyOfRange(span.first, span.last + 1))
+        val opening = RecognitionChoice(english, "en")
+        val speech = CapturedSpeech(audio, SpeechGate().speechRange(audio, rate))
+        val range = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
+
+        suspend fun route(
+            window: ConfirmedLiveEnding?, tailHasSpeech: Boolean = true,
+            tailLanguage: String = "en", afterLiveLanguage: String = "en",
+        ) =
+            DictationRecognition(context, confirmTailSpeech = { _, _ -> tailHasSpeech })
+                .chooseFinalRoute(config, speech, range, "en",
+                    { samples -> when (samples.size) {
+                        range.last - range.first + 1 -> "en"
+                        6 * rate -> tailLanguage
+                        else -> afterLiveLanguage
+                    } },
+                    streamingPreview = SessionRecognition(opening, null, 2 * rate, confirmedLiveEnding = window))
+
+        val fallback = DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null))
+        assertEquals(fallback, route(evidence))
+        val unchanged = DictationRecognition.FinalRoute(opening)
+        assertEquals(unchanged, route(null))
+        assertEquals(unchanged, route(evidence, tailHasSpeech = false))
+        assertEquals(unchanged, route(evidence, tailLanguage = "sk"))
+        val altered = evidence.samples.copyOf().also { it[0] = 0f }
+        assertEquals(unchanged, route(evidence.copy(samples = altered)))
+        val overlap = 10 * rate until 16 * rate
+        val overlapping = ConfirmedLiveEnding("cs", overlap, audio.copyOfRange(overlap.first, overlap.last + 1))
+        assertEquals(fallback, route(overlapping))
+        assertEquals(unchanged, route(overlapping, afterLiveLanguage = "cs"))
+    }
+
+    @Test fun confirmedContinuousChangeSurvivesAnUnconfiguredEndingLabel() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english.id, czech, orukeet.id).forEach(::markModelInstalled)
+        val config = SpeakConfig(activeModelId = english.id, routingEnabled = true, livePreview = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech),
+            routingFallbackModelId = orukeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val audio = FloatArray(21 * rate / 2) { if (it % 2 == 0) 0.1f else -0.1f }
+        val speech = CapturedSpeech(audio, SpeechGate().speechRange(audio, rate))
+        val opening = RecognitionChoice(english, "en")
+        val firstCheck = speech.routingRange(ModelCatalog.byId(config.detectorModelId))
+        fun evidence(span: IntRange) = ConfirmedLiveEnding("cs", span, audio.copyOfRange(span.first, span.last + 1),
+            continuousSpeech = true)
+        val change = evidence(5 * rate until 13 * rate / 2)
+
+        suspend fun route(window: ConfirmedLiveEnding?, tail: String = "ha", ordinaryOnset: Boolean = true) =
+            DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
+                .chooseFinalRoute(config, speech.copy(bounds = speech.bounds.copy(ordinaryOnset = ordinaryOnset)),
+                    firstCheck, "en", { if (it.size == firstCheck.count()) "en" else tail },
+                    streamingPreview = SessionRecognition(opening, null, 3 * rate, confirmedLiveEnding = window))
+
+        val unchanged = DictationRecognition.FinalRoute(opening)
+        val switched = DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null), bilingualLanguages = "en" to "cs")
+        assertEquals(switched, route(change))
+        assertEquals(unchanged, route(null))
+        assertEquals(unchanged, route(change, tail = "en"))
+        assertEquals(unchanged, route(change, ordinaryOnset = false))
+        assertEquals(unchanged, route(change.copy(continuousSpeech = false)))
+        assertEquals(unchanged, route(change.copy(language = "sk")))
+        val differentAudio = change.samples.copyOf().also { it[0] = 0f }
+        assertEquals(unchanged, route(change.copy(samples = differentAudio)))
+        assertEquals(unchanged, route(evidence(2 * rate until 7 * rate / 2)))
+    }
+
+    @Test fun matchingBatchPreviewChangeSurvivesAReturnToCzech() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english, czech, orukeet).forEach { markModelInstalled(it.id) }
+        val config = SpeakConfig(activeModelId = english.id, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech.id),
+            routingFallbackModelId = orukeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(13 * rate) { if (it in 5 * rate until 7 * rate) 0.2f else 0.1f }
+        val speech = CapturedSpeech(samples, SpeechGate.Bounds(samples.indices, samples.size, ordinaryOnset = true))
+        val span = 5 * rate until 7 * rate
+        val change = ConfirmedLiveEnding("en", span, samples.copyOfRange(span.first, span.last + 1))
+        val unchanged = DictationRecognition.FinalRoute(RecognitionChoice(czech, "cs"))
+
+        suspend fun route(evidence: ConfirmedLiveEnding?, enabled: Boolean = true, hasSpeech: Boolean = true) =
+            DictationRecognition(context, confirmTailSpeech = { _, range -> hasSpeech && range == span })
+                .chooseFinalRoute(config.copy(routingFallbackOnLanguageChange = enabled),
+                    speech, speech.routingRange(ModelCatalog.byId(config.detectorModelId)), "cs", { "cs" },
+                    confirmedBatchChange = evidence)
+
+        assertEquals(DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null), recoverOrukeetOpening = true), route(change))
+        assertEquals(unchanged, route(null))
+        assertEquals(unchanged, route(change, enabled = false))
+        assertEquals(unchanged, route(change, hasSpeech = false))
+        val differentAudio = change.samples.copyOf().also { it[0] = 0f }
+        assertEquals(unchanged, route(change.copy(samples = differentAudio)))
+
+        class VerifiedModel(val model: ModelSpec) : RuntimeException()
+        suspend fun coldStop(evidence: ConfirmedLiveEnding, overflow: Boolean = false): ModelSpec {
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, range -> range == span })
+            return assertFailsWith<VerifiedModel> {
+                recognition.finish(config, null, overflow, samples, speech.bounds,
+                    verifyModel = { throw VerifiedModel(it) }, detectLanguage = { "cs" }, previewLanguage = "cs",
+                    confirmedBatchChange = evidence, retireLiveCleanup = {})
+            }.model
+        }
+
+        assertEquals(orukeet, coldStop(change))
+        assertEquals(czech, coldStop(change, overflow = true))
+        assertEquals(czech, coldStop(change.copy(samples = differentAudio)))
+    }
+
+    @Test fun czechOpeningConfirmsAnEnglishPhraseBetweenTwoPausesAtStop() = runBlocking<Unit> {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        val czech = requireNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        listOf(english, czech, orukeet).forEach { markModelInstalled(it.id) }
+        val config = SpeakConfig(activeModelId = english.id, livePreview = true, routingEnabled = true,
+            detectorModelId = ModelCatalog.VOXLINGUA_MODEL_ID, routes = mapOf("en" to english.id, "cs" to czech.id),
+            routingFallbackModelId = orukeet.id, routingFallbackOnLanguageChange = true)
+        val rate = AudioCapture.SAMPLE_RATE
+
+        suspend fun route(
+            enabled: Boolean = true, onePause: Boolean = false, spoken: Boolean = true,
+            middleLanguage: String = "en", suffixLanguage: String = middleLanguage,
+            shortReturn: Boolean = false, returnLanguage: String = "cs",
+        ): DictationRecognition.FinalRoute {
+            val firstEnd = if (shortReturn) 3 * rate + rate / 4 else 4 * rate
+            val middleStart = firstEnd + rate
+            val middleEnd = middleStart + 4 * rate
+            val returnStart = middleEnd + rate
+            val end = returnStart + if (shortReturn) 5 * rate / 2 else 3 * rate
+            val samples = FloatArray(end) { index ->
+                val level = when {
+                    index < firstEnd || onePause && index < middleStart -> 0.1f
+                    index in middleStart until middleEnd -> 0.3f
+                    index >= returnStart -> 0.2f
+                    else -> 0f
+                }
+                if (index % 2 == 0) level else -level
+            }
+            val speech = CapturedSpeech(samples, SpeechGate().speechRange(samples, rate))
+            return DictationRecognition(context, confirmTailSpeech = { _, _ -> spoken })
+                .chooseFinalRoute(config.copy(routingFallbackOnLanguageChange = enabled),
+                    speech, speech.routingRange(ModelCatalog.byId(config.detectorModelId)), "cs", { window ->
+                        if (window.any { it == 0.1f }) {
+                            // The mixed opening and the brief Czech windows agree, but the isolated opening does not.
+                            if (shortReturn && window.size in (VOX_MIN_ROUTING_TAIL_SAMPLES + 1)..(4 * rate)) "sk" else "cs"
+                        } else if (window.any { it == 0.2f }) returnLanguage
+                        else if (window.size == VOX_MIN_ROUTING_TAIL_SAMPLES) suffixLanguage
+                        else middleLanguage
+                    })
+        }
+
+        val unchanged = DictationRecognition.FinalRoute(RecognitionChoice(czech, "cs"))
+        val bilingual = DictationRecognition.FinalRoute(RecognitionChoice(orukeet, null), recoverOrukeetOpening = true)
+        assertEquals(bilingual, route())
+        assertEquals(unchanged, route(enabled = false))
+        assertEquals(unchanged, route(onePause = true))
+        assertEquals(unchanged, route(spoken = false))
+        assertEquals(unchanged, route(middleLanguage = "cs"))
+        assertEquals(unchanged, route(suffixLanguage = "cs"))
+        assertEquals(bilingual, route(shortReturn = true, suffixLanguage = "kk"))
+        assertEquals(unchanged, route(shortReturn = true, suffixLanguage = "kk", returnLanguage = "sk"))
     }
 
     @Test

@@ -2,6 +2,7 @@ package cz.localvoice.app
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -343,6 +344,19 @@ class VoiceAccessibilityService : AccessibilityService() {
             toast(getString(R.string.dictation_microphone_required))
             return
         }
+        // A cleanup model loading in the app does not fit beside a large recognizer on a small phone.
+        val preparingCleanup = ServiceConnection.preparingCleanup.value
+        if (transcription == null && preparingCleanup != null) {
+            val memory = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo)
+            val speech = if (config.routingEnabled) {
+                listOfNotNull(selected, SpeakSettings.automaticFallbackModel(config)) +
+                    config.routes.values.mapNotNull(ModelCatalog::byId)
+            } else listOfNotNull(selected)
+            if (speech.any { !ModelCatalog.allowsLiveCleanup(it, preparingCleanup, memory.totalMem) }) {
+                toast(getString(R.string.dictation_cleanup_preparing))
+                return
+            }
+        }
         val original = FieldSnapshot.from(facts)
         val livePreviewRequested = transcription == null && config.livePreview && !facts.copyOnly && original.selectedText.isEmpty()
         val previewNeeded = livePreviewRequested &&
@@ -449,9 +463,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                         },
                     )
                 } finally {
-                    val closingAt = if (measure) SystemClock.elapsedRealtime() else 0L
-                    engine.close()
-                    if (measure) Log.i("SeliaSpeakQA", "live_cleanup_close close_ms=${SystemClock.elapsedRealtime() - closingAt}")
+                    try {
+                        if (BuildConfig.DEBUG) beforeLiveCleanupCloseForTest.getAndSet(null)?.invoke()
+                    } finally {
+                        val closingAt = if (measure) SystemClock.elapsedRealtime() else 0L
+                        engine.close()
+                        if (measure) Log.i("SeliaSpeakQA", "live_cleanup_close close_ms=${SystemClock.elapsedRealtime() - closingAt}")
+                    }
                 }
             }
         }
@@ -478,7 +496,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (state != State.LISTENING) return
         val running = session ?: return
         if (BuildConfig.DEBUG && running.phrasePreview) {
-            parakeetPhraseEventForTest.get()?.invoke("stop", SystemClock.elapsedRealtimeNanos())
+            batchPhraseEventForTest.get()?.invoke("stop", SystemClock.elapsedRealtimeNanos())
         }
         val cancelledPreview = running.cleanup.stopPreviews()
         val measure = BuildConfig.DEBUG && running.config.semanticEnabled && measureNextFinalCleanupForTest.get()
@@ -671,7 +689,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 running.input.close()
                 running.recognition?.cancel()
                 running.cleanup.cancel()
-                running.cleanup.worker?.cancel()
+                if (!committed) running.cleanup.worker?.cancel()
                 running.cleanupVerificationJob?.cancel()
                 running.models.close()
                 running.formatterPreparation?.cancel()
@@ -679,6 +697,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (session === running && running.batchAudio != null) running.recognition?.join()
                 if (session === running) running.cleanupVerificationJob?.join()
                 val editing = running.cleanup.worker
+                if (session === running && committed && editing?.isCompleted == false) {
+                    // The acknowledged text can be undone while native teardown still blocks recording.
+                    cleanupDrain = editing
+                }
                 if (session === running && editing !== cleanupDrain) editing?.join()
                 if (session === running) {
                     session = null
@@ -725,7 +747,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (decision == OverlayDecision.DECLINE) return originalTranscript()
                 if (decision == OverlayDecision.ACCEPT) cloudLanguage = null
             }
-            val editing = running.cleanup.finishOrStart(transcript, language) {
+            val editing = running.cleanup.finishOrStart(transcript, language) { publishFinal ->
                 if (cloud != null) return@finishOrStart scope.async {
                     requireCurrentDictation(running)
                     val edited = running.transport(cloudDictation).clean(cloud, transcript, cloudLanguage)
@@ -747,6 +769,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                                 if (measure) Log.i("SeliaSpeakQA", "contextual_cleanup_phases " +
                                     "verify_ms=${verifiedAt - started} initialize_ms=${initializedAt - verifiedAt} " +
                                     "edit_ms=${SystemClock.elapsedRealtime() - initializedAt}")
+                                publishFinal(it)
                             }
                         }
                     }
@@ -884,7 +907,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun cancelRecording() {
         if (state != State.LISTENING && state != State.PROCESSING) return
         if (BuildConfig.DEBUG && session?.phrasePreview == true) {
-            parakeetPhraseEventForTest.get()?.invoke("cancel", SystemClock.elapsedRealtimeNanos())
+            batchPhraseEventForTest.get()?.invoke("cancel", SystemClock.elapsedRealtimeNanos())
         }
         cancelSession()
         toast(getString(R.string.recording_cancelled))
@@ -1210,14 +1233,14 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private suspend fun detectLanguage(
         running: DictationSession, samples: FloatArray, provisional: Boolean = false,
-        openOrukeet: LocalRecognizer? = null,
+        openModel: LocalRecognizer? = null,
         openingDetector: SpeechLanguageDetector? = null,
     ): String? {
         val detector = requireNotNull(ModelCatalog.byId(running.config.detectorModelId))
         return withLanguageDetectorErrors {
             val language = if (openingDetector != null) openingDetector.detect(samples) else {
                 verifyModel(running, detector, invalidateOnMismatch = !provisional)
-                if (openOrukeet != null) openOrukeet.checkLanguageWithVoxLingua(detector, samples)
+                if (openModel != null) openModel.checkLanguageWithVoxLingua(detector, samples)
                 else SpeechLanguageDetector(this, detector).use { it.detect(samples) }
             }
             coroutineContext.ensureActive()
@@ -1249,6 +1272,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             previewLanguage = running.previewRouteLanguage.takeIf { reusePreview },
             quietWindow = running.quietWindow.takeIf { reusePreview },
             checkedOpening = running.checkedUnmatchedOpening.takeIf { reusePreview },
+            confirmedBatchChange = running.confirmedBatchChange.takeIf { reusePreview },
         ) {
             val started = if (measure) SystemClock.elapsedRealtime() else 0L
             withContext(Dispatchers.Main.immediate) {
@@ -1337,6 +1361,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         routeLanguage: String? = null,
         quietWindow: IntRange? = null,
         firstOnly: Boolean = false,
+        checkedCzechOpening: FloatArray? = null,
+        onTailLanguageChange: ((String, FloatArray, Int?) -> Unit)? = null,
     ): Boolean {
         var phrase = firstPhrase
         val text = StringBuilder()
@@ -1362,7 +1388,42 @@ class VoiceAccessibilityService : AccessibilityService() {
                 audio = speech.trim(audio)
                 audio.amplifyQuietAudio()
             }
-            val probe = if (BuildConfig.DEBUG && firstOnly) parakeetPhraseEventForTest.get() else null
+            if (checkedCzechOpening != null && audio.size > checkedCzechOpening.size) {
+                val tail = audio.copyOfRange(audio.size - checkedCzechOpening.size, audio.size)
+                val czechTail = try {
+                    dictationRecognition.canCheckVoxLinguaWithBatchModel() && withLanguageDetectorErrors {
+                        val detector = checkNotNull(ModelCatalog.byId(running.config.detectorModelId))
+                        verifyModel(running, detector, invalidateOnMismatch = false)
+                        recognizer.withVoxLinguaDetector(detector) { detect ->
+                            val label = detect(tail)
+                            coroutineContext.ensureActive()
+                            if (onTailLanguageChange != null && label != null && label != "cs" &&
+                                label in running.config.routes && tail.size > VOX_MIN_ROUTING_TAIL_SAMPLES) {
+                                val suffix = tail.copyOfRange(tail.size - VOX_MIN_ROUTING_TAIL_SAMPLES, tail.size)
+                                val shorterLabel = detect(suffix)
+                                coroutineContext.ensureActive()
+                                if (shorterLabel == label) {
+                                    val start = phrases.lastSpan?.let { it.last + 1 - suffix.size }
+                                    onTailLanguageChange(label, suffix, start)
+                                }
+                                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting",
+                                    "Czech preview ending language=$label shorter=$shorterLabel")
+                            }
+                            label == "cs"
+                        }
+                    }
+                } catch (_: LanguageDetectorException) {
+                    false
+                } catch (_: ModelIntegrityException) {
+                    false
+                }
+                if (!czechTail) audio = checkedCzechOpening
+                if (!running.needsPreviewSamples()) break
+            }
+            val probe = if (BuildConfig.DEBUG && firstOnly &&
+                (recognizer.spec.id == ModelCatalog.PARAKEET_V3_MODEL_ID || checkedCzechOpening != null)) {
+                batchPhraseEventForTest.get()
+            } else null
             val result = try {
                 probe?.invoke("decode", SystemClock.elapsedRealtimeNanos())
                 previewBatchPhrase(recognizer, audio)
@@ -1523,7 +1584,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             ): String? {
                 val started = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
                 val label = detectLanguage(
-                    running, audio, provisional = true, openOrukeet = openOrukeet, openingDetector = openingDetector,
+                    running, audio, provisional = true, openModel = openOrukeet, openingDetector = openingDetector,
                 )
                 if (BuildConfig.DEBUG) {
                     val phase = if (retry) "retry" else "prefix samples=${audio.size}"
@@ -1649,10 +1710,14 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val bilingualPhrases = parakeet && !running.cleanupEnabled && choice.language != null &&
                     running.config.routingFallbackOnLanguageChange &&
                     SpeakSettings.automaticFallbackModel(running.config)?.id == choice.model.id
+                val czechOpeningPhrase = choice.model.id == ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID &&
+                    running.previewRouteLanguage == "cs" && running.config.routingFallbackOnLanguageChange &&
+                    !running.cleanupEnabled
                 val probe = BuildConfig.DEBUG && parakeetPhraseProbeForTest.get() && parakeet
-                val previewOpening = routedPrefix?.previewAudio.takeIf { bilingualPhrases || probe }
+                val previewOpening = routedPrefix?.previewAudio.takeIf { bilingualPhrases || czechOpeningPhrase || probe }
                 return prepareRoutedBatch(running, choice, ::stillListening, previewOpening,
-                    firstPreviewPhraseOnly = !bilingualPhrases)
+                    firstPreviewPhraseOnly = !bilingualPhrases, checkedCzechOpening = prefix.takeIf { czechOpeningPhrase },
+                    previewCaptureOffset = routedPrefix?.captureOffset.takeIf { czechOpeningPhrase })
             }
             if (choice?.model?.id == ModelCatalog.ORUKEET_MODEL_ID && routedPrefix != null) {
                 val listening = withContext(Dispatchers.Main.immediate) {
@@ -1830,6 +1895,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         previewOpening: FloatArray? = null,
         firstPreviewPhraseOnly: Boolean = true,
         streamingPreview: SessionRecognition? = null,
+        checkedCzechOpening: FloatArray? = null,
+        previewCaptureOffset: Int? = null,
     ): SessionRecognition? {
         val finalAudio = running.batchAudio ?: return null
         try {
@@ -1843,6 +1910,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (running.overflow) return null
             val observeWarmup = if (BuildConfig.DEBUG && streamingPreview != null) orukeetWarmupForTest.get() else null
             var endingRetry: DictationRecognition.EndingRetry? = null
+            var warmFallback: RecognitionChoice? = null
+            val czechFallback = checkedCzechOpening?.let { SpeakSettings.automaticFallbackModel(running.config) }
+                ?.takeIf { it.id == ModelCatalog.ORUKEET_MODEL_ID }
             observeWarmup?.invoke(false)
             coroutineContext.ensureActive()
             if (BuildConfig.DEBUG && streamingPreview != null) {
@@ -1862,16 +1932,44 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (listening) {
                         val phrases = speechGate.PreviewPhrases(AudioCapture.SAMPLE_RATE)
                         publishBatchPhrases(running, recognizer, phrases, phrases.accept(previewOpening), choice.language,
-                            firstOnly = firstPreviewPhraseOnly)
+                            firstOnly = firstPreviewPhraseOnly, checkedCzechOpening = checkedCzechOpening,
+                            onTailLanguageChange = czechFallback?.let { fallback -> { language, window, start ->
+                                warmFallback = try {
+                                    dictationRecognition.selectModel(running.config, language, previewLanguage = choice.language)
+                                        .takeIf { it.model == fallback && it.language == null }
+                                } catch (_: MissingLanguageRouteException) {
+                                    null
+                                }
+                                if (previewCaptureOffset != null && start != null && warmFallback != null) {
+                                    val from = previewCaptureOffset + start
+                                    running.confirmedBatchChange = ConfirmedLiveEnding(language, from until from + window.size, window)
+                                    if (BuildConfig.DEBUG) {
+                                        batchPhraseEventForTest.get()?.invoke("batch_change_confirmed", SystemClock.elapsedRealtimeNanos())
+                                    }
+                                }
+                            } })
                     }
                     running.stopPreviewInput()
                     if (running.overflow) return null
                 }
+                val alternate = warmFallback
+                if (alternate != null && stillListening() &&
+                    dictationRecognition.canCheckVoxLinguaWithBatchModel(alternate.model.totalBytes)) return@use null
                 dictationRecognition.finishWithOpenModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
                     checkedOpening = running.checkedUnmatchedOpening.takeIf { streamingPreview != null },
                     verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language,
                     streamingPreview = streamingPreview,
+                    confirmedBatchChange = running.confirmedBatchChange,
                     captureEndingRetry = if (streamingPreview != null) { retry -> endingRetry = retry } else null)
+            }
+            if (primary == null) {
+                val alternate = checkNotNull(warmFallback)
+                // FastConformer has released the native slot. Stop still routes the full recording.
+                if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preparing model=${alternate.model.id} after Czech preview")
+                if (BuildConfig.DEBUG) {
+                    batchPhraseEventForTest.get()?.invoke("batch_change_handoff", SystemClock.elapsedRealtimeNanos())
+                }
+                return prepareRoutedBatch(running, alternate, stillListening)
             }
             if (primary.result != null) observeWarmup?.invoke(true)
             return dictationRecognition.recoverEmptyEnding(primary, endingRetry) { verifyModel(running, it) }
@@ -1919,7 +2017,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 val checkedOpening = if (opening != null && stillListening() &&
                     dictationRecognition.canCheckVoxLinguaWithBatchModel()) {
                     try {
-                        val language = detectLanguage(running, opening, provisional = true, openOrukeet = recognizer)
+                        val language = detectLanguage(running, opening, provisional = true, openModel = recognizer)
                         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "prepared VoxLingua with Orukeet open language=$language")
                         opening to language
                     } catch (_: LanguageDetectorException) {
@@ -2752,6 +2850,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val overflow: Boolean get() = previewInput.get() == PreviewInput.OVERFLOW
         var recognition: Deferred<SessionRecognition?>? = null
         var previewRouteLanguage: String? = null
+        var confirmedBatchChange: ConfirmedLiveEnding? = null
         var checkedUnmatchedOpening: Pair<FloatArray, String?>? = null
         var quietWindow: IntRange? = null
         val cleanup = LiveTextCleanup()
@@ -2782,12 +2881,13 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val nextFormatterInputForTest = AtomicReference<((String, Boolean) -> String)?>(null)
         internal val quietRoutePreviewForTest = AtomicBoolean(false)
         internal val parakeetPhraseProbeForTest = AtomicBoolean(false)
-        internal val parakeetPhraseEventForTest = AtomicReference<((String, Long) -> Unit)?>(null)
+        internal val batchPhraseEventForTest = AtomicReference<((String, Long) -> Unit)?>(null)
         internal val orukeetWarmupForTest = AtomicReference<((decoded: Boolean) -> Unit)?>(null)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)
         internal val shortenedFinalCleanupForTest = AtomicReference<String?>(null)
         internal val measureNextLiveCleanupForTest = AtomicBoolean(false)
+        internal val beforeLiveCleanupCloseForTest = AtomicReference<(suspend () -> Unit)?>(null)
         internal val deferCleanupVerificationForTest = AtomicBoolean(false)
         private var retiredServiceScope: Job? = null
         private const val FIELD_ACK_TIMEOUT_MS = 1_000L

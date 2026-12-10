@@ -259,6 +259,7 @@
     <string name="copy_edited_result">Kopírovat úpravu</string>
     <string name="copy_original_transcript">Kopírovat původní</string>
     <string name="dictation_processing">Diktát se ještě zpracovává.</string>
+    <string name="dictation_cleanup_preparing">Selia Speak připravuje model pro úpravu textu. Zkuste to za minutu.</string>
     <string name="dictation_model_required">Nejdříve vyberte a nainstalujte model.</string>
     <string name="dictation_microphone_required">Povolte mikrofon v Selia Speak.</string>
     <string name="dictation_microphone_failed">Mikrofon nelze spustit. Zkontrolujte oprávnění a zkuste to znovu.</string>

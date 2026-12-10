@@ -508,12 +508,25 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             var failed = false
             try {
-                // Start only while the app is visible, not beside a recognizer the service is running.
-                lifecycle.withStarted {}
-                SemanticEngine.processWork.withLock {
-                    val lease = repository.acquireVerified(model)
-                    failed = lease == null
-                    lease?.use { SemanticEngine(applicationContext, model).use { it.prepare() } }
+                // The dashboard can stop while waiting for the engine slot or the model hash.
+                while (true) {
+                    lifecycle.withStarted {}
+                    val finished = SemanticEngine.processWork.withLock {
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
+                        val lease = repository.acquireVerified(model)
+                        failed = lease == null
+                        lease?.use {
+                            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
+                            ServiceConnection.updatePreparingCleanup(model)
+                            try {
+                                SemanticEngine(applicationContext, model).use { it.prepare() }
+                            } finally {
+                                ServiceConnection.updatePreparingCleanup(null)
+                            }
+                        }
+                        true
+                    }
+                    if (finished) break
                 }
             } catch (error: CancellationException) {
                 throw error

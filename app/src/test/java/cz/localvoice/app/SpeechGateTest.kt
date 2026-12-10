@@ -257,7 +257,10 @@ class SpeechGateTest {
         val second = tone(rate, 0.08f)
         val samples = FloatArray(rate * 9) + first + FloatArray(rate) + second + FloatArray(rate)
         val phrases = samples.indices.step(4_096).mapNotNull { start ->
-            preview.accept(samples.copyOfRange(start, minOf(start + 4_096, samples.size)))
+            preview.accept(samples.copyOfRange(start, minOf(start + 4_096, samples.size)))?.also { phrase ->
+                val span = checkNotNull(preview.lastSpan)
+                assertContentEquals(samples.copyOfRange(span.first, span.last + 1), phrase)
+            }
         }.toList()
 
         assertEquals(2, phrases.size)
@@ -291,6 +294,7 @@ class SpeechGateTest {
         assertNull(preview.accept(short + FloatArray(rate)))
         val combined = checkNotNull(preview.accept(next + FloatArray(rate)))
         assertContentEquals(short + next, combined.filter { it != 0f }.toFloatArray())
+        assertNull(preview.lastSpan)
     }
 
     @Test

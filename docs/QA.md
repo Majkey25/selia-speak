@@ -68,6 +68,34 @@ verified with touch. Hardware keyboard navigation does not reach that window.
 The prompt expires after one minute. Live vendor requests and screen reader
 navigation were not exercised.
 
+#### Consent recheck on the 10 December routing candidate
+
+The current debug build passed the ten editor scenarios and the Android
+Keystore test on the offline Huawei YAL-L21 in 109.219 s. The scenarios
+included separate approval of audio and text, declining each stage,
+changing the editor selection during approval, and sending text with or
+without the language label. **Keep on device** used native Zipformer,
+inserted all 17 reference words and made no call to the injected
+transport. Undo restored the text and selection. All 14 JVM cloud
+profile and transport tests passed.
+
+The device run replayed fixed PCM and used a synthetic transport. It
+checks the actions and requests at the service boundary. The
+[editor trace](../.reference/huawei-return-paused/current-cloud-consent-trace.log),
+[JUnit output](../.reference/huawei-return-paused/current-cloud-consent-test.log)
+and [APK hashes and restoration](../.reference/huawei-return-paused/current-cloud-consent-device.txt)
+record the run. The runner verified that no cloud profile remained.
+
+On the same APKs, the unmatched-route test passed both configurations
+in 38.980 s. VoxLingua labeled English while only Czech was assigned.
+After the user accepted **Transcribe this recording**, the service
+opened Orukeet locally and inserted all 17 reference words in both
+cases. The test intercepted zero requests, including when cloud
+cleanup was set to send automatically. Undo and saved routes were
+verified. [Routing trace](../.reference/huawei-return-paused/current-cloud-unmatched-trace.log) |
+[JUnit output](../.reference/huawei-return-paused/current-cloud-unmatched-test.log) |
+[APK hashes and restoration](../.reference/huawei-return-paused/current-cloud-unmatched-device.txt)
+
 #### Tapping the original transcript in the cleanup prompt
 
 On the offline Huawei YAL-L21 (Android 10), the broader cloud consent test
@@ -13818,6 +13846,120 @@ punctuation, longer and mixed-language dictation, microphone capture,
 x86_64 execution and unplugged energy remain unverified for this variant.
 The experimental loader was left out of the release build.
 
+#### Current editor timing for Gemma on Huawei
+
+The offline Huawei used automatic Orukeet with preview enabled, then
+Gemma 4 E2B after Stop. The debug test replayed the pinned English and
+Czech retraction fixtures through the real floating microphone and
+external editor. Each run used a fresh app process and the existing
+GPU cache. Before Stop, the editor showed raw text. Both runs committed
+`OK` or `okay`, restored the field and caret with Undo, and left the
+other editor field intact.
+
+| Phase | English | Czech |
+| --- | ---: | ---: |
+| Stop to verified editor commit | 19.364 s | 18.299 s |
+| Process CPU during that interval | 11.534 s | 10.523 s |
+| Wait for verified file lease | 1 ms | 4 ms |
+| Initialize the editing engine | 6.405 s | 5.551 s |
+| Edit | 10.261 s | 10.546 s |
+| Close the editing engine | 0.800 s | 0.479 s |
+
+Initialization and editing accounted for about 86% and 88% of the two
+intervals. The final edit reused the model file lease prepared by the
+recording worker.
+These are one take per language, with a different spoken fixture in
+each. Process CPU includes instrumentation in the app process. The
+test measures local work and editor latency on USB power.
+[English trace](../.reference/huawei-return-paused/gemma-editor-phases-en-trace.log) |
+[Czech trace](../.reference/huawei-return-paused/gemma-editor-phases-cs-trace.log) |
+[English device record](../.reference/huawei-return-paused/gemma-editor-phases-en-device.txt) |
+[Czech device record](../.reference/huawei-return-paused/gemma-editor-phases-cs-device.txt)
+
+A separate native probe initialized Gemma on the GPU with the model's
+existing cache, production conversation settings and speculative
+decoding. It ran the same English retraction text twice in fresh
+conversations on that engine. Both returned the same accepted edit.
+The engine initialized in 5.282 s. The first generation took 10.654 s
+and 2.643 s of process CPU. The repeat took 9.001 s and 1.311 s of
+process CPU.
+
+LiteRT-LM counted 1,240 input tokens and 11 output tokens in both
+trials. Dividing the token counts by the reported rates gives an
+estimated 8.3 s of input prefill and 2.3 s of output decoding on the
+first trial, and 8.0 s and 0.9 s on the repeat. Reopening only the
+conversation still processed the full input prompt. These estimates
+come from an instrumented native test supplied with text. The editor
+test measured all work from Stop, including final recognition.
+Both editor tests and the native test passed. The runner verified
+the original APKs, preferences, corpus and accessibility settings
+after each run.
+[Native trace](../.reference/huawei-return-paused/gemma-native-short-repeat-trace.log) |
+[JUnit output](../.reference/huawei-return-paused/gemma-native-short-repeat-test.log) |
+[APK hashes and restoration](../.reference/huawei-return-paused/gemma-native-short-repeat-device.txt)
+
+#### Showing the corrected text before Gemma closes
+
+The final result previously arrived with the cleanup worker's completion,
+after the native engine closed. The editor now receives the text when the
+edit finishes. The worker keeps the native lock through teardown. In the
+initial implementation measured below, the service waited for teardown
+before showing Undo or accepting another recording.
+A JVM test held the worker in teardown. It failed on the previous code
+and passed with the separate result. The suite also checked worker failure
+and cancellation. All 291 JVM tests, lint, both debug APK builds and
+release assembly passed. The two editor runs used the debug build.
+
+On the offline Huawei, one replay per language used the same fixtures and
+settings as the timing run above. Both corrected texts were visible in
+the external editor before the engine finished closing. Undo was observed
+after close and restored the original text and caret in both runs.
+
+| From Stop | English | Czech |
+| --- | ---: | ---: |
+| Corrected text visible | 17.878 s | 17.604 s |
+| Native close completed | 18.224 s | 18.070 s |
+| Commit with Undo available | 19.183 s | 18.799 s |
+
+The engine spent 0.358 and 0.481 s closing. The text was visible 0.346 and
+0.466 s before close completed. The observations include editor polling.
+They establish ordering on these two takes. Process CPU through Undo was
+13.402 and 13.084 s with the extra polling used to detect the corrected text.
+These runs do not establish a CPU saving.
+
+On this Huawei, the short edits still spend about one second finishing
+recognition after Stop, about six seconds initializing Gemma, and about
+ten seconds editing. On phones below 6 GiB with Orukeet, the app opens
+Gemma after recognition so the two large models do not have to stay
+resident together. Longer ordinary passages also take time to generate
+because the editor returns the entire revised passage.
+[English trace](../.reference/huawei-return-paused/gemma-editor-early-text-en-trace.log) |
+[Czech trace](../.reference/huawei-return-paused/gemma-editor-early-text-cs-trace.log) |
+[English device record](../.reference/huawei-return-paused/gemma-editor-early-text-en-device.txt) |
+[Czech device record](../.reference/huawei-return-paused/gemma-editor-early-text-cs-device.txt)
+
+#### Keeping a committed edit while the engine closes
+
+The initial early-text change left Cancel visible while the service was
+waiting for Gemma to close. Once the editor acknowledges the final write,
+the service now offers Undo and tracks the live worker in the existing
+cleanup drain. A new recording can start only after that worker releases
+the native lock. Teardown errors are logged without transcript content.
+
+The debug editor test held Gemma before close on the offline Huawei and
+replayed the same English retraction fixture on both builds. With the
+initial implementation, the corrected editor text was present but the
+test timed out waiting for Undo and found Cancel. With the fix, Undo
+restored the text and caret while Gemma was still open. A Start tap during
+that interval did not start a capture. After the test released Gemma, the
+next recording started and Cancel restored the editor again. The fixed
+run passed, along with all 291 JVM tests, lint, both debug APK builds and
+release assembly. The runner verified that it restored the handset after
+both tests.
+[Failing JUnit run](../.reference/huawei-return-paused/gemma-editor-close-window-baseline-test.log) |
+[Passing trace](../.reference/huawei-return-paused/gemma-editor-close-window-fixed-trace.log) |
+[APK hashes and restoration](../.reference/huawei-return-paused/gemma-editor-close-window-fixed-device.txt)
+
 #### Reducing contextual cleanup time on Huawei
 
 An opt-in probe ran the 15 independent inputs from
@@ -14183,6 +14325,104 @@ Replace `cue` with `corpus` for the 24-case comparison. The tests use
 USB power, public or synthetic inputs, and offline inference. They do not
 measure unplugged battery use or establish general first-word accuracy.
 
+## Frozen Czech and English comparison on Huawei
+
+A Huawei YAL-L21 on Android 10 ran 200 offline editor attempts on USB.
+The 40 inputs consisted of 24 single-language controls and 16 Czech
+and English combinations. The Czech recordings had earlier
+single-language results. The English recordings and mixed pairings
+were held out. The
+[frozen manifest](../.reference/fixtures/heldout-bilingual-v1/cases.tsv)
+and the [acceptance plan](../plan.md#frozen-czech-and-english-acceptance-comparison)
+pin the inputs, order and gates.
+
+The three digital PCM arms used the same debug app and test APKs.
+The microphone arms used the same locally test-signed release app
+and test APKs, the Huawei speaker at volume 8 of 15 and the Huawei
+microphone. Their app SHA-256 was
+`8f7ea4ea491e6888b0308390c8b23b0dd6f4c0fbcfa0a1a2207a3ddb7591e75d`
+and their instrumentation SHA-256 was
+`c925aaa9a9727eda508c52afd9723655f7617a3604a6ab6cdcdb5fe428d2dc4d`.
+The original APKs, settings and fixtures were restored and verified
+after the runs. In the digital fallback-enabled arm, all eight
+paused inputs used Orukeet, and none of the 24 controls switched to
+it. At release, missing inserts count as word deletions.
+
+| Mode | Inserts with Undo | Control edits / 492 words | Mixed edits / 492 words | Zero-added-pause edits / 252 words | Mixed low coverage / 16 | Mixed median Stop (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Digital, fallback disabled | 40/40 | 79 | 280 | 145 | 16 | 1.149 |
+| Digital, fallback enabled | 40/40 | 78 | 126 | 111 | 5 | 4.068 |
+| Digital, direct Orukeet | 40/40 | 22 | 34 | 19 | 1 | 2.043 |
+| Microphone, fallback enabled | 29/40 | 294 | 308 | 101 | 13 | 2.614 |
+| Microphone, direct Orukeet | 25/40 | 393 | 204 | 74 | 7 | 2.030 |
+
+CPU is Android process time, including in-process instrumentation.
+Recording time runs from the Start tap to Stop. Post-Stop time ends
+when the editor outcome is observed, including polling before an empty
+result. The table counts every attempt. Its deltas subtract the
+fallback-enabled statistics from the direct statistics. Each mode ran
+once in a fixed order on the same handset.
+
+| Mode | Group | Ready CPU (ms per 10 s) | Recording CPU median / sum (s) | Post-Stop CPU median / sum (s) |
+| --- | --- | ---: | ---: | ---: |
+| Digital, fallback disabled | control | 56 | 3.061 / 84.981 | 1.100 / 27.039 |
+| Digital, fallback disabled | mixed | 56 | 3.747 / 65.424 | 1.385 / 24.986 |
+| Digital, fallback enabled | control | 57 | 3.461 / 99.328 | 1.273 / 30.810 |
+| Digital, fallback enabled | mixed | 57 | 3.980 / 82.907 | 5.891 / 82.961 |
+| Digital, direct Orukeet | control | 67 | 5.210 / 127.277 | 1.835 / 38.846 |
+| Digital, direct Orukeet | mixed | 67 | 6.049 / 99.459 | 3.529 / 54.756 |
+| Microphone, fallback enabled | control | 236 | 2.425 / 61.633 | 1.265 / 38.747 |
+| Microphone, fallback enabled | mixed | 236 | 2.553 / 62.647 | 4.442 / 76.121 |
+| Microphone, direct Orukeet | control | 265 | 5.035 / 124.653 | 3.252 / 80.217 |
+| Microphone, direct Orukeet | mixed | 265 | 5.974 / 95.316 | 3.508 / 60.889 |
+| Digital, direct minus fallback enabled | control | +10 | +1.749 / +27.949 | +0.562 / +8.036 |
+| Digital, direct minus fallback enabled | mixed | +10 | +2.069 / +16.552 | -2.363 / -28.205 |
+| Microphone, direct minus fallback enabled | control | +29 | +2.610 / +63.020 | +1.987 / +41.470 |
+| Microphone, direct minus fallback enabled | mixed | +29 | +3.421 / +32.669 | -0.934 / -15.232 |
+
+Both release modes exceeded the fixed 20% WER limit without added
+pauses. The routed arm scored 40.1% and direct Orukeet scored 29.4%.
+The checker and the independent review of the plan agree on recording
+that limit for this handset and retiring this cohort.
+
+Fallback with routing passed the digital control gate. It missed the
+release gates for 40 inserts with Undo, 15% mixed WER and phrase
+coverage. The direct release also missed the 40-insert gate. It had
+seven low-coverage mixed takes against a limit of one. Its 2.030 s
+median mixed Stop passed the 5.0 s limit. Its control WER was 79.9%
+versus 59.8% with fallback enabled and its control median Stop was
+16.502 s versus 1.079 s. Both differences exceeded the direct
+comparison margins.
+
+The comparison guides configuration evaluation. An application rating
+requires independent evidence beyond these recordings and this handset.
+The microphone runs used new captures, and every language switch also
+changed the recorded speaker.
+
+Direct Orukeet made fewer edits in eight of the 16 microphone pairs,
+the same number in six, and more in two. The
+[trace index](../.reference/huawei-return-paused/README.md#frozen-bilingual-configuration-comparison)
+links each run and the [scorer output](../.reference/huawei-return-paused/heldout-v1-summary.txt).
+
+The release trace recorded a missing-route dialog for each of the
+eleven routed attempts without an insertion. The harness cancelled
+each dialog and verified editor restoration. All fifteen direct
+attempts without an insertion reached the Undo wait limit. Four had
+nonempty live text. The release traces do not expose the cause of the
+direct failures.
+
+In the separate
+[same-capture diagnosis](../.reference/huawei-return-paused/README.md#same-capture-diagnosis-outside-the-acceptance-set),
+the Huawei's ordinary gate accepted all four speaker-to-microphone
+inputs. VoxLingua rejected all four for the configured routes after
+labeling them `mi`, `is`, `pt` and `fo`. On identical PCM, direct
+Orukeet returned a blank English result and unrelated words in the
+other three cases. Both modes returned text on the digital controls.
+The benchmark ran production final recognition without a live model
+or editor, so it reproduces the failure before insertion on these
+inputs. It does not distinguish the speaker, Android audio processing,
+and ambient sound.
+
 ## Review
 
 Independent core review found stale AudioCapture cleanup and cancellation missing
@@ -14194,6 +14434,106 @@ These reviews did not measure power, prove native inference can be interrupted,
 or exercise every editor.
 
 Languages beyond the measured samples are declared by the models.
+
+## Evaluation APK on Huawei
+
+The offline Huawei YAL-L21 ran the [evaluation APK](../.reference/independent-dictation-check/README.md)
+with SHA-256 `0363ec529abe2a7325d8e39db24a18b6ba1390f0033753cdcf8ba60f0ae9cdad`.
+The test played the pinned English and Czech clips through the phone
+speaker at volume 8 of 15, with a one-second pause. It used the real
+microphone and an editor in the test APK. The configured routes were
+Zipformer for English, FastConformer for Czech, VoxLingua as detector and
+Orukeet on language change.
+
+| Order | Preview edits / 28 | Final edits / 28 | Stop to editor | Undo |
+| --- | ---: | ---: | ---: | --- |
+| English to Czech | 2 | 11 | 6.703 s | Restored text and caret |
+| Czech to English | 18 | 1 | 5.036 s | Restored text and caret |
+
+The English-to-Czech recording failed the existing two-edit gate. Its
+English opening was exact after Stop, and none of the reference Czech
+words survived. Before Stop, the preview had kept ten of the eleven
+Czech words. The Czech-to-English recording passed. The timings end at
+the first editor observation with Undo available. The release logs
+confirm the editor outcome, and the final native model is unknown. These
+two recordings use two speakers and the phone's own speaker output.
+Independent bilingual speech and physical Android 11+ remain untested.
+
+The runner restored the original APKs, preferences, corpus and
+accessibility settings. Wi-Fi was off and there was no default network
+after restoration. [Editor trace](../.reference/huawei-return-paused/independent-apk-huawei-paused-trace.log),
+[JUnit result](../.reference/huawei-return-paused/independent-apk-huawei-paused-test.log)
+and [APK hashes and restoration](../.reference/huawei-return-paused/independent-apk-huawei-paused-device.txt).
+
+### Replaying the Czech clause on identical audio
+
+The debug follow-up played the same pair of clips three times in each
+order. All six takes selected Orukeet at Stop. The batch observer matched
+the microphone PCM. Both native clauses were nonempty in each take, and
+VoxLingua labeled three-second windows on each side of the split in the
+expected order. Reopening Orukeet and decoding the same bounds reproduced
+the inserted words in all six takes. Its English clause was exact in
+every replay.
+
+| Order | Take | Orukeet Czech edits | FastConformer Czech edits | Parakeet v3 Czech edits |
+| --- | ---: | ---: | ---: | ---: |
+| English to Czech | 1 | 2 | 0 | 1 |
+| Czech to English | 1 | 1 | 0 | 1 |
+| English to Czech | 2 | 13 | 0 | 15 |
+| Czech to English | 2 | 1 | 1 | 1 |
+| English to Czech | 3 | 4 | 0 | 7 |
+| Czech to English | 3 | 1 | 1 | 1 |
+| Total / 66 Czech reference words | | 22 | 2 | 26 |
+
+Orukeet reproduced the worst Czech result on samples `77920..182079`,
+even when it decoded that clause alone. FastConformer decoded all 11
+Czech words on the identical interval. The opening, split and editor
+write did not account for the difference between the decoders. This
+isolates the failure in the debug recording. The separate Release take
+has no saved PCM or final model observation to repeat that attribution.
+
+All six editor takes passed Undo. The two English-to-Czech takes with
+13 and 4 edits failed the existing two-edit gate. The diagnostic took
+210.698 s. These were six captures of one phrase pair. The broader
+[matched Czech ending comparison](#comparing-decoders-on-the-same-captured-czech-endings)
+includes individual regressions with FastConformer. The production
+decoder selection stayed the same.
+
+The original Huawei state was verified after restoration. [Route and replay trace](../.reference/huawei-return-paused/independent-apk-huawei-paused-diagnostic-trace.log),
+[JUnit result](../.reference/huawei-return-paused/independent-apk-huawei-paused-diagnostic-test.log)
+and [APK hashes and restoration](../.reference/huawei-return-paused/independent-apk-huawei-paused-diagnostic-device.txt).
+
+#### Checking agreement between Czech decoders
+
+One hypothesis for a nonempty Czech clause is to calculate the word
+edit distance between the Orukeet and FastConformer transcripts, then
+divide by the number of FastConformer words. Both decoders would use
+the same samples and bounds. If both transcripts contain words and the
+ratio is at least 0.80, score the FastConformer transcript as the
+candidate. This ratio can exceed 1 when there are insertions.
+
+A retrospective check used 59 same-range pairs with text in the logs.
+It included 48 pause and gated comparisons from 24 inputs in the
+[decoder stability probe](../.reference/preview125-decoder-stability/README.md),
+five [earlier editor pairs](../.reference/preview125-reference-clauses/README.md)
+and the six pairs above. At 0.80, six pairs selected FastConformer.
+Five had fewer reference edits and one tied. The 13-edit case had a
+ratio of 1.18, while the 4-edit case missed the threshold at 0.36. The
+digital `cs-17601571562489382698.wav` pause control went from three to
+five edits with FastConformer and had a ratio of 0.60. Several pairs
+share a capture or sentence. The threshold was chosen after inspecting
+these results.
+
+Keep the threshold fixed for the next paired test. Use Czech clauses
+from independently spoken bilingual recordings, including both language
+orders and Czech-only controls. Compare each selected transcript with
+Orukeet on identical recorded intervals and the actual spoken reference.
+Any selected regression rejects the hypothesis. If no pair qualifies,
+the test provides no evidence for the rule. A gain with no regressions
+warrants an editor and workload test. The rule would need a second decode
+before it could choose, and the previous [stability probe](../.reference/preview125-decoder-stability/README.md#results-on-huawei)
+measured a 1.062 s FastConformer open on this handset. The rule is a test
+hypothesis and has not run in production.
 
 ## Microphone capability on Android 16
 

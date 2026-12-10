@@ -259,6 +259,7 @@
     <string name="copy_edited_result">Copy edited</string>
     <string name="copy_original_transcript">Copy original</string>
     <string name="dictation_processing">Your dictation is still being processed.</string>
+    <string name="dictation_cleanup_preparing">Selia Speak is preparing the cleanup model. Try again in a minute.</string>
     <string name="dictation_model_required">Choose and install a model first.</string>
     <string name="dictation_microphone_required">Allow microphone access in Selia Speak.</string>
     <string name="dictation_microphone_failed">The microphone could not start. Check permission and try again.</string>

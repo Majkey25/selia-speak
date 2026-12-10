@@ -1,5 +1,6 @@
 package cz.localvoice.app
 
+import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -318,20 +319,26 @@ class ExternalSpeakerInstrumentedTest {
 
     @Test
     fun comparesMicrophoneCaptureRates() = runBlocking<Unit>(Dispatchers.Default) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("microphoneCaptureRates") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("microphoneCaptureRates") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val repository = ModelRepository(context)
-        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
-        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
-        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
-        val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
-            "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
         val lowTone = FloatArray(highRate) { (0.25 * sin(2 * PI * 713 * it / highRate)).toFloat() }
         val aliasTone = FloatArray(highRate) { (0.25 * sin(2 * PI * 12_000 * it / highRate)).toFloat() }
         val filteredLow = downsample(lowTone)
         assertEquals(rate, filteredLow.size)
         check(abs(rms(lowTone) - rms(filteredLow)) < 0.002)
         check(rms(downsample(aliasTone)) < 0.003)
+        if (arguments.getString("microphoneRateFastConformer") == "true") {
+            compareFastConformerCaptureRates(context)
+            return@runBlocking
+        }
+
+        val repository = ModelRepository(context)
+        val detector = requireNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val english = pinnedFixture(context, "parakeet-en.wav", PARAKEET_ENGLISH_SHA256)
+        val czech = pinnedFixture(context, "context-cleanup/cs-weekday.wav",
+            "08b6aca596c46f47dca3a10e3acebb4a0f5477ba9e14da4e63ec82782af26a3a")
 
         data class Speech(val language: String, val reference: String, val playback: FloatArray)
         data class Input(val speech: Speech, val round: Int, val captureRate: Int?, val audio: FloatArray)
@@ -382,6 +389,65 @@ class ExternalSpeakerInstrumentedTest {
                         assertEquals(input.speech.language, languages[index])
                         check(edits <= 1) { "The pinned digital control must decode" }
                     }
+                }
+            }
+        }
+    }
+
+    private suspend fun compareFastConformerCaptureRates(context: Context) {
+        val control = pinnedFixture(context, "parakeet-cs.wav", PARAKEET_CZECH_SHA256)
+        val targetRms = rms(control)
+        val clips = listOf(BenchmarkCase("cs", "control", CZECH_REFERENCE.wordsOnly().split(' '), control)) +
+            loadPinnedShortRoutingCases(File(context.filesDir, "short-full-routing")).filter { it.language == "cs" }.map { clip ->
+                val gain = minOf(targetRms / rms(clip.samples), 1.0 / clip.samples.maxOf(::abs))
+                clip.copy(samples = FloatArray(clip.samples.size) { (clip.samples[it] * gain).toFloat() })
+            }
+        data class Sample(val clip: BenchmarkCase, val source: String, val pcm: FloatArray, val bounds: SpeechGate.Bounds?)
+
+        val gate = SpeechGate()
+        val inputs = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            buildList {
+                for ((index, clip) in clips.withIndex()) {
+                    val digital = publicFixturePcm16(clip.samples).normalizedPcm16()
+                    add(Sample(clip, "digital", digital, gate.findCapturedSpeechRange(digital)))
+                    val order = if (index % 2 == 0) listOf(rate, highRate) else listOf(highRate, rate)
+                    for (captureRate in order) {
+                        val cpu = Process.getElapsedCpuTime()
+                        val raw = captureAtRate(captureRate, clip.samples)
+                        val resampleCpu = Process.getElapsedCpuTime()
+                        val pcm = if (captureRate == rate) raw else downsample(raw)
+                        val after = Process.getElapsedCpuTime()
+                        add(Sample(clip, captureRate.toString(), pcm, gate.findCapturedSpeechRange(pcm)))
+                        Log.i(tag, "fastconformer_rate_capture case=${clip.name} rate=$captureRate audio_ms=${pcm.size * 1_000L / rate} " +
+                            "capture_cpu_ms=${resampleCpu - cpu} resample_cpu_ms=${after - resampleCpu} input_rms=${rms(pcm)} " +
+                            "clipped=${raw.count { abs(it) >= 0.999f }}")
+                    }
+                }
+            }
+        }
+        val repository = ModelRepository(context)
+        val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+        val labels = checkNotNull(repository.acquireVerified(detector)).use {
+            SpeechLanguageDetector(context, detector).use { engine ->
+                inputs.map { it.bounds?.let { bounds ->
+                    val span = CapturedSpeech(it.pcm, bounds).routingRange(detector)
+                    engine.detect(it.pcm.copyOfRange(span.first, span.last + 1))
+                } }
+            }
+        }
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        checkNotNull(repository.acquireVerified(model)).use {
+            LocalRecognizer(context, model, "cs").use { engine ->
+                for ((index, input) in inputs.withIndex()) {
+                    val span = input.bounds?.let { fastConformerDecodeSpan(CapturedSpeech(input.pcm, it)) } ?: input.pcm.indices
+                    val cpu = Process.getElapsedCpuTime()
+                    val words = engine.transcribe(input.pcm, splitOrukeetAtPauses = false, span = span).text.wordsOnly()
+                    val decodeCpu = Process.getElapsedCpuTime() - cpu
+                    val reference = input.clip.reference
+                    Log.i(tag, "fastconformer_rate_result case=${input.clip.name} source=${input.source} " +
+                        "admitted=${input.bounds != null} detected=${labels[index]} words=${reference.size} " +
+                        "edits=${wordEdits(reference.joinToString(" "), words)} cpu_ms=$decodeCpu")
                 }
             }
         }
