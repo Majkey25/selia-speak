@@ -6,6 +6,9 @@ Each preview since 30 November 2026 is a GitHub pre-release with its signed
 APK, checksum and notes: [releases](https://github.com/Majkey25/selia-speak/releases).
 From Preview 133 the Android version code equals the preview number.
 
+- **Preview 136 - 2026-12-10:** the APK is 46% smaller (27.9 MB) and the app
+  opens about 30% faster on the test phone because R8 now removes unused
+  library code; catalog tab labels no longer touch the divider.
 - **Preview 135 - 2026-12-10:** speech model cards show the memory each model
   used on the test phone; plainer model names; the release APK is 30% smaller
   because it contains only the arm64 libraries phones use.
