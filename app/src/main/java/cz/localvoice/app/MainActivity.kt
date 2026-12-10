@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -1381,12 +1383,13 @@ class MainActivity : ComponentActivity() {
                     // The two catalogs share one row; long labels wrap inside their half.
                     if (browserRole == ModelRole.ASR || browserRole == ModelRole.SEMANTIC) {
                         val roles = listOf(ModelRole.ASR, ModelRole.SEMANTIC)
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        // Both halves take the height of the taller label when large text wraps one of them.
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                             roles.forEachIndexed { index, role ->
                                 SegmentedButton(browserRole == role, onClick = {
                                     browserRole = role
                                     message = null
-                                }, shape = SegmentedButtonDefaults.itemShape(index, roles.size),
+                                }, shape = SegmentedButtonDefaults.itemShape(index, roles.size), modifier = Modifier.fillMaxHeight(),
                                     icon = { SpeakIcon(roleIcon(role)) }) { Text(roleName(role)) }
                             }
                         }
