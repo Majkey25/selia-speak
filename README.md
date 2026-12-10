@@ -329,7 +329,10 @@ See [QA](docs/QA.md) for evidence and gaps.
 
 ## License and origin
 
-Selia Speak is open source under the [MIT License](LICENSE). It is based on
-[Local Voice at 51181a9](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2),
-also under MIT. Dependencies and models retain their applicable licenses and
-attribution. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Original Selia Speak material is source-visible proprietary. Official binaries
+may be used without charge under [LICENSE](LICENSE); additional source or
+commercial rights require written permission. This is not an open-source license.
+
+Based on [Local Voice at 51181a9](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2).
+That previously published material retains its MIT grant. Dependencies, models,
+and contributors retain their rights. See [third-party notices](THIRD_PARTY_NOTICES.md).

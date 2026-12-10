@@ -2,7 +2,8 @@ Selia Speak third-party notices
 
 This APK includes APACHE-2.0.txt and WHISPER-MIT.txt alongside this file.
 
-Selia Speak and inherited Local Voice code, Copyright (c) 2026 Majkey25, MIT License.
+Original Selia Speak material, Copyright (c) 2026 Majkey25. All rights reserved; see the Selia Speak license.
+Inherited Local Voice code, Copyright (c) 2026 Majkey25, MIT License.
 See LOCAL-VOICE-MIT.txt for the copyright and permission notice.
 
 sherpa-onnx 1.13.6, k2-fsa contributors, Apache License 2.0.

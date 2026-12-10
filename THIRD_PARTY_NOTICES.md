@@ -1,6 +1,6 @@
 # Third-party notices
 
-Selia Speak uses or downloads the following components under their own licenses.
+Selia Speak uses or downloads the following components. Their original licences apply to them; the project proprietary licence does not replace those licences.
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) Android runtime | Apache-2.0.
 - [Silero VAD](https://github.com/snakers4/silero-vad) by Silero Team | MIT. The APK includes the sherpa-onnx project's [INT8 export](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx) for detecting quiet speech. See [SILERO-MIT.txt](app/src/main/assets/licenses/SILERO-MIT.txt).
@@ -23,7 +23,7 @@ Selia Speak uses or downloads the following components under their own licenses.
 - AndroidX, Jetpack Compose, and Material 3 — Apache-2.0.
 - [OkHttp](https://github.com/square/okhttp) | Apache-2.0. Used for optional cloud requests.
 - [Omnilingual ASR](https://huggingface.co/facebook/omniASR-CTC-300M) model and language metadata — Apache-2.0; the catalog pins both revisions.
-- [Local Voice base](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2) | MIT. Its copyright and license text are retained in [LICENSE](LICENSE).
+- [Local Voice base](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2) | MIT. This previously published material keeps its MIT grant; its copyright and license text are retained in [LICENSE](LICENSE).
 - JUnit 4 — Eclipse Public License 1.0.
 
 The English punctuation model and quiet speech detector are bundled. [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt) owns the pinned URLs, licenses, sizes and hashes for downloadable models. [ModelRepository.kt](app/src/main/java/cz/localvoice/app/ModelRepository.kt) downloads and verifies those files in app-private storage.
