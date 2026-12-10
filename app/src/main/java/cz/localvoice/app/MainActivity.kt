@@ -111,7 +111,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -514,32 +513,32 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             var failed = false
             try {
-                // A large cleanup model does not fit beside a large recognizer on a small phone. In split screen a
-                // dictation can run while the dashboard is visible, so wait for it outside the engine slot.
-                val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
-                val waitsForDictation = !ModelCatalog.allowsLiveCleanup(orukeet, model, totalRamBytes)
-                // The dashboard can stop while waiting for the engine slot or the model hash.
+                // The dashboard can stop while waiting for the engine slot or the model hash, and a speech engine
+                // that cannot share memory with this model can be open in split screen.
                 while (true) {
                     lifecycle.withStarted {}
-                    if (waitsForDictation) ServiceConnection.dictating.first { !it }
+                    val seen = NativeModelGate.version
+                    var blocked = false
                     val finished = SemanticEngine.processWork.withLock {
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
                         val lease = repository.acquireVerified(model)
                         failed = lease == null
                         lease?.use {
                             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
-                            // No suspension between this check and the flag, so a dictation start sees one or the other.
-                            if (waitsForDictation && ServiceConnection.dictating.value) return@withLock false
-                            ServiceConnection.updatePreparingCleanup(model)
+                            if (!NativeModelGate.tryReserveCleanup(model, totalRamBytes)) {
+                                blocked = true
+                                return@withLock false
+                            }
                             try {
                                 SemanticEngine(applicationContext, model).use { it.prepare() }
                             } finally {
-                                ServiceConnection.updatePreparingCleanup(null)
+                                NativeModelGate.releaseCleanup()
                             }
                         }
                         true
                     }
                     if (finished) break
+                    if (blocked) NativeModelGate.awaitChangeFrom(seen)
                 }
             } catch (error: CancellationException) {
                 throw error

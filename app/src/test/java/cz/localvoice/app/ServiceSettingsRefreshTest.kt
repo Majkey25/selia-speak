@@ -241,7 +241,7 @@ class ServiceSettingsRefreshTest {
             totalMem = 5_765_952L * 1_024
         })
         shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
-        ServiceConnection.updatePreparingCleanup(gemma)
+        assertTrue(NativeModelGate.tryReserveCleanup(gemma, 5_765_952L * 1_024))
         try {
             AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
             val mic = requireNotNull(bubble(service))
@@ -253,12 +253,10 @@ class ServiceSettingsRefreshTest {
             idle()
             assertTrue(mic.performClick())
             assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
-            assertTrue(ServiceConnection.dictating.value)
         } finally {
-            ServiceConnection.updatePreparingCleanup(null)
+            NativeModelGate.releaseCleanup()
             controller.destroy()
         }
-        assertFalse(ServiceConnection.dictating.value)
     }
 
     @Test
@@ -282,11 +280,11 @@ class ServiceSettingsRefreshTest {
             totalMem = 5_765_952L * 1_024
         })
         shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
-        ServiceConnection.updatePreparingCleanup(gemma)
+        assertTrue(NativeModelGate.tryReserveCleanup(gemma, 5_765_952L * 1_024))
         try {
             AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
             val mic = requireNotNull(bubble(service))
-            // A Czech route to Orukeet can load it beside Gemma.
+            // A Czech route could open Orukeet, which does not fit beside Gemma on this phone.
             assertTrue(mic.performClick())
             assertEquals(context.getString(R.string.dictation_cleanup_preparing), ShadowToast.getTextOfLatestToast())
             assertEquals(context.getString(R.string.dictation_start), mic.contentDescription)
@@ -297,7 +295,7 @@ class ServiceSettingsRefreshTest {
             assertTrue(mic.performClick())
             assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
         } finally {
-            ServiceConnection.updatePreparingCleanup(null)
+            NativeModelGate.releaseCleanup()
             controller.destroy()
         }
     }

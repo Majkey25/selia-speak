@@ -344,8 +344,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             toast(getString(R.string.dictation_microphone_required))
             return
         }
-        // A cleanup model loading in the app does not fit beside a large recognizer on a small phone.
-        val preparingCleanup = ServiceConnection.preparingCleanup.value
+        // A cleanup model loading in the app does not fit beside a large recognizer on a small phone. Speech engines
+        // also wait at open, so this only spares the user a recording that would stall until preparation ends.
+        val preparingCleanup = NativeModelGate.preparingCleanup.value
         if (transcription == null && preparingCleanup != null) {
             val memory = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo)
             // Routing reaches only installed routes and, when enabled, the automatic fallback.
@@ -387,7 +388,6 @@ class VoiceAccessibilityService : AccessibilityService() {
             running.formatterInputForTest = nextFormatterInputForTest.getAndSet(null)
         }
         session = running
-        ServiceConnection.updateDictating(true)
         hideUndo(clearSnapshot = true)
         try {
             if ((previewNeeded || orukeetPreview) && config.semanticEnabled && cleanup == null) startLiveCleanup(running)
@@ -707,7 +707,6 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (session === running && editing !== cleanupDrain) editing?.join()
                 if (session === running) {
                     session = null
-                    ServiceConnection.updateDictating(false)
                     if (committed) {
                         setState(State.READY)
                         showUndo()
@@ -1165,7 +1164,6 @@ class VoiceAccessibilityService : AccessibilityService() {
         val liveCleanup = running?.cleanup?.worker
         val processing = processingJob
         session = null
-        ServiceConnection.updateDictating(false)
         if (running?.keepOriginal != null) hideRawBubble()
         val captureRelease = capture.cancel()
         running?.input?.close()

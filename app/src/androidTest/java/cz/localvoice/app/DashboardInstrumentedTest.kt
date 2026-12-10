@@ -206,7 +206,7 @@ class DashboardInstrumentedTest {
         val verifying = CompletableDeferred<Unit>()
         val resumeVerification = CountDownLatch(1)
         val preparing = async(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
-            ServiceConnection.preparingCleanup.first { it == model }
+            NativeModelGate.preparingCleanup.first { it == model }
         }
         check(ModelRepository.observeVerificationForTest == null)
         try {

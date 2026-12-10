@@ -3808,7 +3808,7 @@ class FloatingDictationPowerInstrumentedTest {
                     val labels = listOf("pl", "cs", "en").iterator()
                     val handoff = recognition.nativeWork.withLock {
                         checkNotNull(ModelRepository(context).acquireVerified(english)).use {
-                            recognition.openSpeechModel(preview.choice).use { open ->
+                            recognition.openSpeechModelNow(preview.choice).use { open ->
                                 recognition.finishWithOpenModel(config, open, captured, "en", streamingPreview = preview,
                                     detectLanguage = {
                                         if (labels.hasNext()) labels.next()

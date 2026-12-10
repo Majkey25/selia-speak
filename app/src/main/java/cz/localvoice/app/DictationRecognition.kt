@@ -1796,7 +1796,20 @@ internal class DictationRecognition(
         }
     }
 
-    fun openSpeechModel(choice: RecognitionChoice): LocalRecognizer = try {
+    // Waits while the dashboard prepares a cleanup model that cannot share memory with this speech model.
+    suspend fun openSpeechModel(choice: RecognitionChoice): LocalRecognizer {
+        while (true) {
+            val seen = NativeModelGate.version
+            try {
+                return openSpeechModelNow(choice)
+            } catch (_: CleanupPreparingException) {
+                NativeModelGate.awaitChangeFrom(seen)
+            }
+        }
+    }
+
+    // Throws CleanupPreparingException instead of waiting.
+    fun openSpeechModelNow(choice: RecognitionChoice): LocalRecognizer = try {
         openRecognizer(choice.model, choice.language.takeIf { choice.model.manualLanguage })
     } catch (error: LinkageError) {
         throw IllegalStateException("Local speech runtime could not be loaded", error)

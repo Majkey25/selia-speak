@@ -28,6 +28,10 @@ import com.k2fsa.sherpa.onnx.SpokenLanguageIdentificationWhisperConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -44,6 +48,58 @@ private object RecognitionSlot {
     fun acquire() = check(slot.tryAcquire()) { "Close the previous speech engine before starting another" }
     fun release() = slot.release()
 }
+
+// A large cleanup model and a large speech engine do not fit together on a phone below 6 GiB. The dashboard
+// reserves the cleanup model while it prepares it, and each speech engine registers from open until its
+// native memory is released, so neither side starts beside an incompatible other.
+internal object NativeModelGate {
+    private class Reservation(val model: ModelSpec, val totalRamBytes: Long)
+
+    private val lock = Any()
+    private val openSpeech = mutableListOf<ModelSpec>()
+    private var reservation: Reservation? = null
+    private val reserved = MutableStateFlow<ModelSpec?>(null)
+    private val changes = MutableStateFlow(0L)
+
+    // The cleanup model the dashboard is preparing, if any.
+    val preparingCleanup = reserved.asStateFlow()
+    val version: Long get() = changes.value
+
+    fun tryReserveCleanup(model: ModelSpec, totalRamBytes: Long): Boolean = synchronized(lock) {
+        check(reservation == null) { "A cleanup model is already being prepared" }
+        if (openSpeech.any { !ModelCatalog.allowsLiveCleanup(it, model, totalRamBytes) }) return false
+        reservation = Reservation(model, totalRamBytes)
+        reserved.value = model
+        true
+    }
+
+    fun releaseCleanup() {
+        synchronized(lock) {
+            reservation = null
+            reserved.value = null
+        }
+        changes.update { it + 1 }
+    }
+
+    fun tryRegisterSpeech(model: ModelSpec): Boolean = synchronized(lock) {
+        val held = reservation
+        if (held != null && !ModelCatalog.allowsLiveCleanup(model, held.model, held.totalRamBytes)) return false
+        openSpeech += model
+        true
+    }
+
+    fun releaseSpeech(model: ModelSpec) {
+        synchronized(lock) { openSpeech.remove(model) }
+        changes.update { it + 1 }
+    }
+
+    // Read version before a failed attempt, so a release between the attempt and the wait is not missed.
+    suspend fun awaitChangeFrom(seen: Long) {
+        changes.first { it != seen }
+    }
+}
+
+internal class CleanupPreparingException : IllegalStateException("The cleanup model is being prepared")
 
 internal fun requireWorkerThread() {
     check(Looper.myLooper() != Looper.getMainLooper()) { "Speech processing must run off the main thread" }
@@ -78,6 +134,7 @@ class LocalRecognizer internal constructor(
     private val assets = context.assets
     private var lease: AutoCloseable? = null
     private var slotHeld = false
+    private var gateHeld = false
     private var offline: OfflineRecognizer? = null
     private var online: OnlineRecognizer? = null
     private var activeStream: StreamingRecognition? = null
@@ -96,6 +153,8 @@ class LocalRecognizer internal constructor(
         require(!nemoBeamSearchForTest || BuildConfig.DEBUG && spec.family == ModelFamily.PARAKEET)
         require(orukeetProviderForTest == null || BuildConfig.DEBUG && spec.id == ModelCatalog.ORUKEET_MODEL_ID)
         try {
+            if (!NativeModelGate.tryRegisterSpeech(spec)) throw CleanupPreparingException()
+            gateHeld = true
             RecognitionSlot.acquire()
             slotHeld = true
             lease = repository.acquire(spec)
@@ -482,6 +541,8 @@ class LocalRecognizer internal constructor(
                 } finally {
                     if (slotHeld) RecognitionSlot.release()
                     slotHeld = false
+                    if (gateHeld) NativeModelGate.releaseSpeech(spec)
+                    gateHeld = false
                 }
             }
         }
