@@ -81,7 +81,7 @@ Status as of 2026-12-10. Update a row whenever its status changes.
   pins a local test-signed release and specifies how to record
   the live microphone and editor results.
 * Speech recognition on Android 11+. The Android 16 emulator passed a Settings Search replay with Gboard, Zipformer live preview, all 17 reference words, and Undo. Physical microphone input on Android 11 and later, TalkBack and OEM keyboards are untested.
-* Play listing: English and Czech text and five English screenshots are in `store/`. Czech screenshots and the 1024x500 feature graphic are missing.
+* Play listing: English and Czech text and five screenshots in each language are in `store/`. The 1024x500 feature graphic is missing.
 
 ## Waiting for the user
 

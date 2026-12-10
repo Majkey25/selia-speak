@@ -27,4 +27,8 @@ columns, so it stays within Play's 2:1 limit without cutting app content.
 pwsh -NoProfile -File scripts/crop-store-screenshot.ps1 -Source raw.png -Destination store/screenshots/en/1-microphone.png
 ```
 
-Czech screenshots and a 1024 by 500 feature graphic are still missing.
+`screenshots/cs` holds the same five screens in Czech, taken on an Android 16
+emulator with a fresh install (one speech model, routing off) and the app
+language set to Czech. Crop those with `-Top 130`.
+
+A 1024 by 500 feature graphic is still missing.
