@@ -20,6 +20,16 @@ class ModelCatalogTest {
     }
 
     @Test
+    fun slowLiveTextWarningsNameStreamingSpeechModelsSlowerThanSpeech() {
+        assertTrue(ModelCatalog.slowLiveTextFactor.isNotEmpty())
+        ModelCatalog.slowLiveTextFactor.forEach { (id, factor) ->
+            val model = ModelCatalog.byId(id)
+            assertTrue(model?.role == ModelRole.ASR && model.streaming, id)
+            assertTrue(factor > 1.0, id)
+        }
+    }
+
+    @Test
     fun benchmarkComparisonUsesACompatibleLanguageWithoutChangingThePrimaryChoice() {
         val orukeet = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         val parakeet = requireNotNull(ModelCatalog.byId("parakeet-tdt-v3-int8"))

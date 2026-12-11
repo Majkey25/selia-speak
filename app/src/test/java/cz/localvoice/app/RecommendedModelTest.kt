@@ -13,6 +13,13 @@ class RecommendedModelTest {
     }
 
     @Test
+    fun recommendsTheBestRemainingModelWhenAFilterHidesTheOverallWinner() {
+        // Parakeet v3 has the next lowest Czech FLEURS WER (26.84%).
+        val withoutOrukeet = ModelCatalog.models.filter { it.id != ModelCatalog.ORUKEET_MODEL_ID }
+        assertEquals(ModelCatalog.PARAKEET_V3_MODEL_ID, recommendedSpeechModel(withoutOrukeet, "cs"))
+    }
+
+    @Test
     fun recommendsNothingWithoutComparableMeasurements() {
         assertNull(recommendedSpeechModel(ModelCatalog.models, "xx"))
         assertNull(recommendedSpeechModel(ModelCatalog.models.filter { it.id == ModelCatalog.ORUKEET_MODEL_ID }, "cs"))

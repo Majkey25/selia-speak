@@ -132,6 +132,10 @@ object ModelCatalog {
         "nemotron-3-5-streaming-560ms-int8" to 781_988,
     )
 
+    // Streaming models measured too slow for live text on MEMORY_DEVICE, as decode time over audio length. Parakeet
+    // Unified took 18.6 to 27.4 s per 2.7 to 4.0 s clip and returned text for one clip of six. See docs/QA.md.
+    internal val slowLiveTextFactor: Map<String, Double> = mapOf("parakeet-unified-en-560ms-int8" to 6.9)
+
     internal fun supportsRoutedParakeetPreparation(id: String?): Boolean =
         id == PARAKEET_V2_MODEL_ID || id == PARAKEET_V3_MODEL_ID
 

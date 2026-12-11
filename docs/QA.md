@@ -14776,3 +14776,24 @@ suites above.
 adb -s DEVICE shell am instrument -w -e memoryModel gemma-4-e2b-editing -e class cz.localvoice.app.ModelMemoryInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 adb -s DEVICE logcat -d -s SeliaSpeakMemory:I
 ```
+
+## Catalog and dashboard fixes after the Preview 136 review
+
+Recommendations now use the models that the catalog filters leave visible.
+A JVM test removes Orukeet, the overall Czech winner at 20.53% WER, and
+checks that Parakeet v3 at 26.84% is recommended instead. Before the change
+a filter that hid the winner left no recommendation at all.
+
+The Parakeet Unified card keeps its live recognition label and now adds, in
+the error color, that on the Huawei YAL-L21 it decoded about 6.9 times slower
+than speech and could not show live text there. The figure comes from
+[Expanded English models on Huawei](#expanded-english-models-on-huawei). A
+JVM test allows such notes only for streaming speech models slower than real
+time. The card was checked on the Huawei.
+
+`DashboardInstrumentedTest` opened the model library only through the
+"Choose speech model" or "Change speech model" button. With language routing
+on, the dashboard labels the same button "Change default speech model", so
+seven cases failed on the Huawei. The helper now accepts all three labels.
+The class passed 24 of 24 on the Huawei with routing on. The original APKs
+and the bound service were restored afterwards.

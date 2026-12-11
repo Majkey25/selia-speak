@@ -1343,10 +1343,11 @@ class MainActivity : ComponentActivity() {
             else -> ModelSort.SIZE
         }
         val ranking = if (effectiveSort == ModelSort.SPEED) speedComparison else errorComparison
-        // Recommend for the filtered language, else the dictation language, else the phone language.
+        // Recommend for the filtered language, else the dictation language, else the phone language, among the
+        // models the filters leave visible, so hiding the overall winner still recommends the best visible one.
         val recommendationLanguage = language ?: config.language ?: resources.configuration.locales[0].language
         val recommendedId = when (browserRole) {
-            ModelRole.ASR -> recommendedSpeechModel(ModelCatalog.models, recommendationLanguage)
+            ModelRole.ASR -> recommendedSpeechModel(matching, recommendationLanguage)
             ModelRole.SEMANTIC -> ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID
             else -> null
         }
@@ -1544,6 +1545,11 @@ class MainActivity : ComponentActivity() {
                 }))
             }
             Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+            ModelCatalog.slowLiveTextFactor[model.id]?.let { factor ->
+                Text(getString(R.string.live_text_too_slow,
+                    String.format(resources.configuration.locales[0], "%.1f", factor), ModelCatalog.MEMORY_DEVICE),
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             if (model.role == ModelRole.FORMATTER) Text(getString(R.string.formatter_help),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.id == "qwen3-06b-editing") Text(getString(R.string.semantic_small_limit),

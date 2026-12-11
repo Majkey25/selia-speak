@@ -2219,8 +2219,10 @@ class DashboardInstrumentedTest {
         }
     }
 
+    // With language routing on, the same button reads "Change default speech model".
     private fun openLibrary() = ui.onNode(
-        (hasText(text(R.string.choose_model)) or hasText(text(R.string.change_model))) and hasClickAction(),
+        (hasText(text(R.string.choose_model)) or hasText(text(R.string.change_model)) or
+            hasText(text(R.string.change_default_speech_model))) and hasClickAction(),
     ).performScrollTo().performClick()
 
     private fun openDashboard() {
