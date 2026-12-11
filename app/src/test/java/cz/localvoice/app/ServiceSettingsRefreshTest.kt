@@ -12,6 +12,7 @@ import android.text.InputType
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.ImageButton
@@ -59,6 +60,20 @@ import org.robolectric.shadows.ShadowWindowManagerImpl
 @LooperMode(LooperMode.Mode.PAUSED)
 class ServiceSettingsRefreshTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
+
+    @Test
+    fun dictationActionsGiveEightSecondsOnAndroid9() {
+        assertEquals(8_000L, context.dictationActionTimeoutMillis())
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun dictationActionsRespectTheSystemTimeForInteractiveControls() {
+        val accessibility = shadowOf(context.getSystemService(AccessibilityManager::class.java))
+        assertEquals(8_000L, context.dictationActionTimeoutMillis())
+        accessibility.setInteractiveUiTimeout(30_000)
+        assertEquals(30_000L, context.dictationActionTimeoutMillis())
+    }
 
     @Before
     fun resetSettings() {

@@ -147,10 +147,16 @@ class SemanticDraftTest {
     }
 
     @Test
-    fun replacingEarlierTextWithOnlyNewSpeechRequiresReview() = runBlocking<Unit> {
+    fun tailReplacementRequiresReviewIfItMayDropEarlierText() = runBlocking<Unit> {
         val prior = "Termín platby jsme ověřili."
         val spoken = "Těch 900 korun neposílej, promiň, účet je zablokovaný."
         val longDraft = "Earlier sentence. ".repeat(100) + prior
+        val detailedDraft = "Please leave the signed contract on the desk in the front room and keep the original receipt " +
+            "in the folder by the window. The visitor can collect it on Monday after the morning appointment."
+        val correction = "Actually, the visitor comes on Tuesday."
+        val longerDraft = "Earlier sentence. ".repeat(160) + detailedDraft
+        val tailStart = SemanticDraft.request(longerDraft, correction, "auto").tailStart
+        val correctedTail = longerDraft.substring(tailStart).replace("Monday", "Tuesday")
         data class Case(val draft: String, val input: String, val response: String, val review: Boolean)
         val cases = listOf(
             Case(prior, spoken, spoken, true),
@@ -166,6 +172,11 @@ class SemanticDraftTest {
             Case("Tuesday.", "Actually Monday.", "Monday.", true),
             Case("The meeting is at eight. Bring the receipt.", "Actually at nine. Pack the keys.",
                 "The meeting is at nine. Bring the receipt. Pack the keys.", false),
+            Case(detailedDraft, "Send me the receipt by Friday.", "Please forward the receipt before Friday.", true),
+            Case(detailedDraft, correction, detailedDraft.replace("Monday", "Tuesday"), false),
+            Case(longerDraft, correction, correctedTail, false),
+            Case(detailedDraft, "Remove the last sentence.",
+                detailedDraft.substringBefore(" The visitor"), false),
         )
         for (case in cases) {
             var requiresReview = false

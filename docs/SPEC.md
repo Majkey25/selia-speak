@@ -7,8 +7,9 @@ a dashboard with status, stop/resume, permissions, and model selection.
 
 The normal keyboard remains selected. The movable accessibility overlay requires
 a visible keyboard, eligible focused field, accepted disclosure, and enabled
-dictation. Tap toggles recording; holding supports push-to-talk. Cancel and an
-eight-second Undo are separate controls.
+dictation. A tap toggles recording and holding supports push-to-talk. Cancel
+and Undo are separate controls. Undo lasts eight seconds by default. Android
+10 and later can extend it through **Time to take action**.
 
 The idle microphone checks eligibility on focus, window and text changes.
 During recording or processing, caret changes also check field ownership.
@@ -105,6 +106,9 @@ an inconclusive preview. A prepared opening can be reused when its samples
 match the final capture. A preopened Orukeet recognizer follows the same final
 checks. If it cannot run the detector alongside recognition, it closes before
 the app retries the final route with the detector alone.
+When Stop uses a live post-pause window whose samples exactly match the final
+capture, it also reuses the sustained speech check from preview. The opening
+still needs its own speech check.
 The ending window lies after the final opening window
 and must contain at least two seconds between detected speech bounds for
 VoxLingua or three seconds for Whisper. A different assigned language
@@ -215,8 +219,11 @@ text and selection still match the dictation. A change to that target cancels
 the pending insertion, and the finished text is offered to copy. If the field
 leaves the screen while recording, the microphone stops and the captured
 speech is processed the same way. A field that stays focused but changes,
-such as a moved caret, still cancels. Reopening the keyboard can show Undo for the
-remainder of its original eight-second window.
+such as a moved caret, still cancels. Reopening the keyboard can show Undo for
+the remainder of its existing window.
+An Android request to interrupt accessibility feedback dismisses any pending
+Copy dialog. Dictation and its Undo action continue to follow the current
+editor state. Unbinding the service ends the recording and clears its controls.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
 the visible draft while cleanup runs. If a matching contextual edit is
@@ -227,6 +234,11 @@ If the editor refuses a live write and a
 fresh read confirms the same field, text and selection, capture continues
 without further preview writes. Stop still processes and inserts the final
 transcript using the normal target checks.
+If final recognition returns no words or cannot continue because the assigned
+model is missing, Selia restores the original editor text and caret. The
+missing-model message still names the required model. If the restored field
+still matches, Selia offers the last acknowledged live preview in a copy dialog
+and labels it as partial. Copying requires an explicit tap.
 If an accepted write times out after Stop,
 the service checks briefly for it in the same field and rolls back a matching
 late write before offering Copy. A provisional write that times out offers the
@@ -238,9 +250,13 @@ limit, **Copy original** writes only the recognized speech to the clipboard.
 Copying leaves the field and the Undo deadline intact.
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
-Unseen older content cannot be rewritten. A failed final cleanup leaves
-**Use original transcript** available for eight seconds when the raw text
-fits the same eligible field. Choosing it uses the usual target and write
+Unseen older content stays outside tail replacements. If the trimmed tail has
+at least 160 UTF-16 code units and the trimmed replacement is shorter than
+half that length, the service keeps the original transcript and offers the
+proposed shorter edit.
+A failed final cleanup leaves **Use original transcript** available for the
+same accessibility timeout as Undo when the raw text fits the same eligible
+field. Choosing it uses the usual target and write
 checks. If no choice is made or the field cannot accept it, the service
 rolls back the provisional draft if it still matches and offers the raw text
 to copy. Moving the caret or leaving the target cancels the offer.

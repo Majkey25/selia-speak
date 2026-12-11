@@ -84,7 +84,7 @@ class ClipboardFallbackTest {
     }
 
     @Test
-    fun pendingCopyExpiresAndIsDismissedWhenServiceIsInterrupted() {
+    fun pendingCopyExpiresAndIsDismissedOnFeedbackInterruptOrUnbind() {
         val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
         val service = controller.get()
         val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -103,7 +103,13 @@ class ClipboardFallbackTest {
             assertFalse(interrupted.isShowing)
             assertEquals("keep me", clipboard.primaryClip?.getItemAt(0)?.text)
             assertTrue(ServiceConnection.connected.value)
+
+            service.offerCopy("transcript before unbind")
+            val beforeUnbind = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(beforeUnbind.isShowing)
             service.onUnbind(null)
+            assertFalse(beforeUnbind.isShowing)
+            assertEquals("keep me", clipboard.primaryClip?.getItemAt(0)?.text)
             assertFalse(ServiceConnection.connected.value)
         } finally {
             controller.destroy()

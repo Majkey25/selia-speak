@@ -54,7 +54,7 @@ From the T3 thread "Lokální Android speech-to-text aplikace"
 
 ## Goals and status
 
-Status as of 2026-12-10. Update a row whenever its status changes.
+Status as of 2026-12-11. Update a row whenever its status changes.
 
 | Goal | Status |
 | --- | --- |
@@ -68,7 +68,7 @@ Status as of 2026-12-10. Update a row whenever its status changes.
 | Proprietary license; GitHub repo and Google Play | Proprietary license restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. GitHub repo and pre-releases done; versionCode follows the preview number from 133. Play internal testing has version 1 (0.1.0) from 16 November; newer uploads and the listing refresh wait for the user's Play Console login. |
 | Proprietary license in the user's other repos | 9 of 10 done. [SeliaLists #31](https://github.com/Majkey25/selia-lists/pull/31) is still open and needs another maintainer's approval. |
 | Windows, Linux and macOS apps with a shortcut | Later stage. Not started. |
-| Quality bar: 9.5/10 on every dimension (2026-12-10 request), counting only what can be measured here | Not reached. Independent reviews on 2026-12-10: Fable 6.6 then 7.1, Sol 7.5. After Preview 136: Fable 7.7, Sol 8.0; language routing (5.5 to 5.7) and cleanup (5.7 to 7.0) score lowest. Do not put the PC to sleep until it is. |
+| Independent quality rating | The user paused the scoring goal on 2026-12-11 to finish the current build. After Preview 136, Fable gave 7.7 and Sol gave 8.0. Language routing and cleanup scored lowest. |
 
 ## Open work
 
@@ -80,7 +80,7 @@ Status as of 2026-12-10. Update a row whenever its status changes.
   The [independent dictation check](.reference/independent-dictation-check/README.md)
   pins a local test-signed release and specifies how to record
   the live microphone and editor results.
-* Speech recognition on Android 11+. The Android 16 emulator passed a Settings Search replay with Gboard, Zipformer live preview, all 17 reference words, and Undo. Physical microphone input on Android 11 and later, TalkBack and OEM keyboards are untested.
+* Speech recognition on Android 11+. The Android 16 emulator passed a Settings Search replay with Gboard, Zipformer live preview, all 17 reference words, and Undo. Physical microphone input on Android 11 and later and OEM keyboards are untested. With TalkBack active on Huawei, the [accessibility actions](docs/QA.md#talkback-on-huawei) for Start, Stop and Undo passed. Spoken output, navigation and physical gestures still need verification.
 * Play listing: English and Czech text, five screenshots and a 1024x500 feature graphic in each language are in `store/`. Uploading them waits for the user.
 
 ## Waiting for the user
@@ -157,6 +157,108 @@ check truly needs it, and stop it afterwards.
 * 2026-12-10: added English and Czech 1024x500 Play feature graphics rendered from `store/feature-graphic.html`. CI now runs the six model-free instrumented test classes on Android 9 and Android 16 emulators; locally they passed 46/46 on both after a System UI dialog was closed on Android 16. The local emulators were deleted afterwards.
 * 2026-12-10: [R8 now shrinks release APKs](docs/QA.md#r8-shrinking-for-release-apks): 51.2 to 27.9 MB, and Huawei cold start from a 459 to a 322 ms median over 16 launches each. Native paths passed on an instrumentable R8 build; the shipped configuration passed a dashboard, catalog and practice-field recording check without crashes. The handset was restored.
 * 2026-12-10: Preview 136 published (27.9 MB, R8, catalog tab labels clear of the divider) after CI passed verify and both emulator jobs; the downloaded APK matched its checksum. With Wi-Fi validated, the Preview 136 build sent and received [zero bytes](docs/QA.md#no-network-traffic-from-the-preview-136-build) across two recordings and both catalogs. After the Preview 136 tag, cleanup model cards gained [measured memory](docs/QA.md#memory-each-cleanup-model-adds-on-huawei): about 3.3 GB for Gemma 4 E2B and Qwen3 1.7B and 2.5 GB for Qwen3 0.6B. This ships in the next preview. CI device jobs got their own dependency cache after Maven Central rate-limited two runs.
+* 2026-12-11: Undo and the offer to insert the original transcript now use Android's accessibility timeout. With the system set to 30 seconds, [Android 16 replay](docs/QA.md#undo-with-androids-accessibility-timeout) inserted 17 of 17 words and Undo restored Settings Search after 10.076 seconds. Android 9 keeps the eight-second default. All 303 JVM tests, debug and release lint, and APK builds passed. The English and Czech Ready instructions now describe opening the keyboard in an editable field.
+* 2026-12-11: [Local cleanup now preserves the transcript](docs/QA.md#reviewing-a-substantially-shortened-draft-tail) when the model substantially shortens an existing draft tail. A tested short paraphrase previously bypassed review. The model's proposal is available through **Use shorter edit**. Date corrections and a limited deletion pass the same regression test. The test supplies model responses and does not measure live inference.
+* 2026-12-11: [rechecked local switching on the current candidate](docs/QA.md#current-candidate-routing-and-workload-on-huawei). All 12 Huawei PCM replays committed with Undo. Fallback chose Orukeet twice for Czech then English and reduced edits from 13 to 7 of 15. The reverse order stayed on Zipformer with 12 of 15 edits. Ready CPU was 50 to 149 ms per 10 s on USB. The original handset state was restored. That day's [first evaluation APK](.reference/independent-dictation-check/selia-speak-evaluation-136.apk) had a verified v3 signature. Its physical evaluation was pending.
+* 2026-12-11: [changed the English route in Settings on Huawei](docs/QA.md#changing-the-english-route-on-the-current-huawei-build). The debug decode observer confirmed Orukeet, then Zipformer, with 0 edits in 17 words each. FastConformer kept the Czech route and made one edit in 11 words. All three takes passed Undo. The two local release runs stopped in the instrumentation runner before collecting a transcript. The original Huawei state was restored.
+* 2026-12-11: ran the [current production code in a standalone editor](docs/QA.md#production-build-in-a-standalone-editor) on the offline Huawei with local versionCode 134. English scored 0/17 edits. The English-to-Czech take showed Czech words before Stop and scored 13/28 edits after Stop. Both takes passed Undo and the caret check. The original handset state was restored.
+* 2026-12-11: checked the [fixed decoder disagreement rule](docs/QA.md#checking-agreement-between-czech-decoders) on 13 additional matched Huawei replays. FastConformer improved nine Czech clauses on identical samples, reducing edits from 27 to 15. The 0.80 cutoff selected none. Automatic decoder selection stays unchanged pending evidence for a reliable selector.
+* 2026-12-11: removed the [duplicate live pause verification call](docs/QA.md#reusing-verified-voxlingua-files-during-a-live-pause-check) when Zipformer already has a verified VoxLingua detector. All 12 paired Huawei replays kept the same routes, preview, committed text and Undo. The two builds' workload measurements did not isolate a CPU saving. The original handset state was restored.
+* 2026-12-11: [measured app, audio service and audio HAL CPU on Huawei](docs/QA.md#audio-and-app-cpu-during-editor-dictation-on-huawei). All six pinned PCM editor takes committed and passed Undo. On the 54-word mixed take, enabling fallback changed Zipformer to Orukeet, reduced edits from 16 to 1 in both repeats and added 7.90 to 8.53 s of app CPU through editor ready. The audio service and HAL used 2.92 to 3.10 s of CPU during the 22.4 s recording across all arms. The handset was restored. The sampler's overhead limits whole-device comparisons.
+* 2026-12-11: fixed [loss of dictation when Android interrupts accessibility feedback](docs/QA.md#keeping-dictation-after-an-accessibility-feedback-interruption). On Huawei the original code removed Stop. After the fix, English Zipformer inserted all 17 words and Undo restored the original selection after a second interruption. The clipboard test verifies dismissal on both feedback interruption and service unbind. All 303 JVM tests, lint and APK builds passed. The original handset state was restored.
+* 2026-12-11: [reused speech confirmation for a matching live Czech ending](docs/QA.md#reusing-speech-confirmation-for-a-matching-live-ending). Removed one Silero pass that took 30 ms on the Huawei baseline. Both builds chose Orukeet for the mixed recording and produced identical text with one edit in 28 words. The four single-language controls, Undo and Cancel passed in both builds. All 303 JVM tests, lint and APK builds passed. The original handset state was restored.
+* 2026-12-11: [verified Start, Stop and Undo through accessibility actions while TalkBack was active](docs/QA.md#talkback-on-huawei). On Huawei the test inserted all 17 reference words and Undo restored the original selection, despite two Android feedback interruptions. A separate injected double tap did not start recording. Both runs restored the phone.
+* 2026-12-11: refreshed the [independent evaluation package](.reference/independent-dictation-check/README.md) at production patch `dde08fb`. The test-signed release matched the unsigned release across all 181 payload entries. All 303 JVM tests passed and release lint reported 0 errors and 25 warnings. The exact APK installed on a clean Android 16 emulator and opened onboarding, the dashboard and both catalogs offline. The Czech filter showed a Czech recommendation and error rate. The emulator was removed. Physical dictation and the independent rating remain pending.
+* 2026-12-11: preserved the acknowledged live preview when Stop returned an empty transcript. On the offline Huawei, both builds showed all 17 words before the test supplied a blank final result. The baseline offered no recovery. The candidate restored the editor text and caret and offered exactly the partial preview to copy. Silence, tone, a subsequent 17-word insertion and Undo passed in the same run. All 303 JVM tests, debug and release lint, and APK builds passed. The original handset state was restored. [Baseline test](.reference/huawei-return-paused/empty-preview-baseline-test.log) | [Candidate test](.reference/huawei-return-paused/empty-preview-candidate-test.log) | [Device restoration](.reference/huawei-return-paused/empty-preview-candidate-device.txt)
+* 2026-12-11: [measured longer direct Orukeet dictation](#direct-orukeet-on-longer-inputs) on the offline Huawei. All six replays inserted text and passed Undo. The 94.24 s input took about 9.6 s after Stop with either setting. Live preview raised recording CPU from 3.55 s to 23.82 s on that input and produced the same final text. The handset was restored.
+* 2026-12-11: [compared the actual preview and final inputs](#preview-and-final-orukeet-inputs) on the long Huawei replay. None of the 20 Orukeet preview clauses could supply an exact input for the 20 final clauses. Direct Nemotron offered Undo after 1.051 s versus 9.703 s for direct Orukeet, with 70 versus 49 edits in 187 words and 59.42 versus 42.94 s of total app CPU. Both inserted text, passed Undo and restored the handset state.
+* 2026-12-11: preserved the live preview when Stop requires a missing language model. On the offline Huawei, PCM replay showed an English preview and VoxLingua detected a Czech ending. The baseline named the missing model and discarded the preview. The candidate kept that message, restored the field and caret, and offered the partial preview without including the editor's existing text. The control with live preview off also passed. In both candidate runs, a subsequent English recording inserted all 17 words, Undo restored the field, and the original handset state was restored. All 303 JVM tests, debug and release lint, and APK builds passed. [Baseline test](.reference/huawei-return-paused/missing-ending-preview-baseline-test.log) | [Candidate test](.reference/huawei-return-paused/missing-ending-preview-candidate-test.log) | [Routing trace](.reference/huawei-return-paused/missing-ending-preview-candidate-trace.log) | [Preview-off test](.reference/huawei-return-paused/missing-ending-preview-control-test.log) | [Device restoration](.reference/huawei-return-paused/missing-ending-preview-candidate-device.txt)
+* 2026-12-11: refreshed the [independent evaluation package](.reference/independent-dictation-check/README.md) at production patch `07d98cf`. The test-signed release matched all 181 unsigned APK payload entries and the installed base APK matched its checksum. On clean Android 16, the app downloaded FastConformer Czech and selected it offline. In Android Settings Search with Gboard, Stop and Cancel both released an unsilenced 16 kHz microphone capture and preserved the typed text. The emulator received no speech and was removed. The physical microphone trial and independent rating are pending. [Audio and APK trace](.reference/independent-dictation-check/android16-07d98cf-audio.txt)
+* 2026-12-11: checked the earlier English-only false switch on the current debug build. On a new Huawei speaker-to-microphone capture at volume 8/15, VoxLingua labeled both phrases English. Zipformer committed in 2.008 s after Stop with 5 edits in 26 words. An Orukeet replay of that same capture made 0 edits. The English-to-Czech control confirmed Czech live, switched to Orukeet, and committed in 3.290 s with 2 edits in 27 words. Its Orukeet replay matched the editor. Both takes passed Undo. The earlier capture with the wrong Czech label was unavailable, so the new results do not validate a guard against that label. Routing stayed unchanged and the handset state was restored. [Routing and replay trace](.reference/huawei-return-paused/english-tail-diagnosis-trace.log) | [Test](.reference/huawei-return-paused/english-tail-diagnosis-test.log) | [Device restoration](.reference/huawei-return-paused/english-tail-diagnosis-device.txt)
+* 2026-12-11: packaged [Preview 137](.reference/preview137/notes.md) locally at the user’s request. The release build passed and the APK uses the same certificate as Preview 136, with version code 137. The unsigned and signed payloads matched across all 181 entries. Device evidence comes from earlier builds of the same production source, `07d98cf`. The automatic scoring goal is paused.
+
+## Direct Orukeet on longer inputs
+
+One Huawei YAL-L21 ran the debug production patch `cbd92eb` on USB. The
+test joined eight previously used English and Czech clips into playlists of
+4, 10 and 20 clips, repeating the source clips as needed. Each join added one
+second of silence. Each pair used the same PCM replay and changed only Live
+Preview. The order was off then on for 4 and 20 clips, and on then off for 10.
+The listed input durations include the joins and the 1.5 s tail. The replay
+adds another 0.5 s of silence at each edge, and Stop can add trailing zeros.
+
+| Input (s) | Preview | Word edits | Recording CPU (s) | Post-Stop CPU (s) | Stop to Undo visible (s) | RSS at Stop / Undo (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 18.48 | Off | 13/33 | 3.928 | 4.049 | 2.258 | 992 / 1065 |
+| 18.48 | On | 13/33 | 7.271 | 3.972 | 2.224 | 1049 / 1108 |
+| 46.98 | Off | 27/92 | 3.974 | 9.736 | 4.960 | 995 / 1029 |
+| 46.98 | On | 27/92 | 12.723 | 9.798 | 4.985 | 1035 / 983 |
+| 94.24 | Off | 49/187 | 3.549 | 19.647 | 9.690 | 993 / 1109 |
+| 94.24 | On | 49/187 | 23.819 | 19.355 | 9.617 | 1063 / 1070 |
+
+Each pair produced identical final words. One six-word Czech clip repeatedly
+had zero exact word matches. The differences in Stop time were within the
+100 ms UI observation interval. Process CPU includes instrumentation. RSS
+is a snapshot of resident process memory. Before recordings it ranged from
+296 to 1112 MiB, so the snapshots cannot isolate a memory cost of preview.
+There was one run per setting and length. The fixed digital inputs cover
+editor behavior and workload on this device. Physical speech accuracy and an
+independent rating need separate evidence.
+
+Stage the pinned `files/short-full-routing` corpus and install Orukeet,
+Zipformer English, FastConformer Czech and VoxLingua. Grant microphone
+access, accept the accessibility disclosure and turn off cloud tasks.
+Start the test with the accessibility service disabled, then enable it
+when the trace shows `manual_external stage=waiting_for_service`.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e mixedEditorShortCorpus true -e routedPcmReplay true -e orukeetLengthProbe true -e class 'cz.localvoice.app.DashboardInstrumentedTest#productionBuildCommitsBothLanguageOrdersIntoAnExternalEditor' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+[Trace](.reference/huawei-return-paused/orukeet-length-v1-trace.log) |
+[JUnit result](.reference/huawei-return-paused/orukeet-length-v1-test.log) |
+[Build hashes and restoration](.reference/huawei-return-paused/orukeet-length-v1-device.txt)
+
+### Preview and final Orukeet inputs
+
+The 94.24 s replay with `orukeetLengthProbe spans` logged 20 primary
+clauses during preview and 20 after Stop. The final decode received all
+1,523,840 replay samples followed by 5,760 zero samples. Preview clauses
+ranged from 35,200 to 65,600 samples and final clauses from 57,760 to
+85,920. The lists had no identical lengths. A cache of more preview results
+could therefore reuse zero complete primary decoder inputs in this replay.
+The trace covers primary clauses and excludes optional recovery decodes.
+The final words matched the preceding run at 49 edits in 187 words. Undo
+passed and the original APKs, settings and corpus were restored.
+[Clause and PCM trace](.reference/huawei-return-paused/orukeet-length-spans-trace.log) |
+[JUnit result](.reference/huawei-return-paused/orukeet-length-spans-test.log) |
+[Build hashes and restoration](.reference/huawei-return-paused/orukeet-length-spans-device.txt)
+
+### Nemotron on the same long input
+
+Direct automatic Nemotron and Orukeet both replayed the 20-clip input in
+fresh test processes with live preview on and cleanup off. Each run verified
+its selected model alone. Both inserted text and passed Undo on the offline Huawei.
+
+| Model | Word edits | Recording CPU (s) | Post-Stop CPU (s) | Total CPU (s) | Stop to Undo visible (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Orukeet, clause audit | 49/187 | 23.301 | 19.634 | 42.935 | 9.703 |
+| Nemotron 3.5 Streaming | 70/187 | 58.382 | 1.033 | 59.415 | 1.051 |
+
+Nemotron moved most of the work into recording. In this replay it spent
+16.48 s more total app CPU and made 21 additional word edits. These tests
+used the same fixture in sequence, with one run per model. The Orukeet arm
+also logged each clause. This measures a latency, compute and accuracy
+trade-off for pinned speech. It gives no basis for a recommendation across
+independent bilingual speakers.
+
+To reproduce, substitute `-e nemotronLengthProbe true` for
+`-e orukeetLengthProbe true` in the command above and install the Nemotron
+3.5 Streaming model before starting the test. The clause audit uses
+`-e orukeetLengthProbe spans` instead.
+[Nemotron trace](.reference/huawei-return-paused/nemotron-length-v1-trace.log) |
+[JUnit result](.reference/huawei-return-paused/nemotron-length-v1-test.log) |
+[Build hashes and restoration](.reference/huawei-return-paused/nemotron-length-v1-device.txt)
 
 ## Frozen Czech and English acceptance comparison
 

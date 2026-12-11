@@ -1047,6 +1047,44 @@ service after the `interrupted_capture` log shows `stage=waiting_for_service`. U
 adb -s DEVICE shell am instrument -w -e interruptedCaptureOverlay candidate -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsCapturedSpeechWhenRecordingIsInterrupted' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Keeping dictation after an accessibility feedback interruption
+
+Android's `onInterrupt()` callback ends accessibility feedback. Selia
+previously treated it as a service disconnect and discarded the recording,
+removed Stop and cleared Undo. The callback now dismisses the Copy dialog
+and leaves the dictation and Undo active. Service unbind still tears down
+the session and its controls.
+[Android callback contract](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onInterrupt())
+
+The offline Huawei YAL-L21 replayed the same pinned English PCM into the
+recorder on both debug builds. An instrumentation call to Android's
+`AccessibilityManager.interrupt()` reached the bound service after the
+audio had been captured. On the baseline the editor and keyboard stayed
+active and the Stop control disappeared. The candidate kept Stop, used
+VoxLingua to select English Zipformer, and replaced the selected text with
+all 17 reference words. A second interruption arrived while Undo was
+available. Undo restored the original text and selection at `7..15`.
+The candidate test passed in 11.551 s. This test exercises the actual
+Android callback with injected PCM. It does not exercise TalkBack or
+speech captured after the first callback.
+
+The clipboard regression checks that both callbacks dismiss a pending
+copy offer and keep the clipboard unchanged. All 303 JVM tests, debug and
+release lint, and debug, test and release assembly passed. Both APK pairs
+are identified in the device records. The baseline restoration needed
+`adb install -r -d` to return to the original debug version. Both runs
+restored the original APKs, preferences, corpus and bound service. The
+staged WAV was removed and the handset stayed offline.
+
+Use the same fixture and model setup as the capture interruption test
+above, with `-e interruptedCaptureOverlay feedback`.
+[Baseline result](../.reference/huawei-return-paused/feedback-interrupt-baseline-test.log) |
+[Baseline callback](../.reference/huawei-return-paused/feedback-interrupt-baseline-trace.log) |
+[Baseline APKs and restoration](../.reference/huawei-return-paused/feedback-interrupt-baseline-device.txt) |
+[Candidate result](../.reference/huawei-return-paused/feedback-interrupt-candidate-test.log) |
+[Candidate callback and routing](../.reference/huawei-return-paused/feedback-interrupt-candidate-trace.log) |
+[Candidate APKs and restoration](../.reference/huawei-return-paused/feedback-interrupt-candidate-device.txt)
+
 ### Final decoding from the captured audio range
 
 Final batch recognition now passes the original PCM array and the selected
@@ -4231,6 +4269,16 @@ adb -s DEVICE logcat -d -v raw -s SeliaSpeakQA:I '*:S'
 
 Read the `draft_confirmation` rows for model results. JUnit completion checks
 that the probe ran.
+
+#### Reviewing a substantially shortened draft tail
+
+A JVM regression test gives `SemanticDraft.edit` a long draft tail and a
+model response that replaces it with a short paraphrase of new speech. The
+previous policy applied the replacement without flagging it. The candidate
+flags it for review, so the existing editor flow keeps the recognized
+transcript and offers **Use shorter edit**. Controls cover a date correction,
+removal of one sentence, and a valid correction after a draft prefix outside
+the model's visible tail. The regression test supplies the model response.
 
 #### Comparing edits with an exact target
 
@@ -13211,6 +13259,18 @@ Add `-e realAppTrace true` to log every reported text and selection.
 adb -s DEVICE shell am instrument -w -e realAppPackage com.android.chrome -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#dictatesIntoAFieldOfAnInstalledApp' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+#### Undo with Android's accessibility timeout
+
+On an Android 16 emulator with Gboard, set **Time to take action** to
+30 seconds. Replay the pinned English clip through the floating microphone in
+Settings Search. Add `-e realAppExtendedUndo true` to the editor test and use
+`com.google.android.settings.intelligence` as `realAppPackage`.
+
+The candidate inserted all 17 words correctly. Undo restored the empty field
+10.076 seconds after the test found the button, beyond the previous eight-second
+timeout. The replay checks the Android setting and editor behavior. It uses
+injected PCM and does not check spoken TalkBack output.
+
 #### Dictation into Chromium WebView fields
 
 Huawei YAL-L21, Android 10, and Android System WebView 157.0.8103.50.
@@ -14435,6 +14495,249 @@ or exercise every editor.
 
 Languages beyond the measured samples are declared by the models.
 
+## Current candidate routing and workload on Huawei
+
+The offline Huawei YAL-L21 ran four fixed PCM fixtures through its
+accessibility overlay and external editor. The debug APK carried production
+patch `809c2f1c555853c2b9fc2e277a8bc6367ac55f3a` at base `f8e5ee1`.
+Language-change fallback ran off once and on twice, in that order. The
+English and Czech-only controls and both mixed orders committed and passed
+Undo in all 12 takes. Both mixed fixtures had one second of added pause.
+
+| Fixture | Fallback | Final model | Edits | Recording CPU | Post-Stop CPU | Stop to editor | Userspace instructions |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| English | Off | Zipformer | 0/17 | 3.664 s | 0.964 s | 0.881 s | 13.89 to 14.03 billion |
+| English | On 1 | Zipformer | 0/17 | 3.562 s | 0.396 s | 0.490 s | 13.60 to 13.64 billion |
+| English | On 2 | Zipformer | 0/17 | 3.488 s | 0.472 s | 0.540 s | 13.51 to 13.54 billion |
+| English then Czech | Off | Zipformer | 13/15 | 3.992 s | 1.247 s | 1.032 s | 17.87 to 17.96 billion |
+| English then Czech | On 1 | Zipformer | 12/15 | 4.006 s | 1.966 s | 1.785 s | 21.59 to 21.69 billion |
+| English then Czech | On 2 | Zipformer | 12/15 | 3.993 s | 1.910 s | 1.730 s | 21.55 to 21.62 billion |
+| Czech then English | Off | Zipformer | 13/15 | 2.156 s | 3.415 s | 3.175 s | 19.53 to 19.63 billion |
+| Czech then English | On 1 | Orukeet | 7/15 | 2.036 s | 6.649 s | 5.887 s | 29.23 to 29.27 billion |
+| Czech then English | On 2 | Orukeet | 7/15 | 1.975 s | 6.345 s | 5.390 s | 29.15 to 29.18 billion |
+| Czech only, three phrases | Off | FastConformer | 8/26 | 2.138 s | 1.552 s | 1.220 s | 12.73 to 12.79 billion |
+| Czech only, three phrases | On 1 | FastConformer | 8/26 | 2.593 s | 1.907 s | 1.386 s | 16.28 to 16.33 billion |
+| Czech only, three phrases | On 2 | FastConformer | 8/26 | 2.675 s | 1.880 s | 1.433 s | 16.26 to 16.32 billion |
+
+Both enabled Czech-first runs prepared FastConformer for Czech, detected
+English with that model open after Stop, and decoded the final text with
+Orukeet. The English-first runs detected `ka` on the two-second Czech window
+after the pause, then `en` on the final opening check. Zipformer kept the
+final route. The long Czech control exercised extra detection and stayed
+on FastConformer in both enabled runs.
+
+The three ten-second Ready windows used 50, 92 and 149 ms of app-process CPU.
+The instruction range includes the intervals contained in the recording
+and editor span at its lower bound and all overlapping 200 ms intervals at
+its upper bound. CPU includes the in-process test instrumentation. The
+phone stayed connected to USB. These measurements cover computation.
+Battery discharge, spontaneous bilingual speech and live microphone
+accuracy remain outside this run.
+
+[Routing and CPU trace](../.reference/huawei-return-paused/current-candidate-routes-cpu-v2-trace.log),
+[hardware counters](../.reference/huawei-return-paused/current-candidate-routes-cpu-v2-simpleperf.csv),
+[JUnit output](../.reference/huawei-return-paused/current-candidate-routes-cpu-v2-test.log)
+and [APK identities and handset restoration](../.reference/huawei-return-paused/current-candidate-routes-cpu-v2-device.txt).
+The matrix took 185.606 s. The first launch stopped before the first case
+because the English fixture was absent. The successful run staged the
+pinned English fixture and removed it afterwards.
+
+### Reusing verified VoxLingua files during a live pause check
+
+The continuous Zipformer preview verifies VoxLingua before it sets up the
+detector. Checks after a pause now reuse that verified detector within the
+same recording. A pause check that opens its own detector still verifies
+the files. The change removes a repeated call into the session verifier.
+The session already reused its file lease, so this call did not hash the
+files again.
+
+The offline Huawei repeated rows 9, 13, 14 and 44 from the preceding
+workload run, once with fallback off and twice with it on. The 12
+same-input takes kept their preview and final routes, the preview and
+committed words, and Undo. Both builds made two live pause checks with
+the continuous Zipformer detector. Both checks returned `ka` on 32,000
+samples. Those candidate checks each skipped the repeated verifier call.
+
+Median Stop to editor was 1.410 s before and 1.409 s after the change.
+Median process CPU while recording was 3.082 s and 3.032 s. Median
+process CPU after Stop was 1.894 s and 1.897 s. The two takes that used
+the changed path ranged from 21.55 to 21.69 billion userspace instructions
+before and 21.68 to 21.87 billion after. These were successive USB runs
+with in-process instrumentation. They establish the same observed
+outputs and do not resolve the cost of the skipped call.
+
+All 303 JVM tests, debug and release lint, both debug APK builds, the
+release build and the Huawei instrumentation test passed. The original handset APKs, settings,
+corpus, accessibility service and offline network state were verified.
+[Comparison](../.reference/huawei-return-paused/skip-redundant-live-verification-summary.txt) |
+[Candidate trace](../.reference/huawei-return-paused/skip-redundant-live-verification-trace.log) |
+[Hardware counters](../.reference/huawei-return-paused/skip-redundant-live-verification-simpleperf.csv) |
+[APK identities and handset restoration](../.reference/huawei-return-paused/skip-redundant-live-verification-device.txt)
+
+### Reusing speech confirmation for a matching live ending
+
+Zipformer can retain the Czech language and speech confirmation from its
+post-pause window. At Stop, the window must start at or after the identified
+pause and its samples must exactly match the final capture. Silero starts at
+the first sample of the tested span and resets its state for each gain, so
+repeating it on that slice supplies the same input. Stop still checks speech
+in the opening and validates the language change. Endings without live speech
+confirmation use their usual checks.
+
+Two debug builds ran the same pinned English-to-Czech PCM, with a
+one-second pause, through the offline Huawei editor. Both retained the
+96,000-sample live Czech window starting at sample 83,840 and used the
+prepared Orukeet to decode once. Both showed the same mixed preview and
+inserted the same text with one edit in 28 words. The baseline's repeated
+Silero check took 29.990 ms. The candidate skipped that call.
+The four single-language controls kept their final models and exact text
+with zero edits. All ten committed takes passed Undo. Both cancel takes
+restored the original text and caret. The runner verified the original
+APKs, preferences, corpus and accessibility settings after each build.
+
+| Mixed recording | Baseline | Candidate |
+| --- | ---: | ---: |
+| Recording CPU | 8.136 s | 8.152 s |
+| CPU after Stop | 6.781 s | 6.487 s |
+| Stop to editor ready | 4.672 s | 4.565 s |
+
+These single USB runs measure the app process, including instrumentation.
+They isolate the removed check, while the full Stop and CPU differences
+include normal run-to-run variation.
+
+Both modified JVM cases failed with the redundant recheck and passed with
+the change. Their controls include changed PCM, preview overflow and
+missing speech in the opening. All 303 JVM tests, debug and release lint,
+and the app, test and release builds passed.
+
+[Baseline trace](../.reference/huawei-return-paused/matched-ending-speech-baseline-trace.log) |
+[Baseline result](../.reference/huawei-return-paused/matched-ending-speech-baseline-test.log) |
+[Baseline APKs and restoration](../.reference/huawei-return-paused/matched-ending-speech-baseline-device.txt) |
+[Candidate trace](../.reference/huawei-return-paused/matched-ending-speech-candidate-trace.log) |
+[Candidate result](../.reference/huawei-return-paused/matched-ending-speech-candidate-test.log) |
+[Candidate APKs and restoration](../.reference/huawei-return-paused/matched-ending-speech-candidate-device.txt)
+
+### Audio and app CPU during editor dictation on Huawei
+
+On the offline Huawei YAL-L21 with USB connected, the current debug build
+ran rows 9 and 43 of the editor matrix with language-change fallback off
+once and on twice, in that order. Each arm began with ten seconds in Ready
+with the keyboard visible. The test kept the microphone capture path active
+and replaced its input with pinned PCM. Every take committed and Undo
+restored the text and caret.
+
+| Workload | Fallback | Final model | Edits / words | Stop to editor | App CPU during recording | App CPU after Stop | Audio service and HAL CPU during recording |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| English | Off | Zipformer | 0/17 | 0.868 s | 3.677 s | 1.008 s | 0.75 to 0.95 s |
+| English | On 1 | Zipformer | 0/17 | 0.421 s | 3.437 s | 0.351 s | 0.74 to 0.89 s |
+| English | On 2 | Zipformer | 0/17 | 0.538 s | 3.486 s | 0.417 s | 0.77 to 0.91 s |
+| English, Czech, English | Off | Zipformer | 16/54 | 0.833 s | 9.031 s | 1.162 s | 2.97 to 3.10 s |
+| English, Czech, English | On 1 | Orukeet | 1/54 | 3.507 s | 12.529 s | 6.198 s | 2.92 to 3.03 s |
+| English, Czech, English | On 2 | Orukeet | 1/54 | 3.543 s | 11.836 s | 6.253 s | 2.96 to 3.07 s |
+
+The app used 50, 151 and 195 ms of CPU in the three ten-second Ready
+windows. The audio service and Huawei's audio HAL together used at most
+80 ms of CPU per Ready window. English recordings lasted 6.5 to 6.6 s.
+Mixed recordings lasted about 22.4 s. On this mixed input, enabling fallback
+added 7.896 to 8.534 s of app CPU from recording start to editor ready.
+The audio-service and HAL ranges overlapped across all three mixed takes.
+
+App CPU comes from the test's phase markers and includes in-process
+instrumentation. The shell sampler read `/proc/<pid>/stat` at 100 ticks per
+second and checked PID and process start time across each interval. CPU
+ranges use the nearest complete sample batches inside and outside each
+phase. All 21 app measurements agreed with the corresponding `/proc`
+bounds within two ticks. The sampler also recorded the editor process,
+keyboard, `system_server`, SurfaceFlinger and whole-device busy ticks.
+These counters include unrelated work. The sampling batches took a median
+138 ms, and the sampler and its children used 3.87 to 4.47 s of CPU per
+ten-second Ready window. Whole-device totals therefore describe the
+instrumented run. This test provides no estimate of battery drain or
+acoustic recognition accuracy.
+
+The instrumentation passed in 130.356 s. Original APKs, settings and
+fixtures were verified after restoration. Selia Speak was bound and the
+handset had no active default network. The staged audio and sampler files
+were removed.
+[Phase totals](../.reference/huawei-return-paused/system-cpu-with-editor-summary.tsv) |
+[Raw counters](../.reference/huawei-return-paused/system-cpu-with-editor-counters.csv) |
+[Editor and routing trace](../.reference/huawei-return-paused/system-cpu-with-editor-trace.log) |
+[JUnit result](../.reference/huawei-return-paused/system-cpu-with-editor-test.log) |
+[APK identities and handset restoration](../.reference/huawei-return-paused/system-cpu-with-editor-device.txt)
+
+### Changing the English route on the current Huawei build
+
+The current debug app changed the English route from Orukeet to Zipformer
+in Settings and kept FastConformer assigned to Czech. The offline Huawei
+YAL-L21 played the pinned clips through its speaker at volume 8 of 15 and
+recorded through its microphone. Live preview was off. The final decode
+observer confirmed the model and language for all three WebView takes.
+
+| Final model | Edits / words | Stop to editor | Start to editor CPU |
+| --- | ---: | ---: | ---: |
+| Orukeet, English | 0/17 | 5.491 s | 6.927 s |
+| Zipformer, English | 0/17 | 2.832 s | 3.582 s |
+| FastConformer, Czech | 1/11 | 1.033 s | 2.935 s |
+
+All three takes inserted text and Undo restored the text and caret. The
+Czech take wrote “kcení” for “kácení” and failed the exact-text assertion.
+The English takes used separate microphone captures of the same clip in
+fixed order. CPU is Android process time including instrumentation.
+
+Two local release builds used versionCode 134 so the original Huawei
+installation could be restored at the same version. Both instrumentation
+runs stopped before opening the editor. The first runner called a Kotlin
+method with the original parameter order after R8 had reordered it in the
+app. Preserving `kotlin.jvm.internal.Intrinsics` in the second local build
+resolved that call. The runner then stopped on a missing
+`androidx.tracing.Trace` class. These attempts collected no release
+transcripts. The evaluation APK with versionCode 136 was kept separate.
+
+The original app APK, test APK, preference and corpus hashes matched after
+restoration. The handset remained offline with Selia Speak bound, and the
+two staged WAV files were removed.
+[Debug trace](../.reference/huawei-return-paused/current-debug136-route-settings-trace.log) |
+[JUnit output](../.reference/huawei-return-paused/current-debug136-route-settings-test.log) |
+[APK identities and restoration](../.reference/huawei-return-paused/current-debug136-route-settings-device.txt) |
+[Release runner errors](../.reference/huawei-return-paused/current-release134-runner-errors.log)
+
+### Production build in a standalone editor
+
+The offline Huawei ran the same non-debuggable APK that the first
+instrumentation attempt could not start, SHA-256
+`790f1e01987e33636ef81cbfa807c33e1950a011d842f85b8ce690e9836e3bff`.
+This local build displayed Preview 136 and used versionCode 134 so the
+original handset installation could be restored at the same version.
+The separate editor played the pinned public clips through the Huawei
+speaker at volume 8 of 15. Selia Speak recorded the microphone and wrote
+into an ordinary Android EditText. The editor logged its own text
+changes. No instrumentation ran inside the dictation app.
+
+The test configured English Zipformer, Czech FastConformer, VoxLingua
+and Orukeet fallback on language change. Live preview was on and cleanup
+was off. The mixed WAV joined the same English clip and the pinned Czech
+clip with one second of added silence. Its SHA-256 was
+`e2cb3b59caf530b146fe742980f32a4712cd1e3baa567eb11b5bd1a1d3751286`.
+
+| Input | Final word edits | Approximate Stop to insertion | Undo |
+| --- | ---: | ---: | --- |
+| English | 0/17 | 1.2 s | Text and caret restored |
+| English then Czech | 13/28 | 5.7 s | Text and caret restored |
+
+The mixed preview reached the opening Czech words before Stop. The final
+kept the 17 English words and replaced the Czech clause with
+misrecognized words. The release editor trace establishes the resulting
+text and contains no final-model observation. Stop timing starts at the
+device timestamp sampled just before sending the tap.
+
+In each take Undo returned `Before After`. A follow-up keystroke produced
+`Before QAfter` at offset 8, confirming that the insertion point was
+restored to offset 7. The test editor was removed. The original app,
+preferences, corpus and bound accessibility service were restored.
+[APK and restoration](../.reference/huawei-return-paused/standalone-release134-device.txt) |
+[English editor trace](../.reference/huawei-return-paused/standalone-release134-editor-trace.log) |
+[Mixed console excerpt](../.reference/huawei-return-paused/standalone-release134-mixed-excerpt.txt)
+
 ## Evaluation APK on Huawei
 
 The offline Huawei YAL-L21 ran the [evaluation APK](../.reference/independent-dictation-check/README.md)
@@ -14534,6 +14837,23 @@ warrants an editor and workload test. The rule would need a second decode
 before it could choose, and the previous [stability probe](../.reference/preview125-decoder-stability/README.md#results-on-huawei)
 measured a 1.062 s FastConformer open on this handset. The rule is a test
 hypothesis and has not run in production.
+
+The fixed 0.80 rule was then applied to 13 additional same-range pairs
+from five archived Huawei microphone traces. Each eligible Orukeet replay
+matched the editor. Three other pairs were excluded because the replay
+differed from the editor. The eligible set contains 12 mixed captures in
+both orders and one Czech-only control, with four different Czech
+utterances. Two Czech endings received an Amharic label on the separate
+VoxLingua check, despite the known Czech reference.
+
+On these ranges, always choosing FastConformer would have reduced the
+total from 27 to 15 Czech word edits, with nine better results and four
+ties. The fixed rule selected zero pairs. The highest disagreement ratio
+was 0.5714. This set shows how often the fixed rule misses gains on these
+recordings. The earlier digital and microphone regressions still apply
+to replacing every Czech clause. The stand-alone release failure has no
+saved PCM and supplies no paired decoder result. Decoder selection remains
+unchanged. [Per-capture audit](../.reference/huawei-return-paused/decoder-agreement-extra-captures.tsv)
 
 ## Microphone capability on Android 16
 
@@ -14670,7 +14990,7 @@ Ready to dictate. The debug test APK cannot instrument a release build
 because internal names differ by variant, so the dictation test ran on the
 debug build.
 
-## TalkBack attempt on Huawei
+## TalkBack on Huawei
 
 On 10 December TalkBack 17.1 was enabled next to the Selia Speak service on
 the Huawei YAL-L21. The first injected right swipe placed accessibility focus
@@ -14678,10 +14998,38 @@ on the dashboard's "Ready to dictate" heading, the first item in reading
 order. The next ten `adb shell input swipe` gestures, at 120, 250 and 400 ms,
 did not move focus. Huawei also showed a persistent "You're in TalkBack mode"
 banner. Injected gestures are therefore not a reliable TalkBack driver on this
-phone, and spoken order and gesture operation remain untested. The earlier
-label dump still applies: no clickable control lacks a spoken label. TalkBack
-was turned off and Selia Speak was the only enabled and bound service
-afterwards.
+phone. The earlier label dump found a label for every clickable control it
+inspected.
+
+On 11 December the current debug build ran with TalkBack 17.1 and Selia
+Speak both bound and Android touch exploration enabled. After dismissing
+the TalkBack tutorial, the test used Android's accessibility actions to
+focus and click **Start dictation**, **Finish recording** and **Undo the
+last insertion** while Gboard and the test editor were open. The bound
+Selia service acknowledged two accessibility feedback interruptions, one
+during recording and one before Undo. English Zipformer inserted all 17
+words from the pinned PCM replay. Undo restored the original text and
+selection at `7..15`. The test passed in 29.212 s.
+
+In a separate probe, injected double taps in the editor after focusing
+Start did not start the recorder. The passing test uses direct accessibility
+actions. The manual navigation order, spoken announcements and physical
+gestures remain unverified. Both runs restored the original APKs,
+preferences, accessibility settings and touch exploration state. Selia
+Speak was again the only enabled and bound service.
+
+Use the [capture interruption setup](#recovering-speech-after-recording-is-interrupted)
+with TalkBack enabled. Dismiss its tutorial if it opens and keep the
+keyboard visible in the test editor. Run the existing test with both flags.
+
+```powershell
+adb -s DEVICE shell am instrument -w -e interruptedCaptureOverlay feedback -e talkBackOverlay true -e class 'cz.localvoice.app.FloatingDictationPowerInstrumentedTest#keepsCapturedSpeechWhenRecordingIsInterrupted' com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+[Accessibility action trace](../.reference/huawei-return-paused/talkback-overlay-actions-trace.log) |
+[JUnit result](../.reference/huawei-return-paused/talkback-overlay-actions-test.log) |
+[Accessibility state and APKs](../.reference/huawei-return-paused/talkback-overlay-actions-device.txt) |
+[Injected gesture result](../.reference/huawei-return-paused/talkback-overlay-double-tap-test.log)
 
 ## R8 shrinking for release APKs
 

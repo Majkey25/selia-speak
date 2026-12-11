@@ -6,9 +6,11 @@ Development preview. On a Huawei YAL-L21 with Android 10 and no network, a
 recording replayed through the floating microphone was dictated into fields of
 installed apps, including YouTube, Chrome, Play Store, Settings and Google Drive
 search, and Undo restored them.
-Speech recognition also passed on an Android 9 emulator. Speech through the
-floating microphone on Android 11 and later, TalkBack, OEM keyboards and
-unplugged battery use remain unverified; see [QA](docs/QA.md).
+Speech recognition also passed on an Android 9 emulator. With TalkBack active
+on Huawei, accessibility actions started, finished and undid a dictation.
+TalkBack speech and gestures, physical microphone input on Android 11 and
+later, OEM keyboards and unplugged battery use remain unverified.
+[QA results](docs/QA.md)
 
 Android 9 or later on an arm64 phone. Release APKs contain only arm64 libraries;
 debug builds also run on x86_64 emulators. Application ID:
@@ -179,8 +181,9 @@ If you select text to replace, the replacement appears after processing finishes
 After Stop, tap **Use original transcript** to finish with the recognized text,
 even while recognition is still running.
 If cleanup fails and the original text fits the same field, this action
-stays available for eight seconds. When that window expires, the app offers
-the original text to copy.
+stays available for eight seconds by default. Android 10 and later can extend
+it through **Time to take action** in Accessibility settings. When the window
+expires, the app offers the original text to copy.
 Cleanup edits only this dictation, including when
 you discard a thought and dictate a replacement. It does not rewrite older field text.
 Choose the active cleanup model separately from the speech model. Several can be
@@ -272,7 +275,7 @@ Interim updates in supported fields replace only this dictation's span.
 Field, cursor, and application changes block further updates.
 Cancel and Undo restore text only while the field still matches.
 When formatting or cleanup changes the insertion, the original is available
-beside **Undo** for eight seconds. **Use original transcript** restores
+beside **Undo** for the same accessibility timeout. **Use original transcript** restores
 the recognized wording if it fits the same unchanged field. Otherwise,
 **Copy original** copies the recognized speech and leaves the field intact.
 **Undo** can still restore the field as it was before dictation.

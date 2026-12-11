@@ -33,7 +33,7 @@
     <string name="status_paused">Diktování je pozastaveno</string>
     <string name="status_paused_detail">Plovoucí mikrofon nenahrává, dokud diktování neobnovíte.</string>
     <string name="status_ready">Připraveno k diktování</string>
-    <string name="status_ready_detail">V libovolné aplikaci klepněte do textového pole, aby se otevřela klávesnice, a pak klepněte na plovoucí mikrofon.</string>
+    <string name="status_ready_detail">Klepněte do pole pro psaní, aby se otevřela klávesnice, a pak klepněte na plovoucí mikrofon.</string>
     <string name="status_service_disconnected">Znovu zapněte plovoucí mikrofon</string>
     <string name="status_service_disconnected_detail">Plovoucí mikrofon je povolený, ale neběží. V nastavení usnadnění Androidu Selia Speak vypněte a znovu zapněte.</string>
     <string name="microphone_idle">Mikrofon zůstává vypnutý, dokud nespustíte nahrávání.</string>
@@ -259,6 +259,7 @@
     <string name="recording_cancelled">Nahrávání zrušeno.</string>
     <string name="copy_result_title">Zkopírovat výsledek diktování?</string>
     <string name="copy_result_message">Výsledek nebyl vložen. Kopírování ho předá systémové schránce. Tento náhled se za minutu zavře.</string>
+    <string name="copy_partial_result_message">Konečný přepis není k dispozici. Zobrazenou část můžete zkopírovat do systémové schránky. Tento náhled se za minutu zavře.</string>
     <string name="copy_result">Kopírovat</string>
     <string name="copy_edited_result">Kopírovat úpravu</string>
     <string name="copy_original_transcript">Kopírovat původní</string>

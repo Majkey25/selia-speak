@@ -17,6 +17,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.os.SystemClock
@@ -36,6 +37,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.ImageButton
@@ -190,6 +192,15 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        // Android can interrupt feedback while the user is still dictating.
+        dismissCopy()
+        if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "accessibility feedback interrupted")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        placementObserver?.cancel()
+        placementObserver = null
+        ServiceConnection.update(false)
         dismissCopy()
         refreshAfterCancellation = false
         cancelSession()
@@ -197,13 +208,6 @@ class VoiceAccessibilityService : AccessibilityService() {
         hideUndo(clearSnapshot = true)
         state = State.HIDDEN
         detachOverlay()
-    }
-
-    override fun onUnbind(intent: Intent?): Boolean {
-        placementObserver?.cancel()
-        placementObserver = null
-        ServiceConnection.update(false)
-        onInterrupt()
         return super.onUnbind(intent)
     }
 
@@ -600,10 +604,13 @@ class VoiceAccessibilityService : AccessibilityService() {
                     val recognized = checkNotNull(recognition.result)
                     recognized.copy(language = recognized.language ?: recognition.choice.language)
                 }
-                val transcript = result.text.trim()
+                val transcript = if (BuildConfig.DEBUG && blankNextFinalRecognitionForTest.getAndSet(false)) ""
+                    else result.text.trim()
                 if (transcript.isEmpty()) {
                     restoreSessionDraft(running)
-                    if (session === running) toast(getString(R.string.dictation_no_words))
+                    if (session === running && !offerPartialPreview(running)) {
+                        toast(getString(R.string.dictation_no_words))
+                    }
                     return@launch
                 }
                 rawText = transcript
@@ -684,8 +691,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=dictation_failed error=${error.javaClass.simpleName} " +
                     "original_available=${rawText != null}")
                 restoreSessionDraft(running)
+                if (session !== running) return@launch
                 reportDictationFailure(error, rawText != null && running.cleanupEnabled)
-                rawText?.let(::offerCopy)
+                if (rawText != null) offerCopy(rawText)
+                else if (error is MissingLanguageRouteException) offerPartialPreview(running)
             } finally {
                 if (running.keepOriginal != null && session === running) hideRawBubble()
                 running.keepOriginal = null
@@ -803,7 +812,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     "can_insert_original=$canOffer")
                 if (!canOffer) throw error
                 toast(getString(R.string.dictation_cleanup_original_offer))
-                if (withTimeoutOrNull(UNDO_TIMEOUT_MS) { keepOriginal.await() } == null) throw error
+                if (withTimeoutOrNull(dictationActionTimeoutMillis()) { keepOriginal.await() } == null) throw error
             }
             return originalTranscript()
         } finally {
@@ -1022,6 +1031,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val status = applyFieldWrite(write, node, current, excluded, running, ::dictationField, AckTimeout.DICTATION)
         if (status != DraftWrite.APPLIED && status != DraftWrite.PREVIEW_SETTLED_LATE) return status
         draft.acknowledge(result)
+        if (!final) running.lastAcknowledgedPreview = insertion.takeIf { it.isNotBlank() }
         val raw = alternative?.let { draft.originalRecovery(it, result, node.maxTextLength) }
         undo = UndoSnapshot(after = draft.expected, before = draft.original, raw = raw, shortened = alternativeIsShortened)
         return status
@@ -1137,6 +1147,14 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private suspend fun restoreSessionDraft(running: DictationSession) = running.fieldWork.withLock {
         if (session === running) restoreDraft(running.draft)
+    }
+
+    private fun offerPartialPreview(running: DictationSession): Boolean {
+        val preview = running.lastAcknowledgedPreview ?: return false
+        val restored = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages()) ?: return false
+        if (!FieldTargetPolicy.isFresh(running.draft.original, restored)) return false
+        offerCopy(preview, message = R.string.copy_partial_result_message)
+        return true
     }
 
     private suspend fun restoreDraft(draft: FieldDraft) {
@@ -2498,7 +2516,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         hideUndo(clearSnapshot = false)
         attachUndoView()
         undoHideJob = scope.launch {
-            delay(UNDO_TIMEOUT_MS)
+            delay(dictationActionTimeoutMillis())
             undoHideJob = null
             removeUndoView()
             undo = null
@@ -2638,12 +2656,14 @@ class VoiceAccessibilityService : AccessibilityService() {
             android.R.style.Theme_Material_Dialog_Alert
         } else android.R.style.Theme_Material_Light_Dialog_Alert)
 
-    internal fun offerCopy(text: String, originalTranscript: String? = null) {
+    internal fun offerCopy(
+        text: String, originalTranscript: String? = null, @StringRes message: Int = R.string.copy_result_message,
+    ) {
         dismissCopy()
         val original = originalTranscript?.takeIf { it.isNotBlank() && it != text }
         val dialog = AlertDialog.Builder(dialogContext())
             .setTitle(R.string.copy_result_title)
-            .setMessage(getString(R.string.copy_result_message) + "\n\n" + text)
+            .setMessage(getString(message) + "\n\n" + text)
             .setIcon(R.drawable.ic_copy)
             .setPositiveButton(if (original == null) R.string.copy_result else R.string.copy_edited_result) { _, _ -> copy(text) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -2844,6 +2864,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         val fieldWork = Mutex()
         var pendingWrite: PendingFieldWrite? = null
+        var lastAcknowledgedPreview: String? = null
         var previewWritesBlocked = false
         var formatterPreparation: Job? = null
         var formatterInputForTest: ((String, Boolean) -> String)? = null
@@ -2888,6 +2909,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         internal val orukeetWarmupForTest = AtomicReference<((decoded: Boolean) -> Unit)?>(null)
         internal val measureNextFinalCleanupForTest = AtomicBoolean(false)
         internal val failNextFinalCleanupForTest = AtomicBoolean(false)
+        internal val blankNextFinalRecognitionForTest = AtomicBoolean(false)
         internal val shortenedFinalCleanupForTest = AtomicReference<String?>(null)
         internal val measureNextLiveCleanupForTest = AtomicBoolean(false)
         internal val beforeLiveCleanupCloseForTest = AtomicReference<(suspend () -> Unit)?>(null)
@@ -2896,12 +2918,19 @@ class VoiceAccessibilityService : AccessibilityService() {
         private const val FIELD_ACK_TIMEOUT_MS = 1_000L
         const val PREFERENCES = "local_voice"
         private const val EXCLUDED_PACKAGES = "excluded_packages"
-        private const val UNDO_TIMEOUT_MS = 8_000L
         private const val COPY_PREVIEW_TIMEOUT_MS = 60_000L
         // Drag deltas and the placement setting both measure from the physical left.
         @Suppress("RtlHardcoded")
         private const val BUBBLE_GRAVITY = Gravity.TOP or Gravity.LEFT
     }
+}
+
+internal fun Context.dictationActionTimeoutMillis(): Long {
+    val defaultTimeout = 8_000
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return defaultTimeout.toLong()
+    return getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(
+        defaultTimeout, AccessibilityManager.FLAG_CONTENT_CONTROLS or AccessibilityManager.FLAG_CONTENT_ICONS,
+    ).toLong()
 }
 
 internal class BubbleView(context: Context) : ImageButton(context) {

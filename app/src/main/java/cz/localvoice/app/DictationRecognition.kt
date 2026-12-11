@@ -358,10 +358,14 @@ internal class DictationRecognition(
                     if (window != null) {
                         if (!canCheckVoxLinguaWithBatchModel()) return false
                         val language = tryPreview {
-                            val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
-                            verifyModel(detector)
-                            val detected = if (detectContinuously != null) detectContinuously(window.samples)
-                                else recognizer.checkLanguageWithVoxLingua(detector, window.samples)
+                            coroutineContext.ensureActive()
+                            val detected = if (detectContinuously != null) {
+                                detectContinuously(window.samples)
+                            } else {
+                                val detector = checkNotNull(ModelCatalog.byId(ModelCatalog.VOXLINGUA_MODEL_ID))
+                                verifyModel(detector)
+                                recognizer.checkLanguageWithVoxLingua(detector, window.samples)
+                            }
                             detected.orEmpty()
                         }?.takeIf(String::isNotEmpty) ?: return false
                         coroutineContext.ensureActive()
@@ -1307,7 +1311,9 @@ internal class DictationRecognition(
             if (before == after || before !in config.routes || before !in fallback.languages ||
                 checkedOpening != null && before != checkedOpening ||
                 checkedWholeLanguage != null && checkedWholeLanguage != before && checkedWholeLanguage != after) return null
-            if (rejected == null && restored == null && !hasConfirmedSpeech(samples, reused?.first ?: endingSpan)) return null
+            // The matching live samples already passed this speech check during preview.
+            if (liveEnding == null && rejected == null && restored == null &&
+                !hasConfirmedSpeech(samples, reused?.first ?: endingSpan)) return null
             if (!hasConfirmedSpeech(samples, leading.audio)) return null
             val choice = selectModel(config, after, previewLanguage = before)
             if (choice.model != fallback || choice.language != null) return null

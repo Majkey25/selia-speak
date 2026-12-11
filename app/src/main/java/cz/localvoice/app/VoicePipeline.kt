@@ -441,7 +441,8 @@ object SemanticDraft {
                     }
                     if (op == "replace_tail") {
                         val tail = previousDraft.substring(editRequest.tailStart)
-                        if (edited.isBlank() || tail.isNotBlank() && copiesNewSpeech(spokenInput, edited)) {
+                        if (substantiallyShortened(tail, edited) ||
+                            tail.isNotBlank() && copiesNewSpeech(spokenInput, edited)) {
                             onShorteningChanged(true)
                         }
                     }

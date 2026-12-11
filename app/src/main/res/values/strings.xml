@@ -33,7 +33,7 @@
     <string name="status_paused">Dictation is paused</string>
     <string name="status_paused_detail">The floating microphone does not record until you resume.</string>
     <string name="status_ready">Ready to dictate</string>
-    <string name="status_ready_detail">In any app, tap a text field so the keyboard opens, then tap the floating microphone.</string>
+    <string name="status_ready_detail">Tap an editable text field to open the keyboard, then tap the floating microphone.</string>
     <string name="status_service_disconnected">Reconnect the floating microphone</string>
     <string name="status_service_disconnected_detail">The floating microphone is enabled but not running. Turn Selia Speak off and on again in Android accessibility settings.</string>
     <string name="microphone_idle">The microphone stays off until you start a recording.</string>
@@ -259,6 +259,7 @@
     <string name="recording_cancelled">Recording cancelled.</string>
     <string name="copy_result_title">Copy the dictation result?</string>
     <string name="copy_result_message">The result was not inserted. Copying shares it with the system clipboard. This preview closes after one minute.</string>
+    <string name="copy_partial_result_message">The final transcript is unavailable. You can copy the partial preview to the system clipboard. This preview closes after one minute.</string>
     <string name="copy_result">Copy</string>
     <string name="copy_edited_result">Copy edited</string>
     <string name="copy_original_transcript">Copy original</string>

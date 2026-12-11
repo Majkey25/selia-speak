@@ -924,7 +924,7 @@ class SpeakSettingsTest {
                 confirmedLiveEnding = evidence)
             val recognition = DictationRecognition(context, confirmTailSpeech = { _, span ->
                 // The clipped final window lost what the live speech check recognized.
-                span == evidence?.span || leading && span.last < czechStart
+                leading && span.last < czechStart
             })
             var confirmed: Pair<Int, IntRange?>? = null
             DictationRecognition.observeConfirmedPauseForTest = { pause, range, _ -> confirmed = pause to range }
@@ -992,9 +992,11 @@ class SpeakSettingsTest {
 
         suspend fun choose(
             evidence: ConfirmedLiveEnding? = live, captured: FloatArray = audio,
-            ending: String = "sk", leading: String = "en", overflow: Boolean = false,
+            ending: String = "sk", leading: String = "en", overflow: Boolean = false, leadingHasSpeech: Boolean = true,
         ): ModelSpec {
-            val recognition = DictationRecognition(context, confirmTailSpeech = { _, _ -> true })
+            val recognition = DictationRecognition(context, confirmTailSpeech = { _, checked ->
+                leadingHasSpeech && checked.last < czechStart
+            })
             val preview = SessionRecognition(RecognitionChoice(english, "en"), null, 3 * rate,
                 confirmedLiveEnding = evidence)
             return assertFailsWith<Selected> {
@@ -1012,6 +1014,7 @@ class SpeakSettingsTest {
         assertEquals(english, choose(evidence = null))
         assertEquals(english, choose(ending = "en"))
         assertEquals(english, choose(leading = "sk"))
+        assertEquals(english, choose(leadingHasSpeech = false))
         assertEquals(english, choose(overflow = true))
         assertEquals(english, choose(captured = audio.copyOf().apply { this[span.last] = 0.01f }))
         assertEquals(english, choose(captured = audio.copyOf().apply {
