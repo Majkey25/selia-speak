@@ -78,8 +78,10 @@ can show provisional phrases. An unavailable assigned model still takes the
 normal routing error path. At Stop, it checks up to ten
 seconds of captured speech if the longer preview check recovered a route,
 no route was selected, or at least a second of additional context is available.
-It reuses a live result when the route still matches. Turning off live preview
-postpones detection until Stop.
+It reuses a live result when the route still matches. With live preview off,
+no text appears before Stop. Selia can still check the opening language while
+recording to prepare the matching batch model early, and Stop checks the
+language again.
 The current detector exposes no confidence score.
 The Whisper detector uses up to two CPU threads.
 

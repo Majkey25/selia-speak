@@ -33,6 +33,11 @@ https://github.com/google-ai-edge/LiteRT-LM
 Whisper Tiny model, Copyright (c) 2022 OpenAI, MIT License.
 https://github.com/openai/whisper
 
+Gemma 4 E2B model, Google, Apache License 2.0.
+LiteRT-LM conversion by litert-community.
+https://huggingface.co/google/gemma-4-E2B-it
+https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm
+
 Qwen3-0.6B model, Qwen team, Apache License 2.0.
 LiteRT conversion by litert-community.
 https://huggingface.co/Qwen/Qwen3-0.6B

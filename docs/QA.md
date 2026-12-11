@@ -14647,8 +14647,9 @@ Every run returned text.
 
 The catalog shows these as memory to transcribe a short clip on this phone.
 Offline models encode the whole recording, so longer dictations can use
-more. Omnilingual, Whisper Tiny and Small, the language detectors and the
-cleanup models were not measured this way and still show "not measured".
+more. Omnilingual, Whisper Tiny and Small and the language detectors were
+not measured this way and still show "not measured". The cleanup models were
+measured later; see [Memory each cleanup model adds on Huawei](#memory-each-cleanup-model-adds-on-huawei).
 
 ```powershell
 adb -s DEVICE shell am instrument -w -e memoryModel MODEL_ID -e class cz.localvoice.app.ModelMemoryInstrumentedTest com.majkeylab.seliaspeak.test/androidx.test.runner.AndroidJUnitRunner
@@ -14743,7 +14744,9 @@ default network. After `dumpsys netstats --poll`, the app UID's Wi-Fi totals
 stayed at 5,602,888,765 received and 59,632,321 sent bytes, the history
 from earlier model downloads, across about four minutes of use: the
 dashboard, two recordings in the practice field with language routing on,
-and both model catalog tabs. Logcat showed no crash. Wi-Fi, Test mode, the
+and both model catalog tabs. The room was quiet, so both recordings ended
+without inserting text; the check covers starting, capturing and stopping a
+recording, not a transcription. Logcat showed no crash. Wi-Fi, Test mode, the
 original APKs and the Selia Speak service were restored afterwards.
 
 ## Memory each cleanup model adds on Huawei

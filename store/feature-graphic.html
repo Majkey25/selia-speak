@@ -34,14 +34,14 @@
     </svg>
     <h1>Selia Speak</h1>
   </div>
-  <p id="tagline">Dictate into any app with your own keyboard. Speech stays on your phone.</p>
+  <p id="tagline">Dictate into your apps with your own keyboard. Speech stays on your phone.</p>
   <div class="facts"><span id="fact1">Local models</span><span id="fact2">Android 9+</span><span id="fact3">Free</span></div>
 </div>
 <div class="phone"><div class="screen"><img id="shot" src="screenshots/en/1-microphone.png" alt=""></div></div>
 <script>
   if (new URLSearchParams(location.search).get('lang') === 'cs') {
     document.documentElement.lang = 'cs';
-    document.getElementById('tagline').textContent = 'Diktujte do libovolné aplikace se svou klávesnicí. Řeč zůstává v telefonu.';
+    document.getElementById('tagline').textContent = 'Diktujte do aplikací se svou klávesnicí. Řeč zůstává v telefonu.';
     document.getElementById('fact1').textContent = 'Lokální modely';
     document.getElementById('fact3').textContent = 'Zdarma';
     document.getElementById('shot').src = 'screenshots/cs/1-microphone.png';

@@ -139,7 +139,9 @@ Advanced settings are collapsed by default:
   to use your saved assignments again. If Orukeet is missing, the action searches
   **Models** for it.
 * Enable live previews with Zipformer or Parakeet Unified for English, or with
-  Nemotron for Czech, English and other supported languages. Orukeet previews
+  Nemotron for Czech, English and other supported languages. On the 5.5 GiB
+  Huawei test phone Parakeet Unified decoded about 6.9 times slower than real
+  time and could not show live text, so choose Zipformer on similar phones. Orukeet previews
   phrases during recording, including after the detector selects an Orukeet
   route. The final audio determines which model commits the transcript.
   Orukeet and Parakeet v3 can each recognize Czech and English directly.
