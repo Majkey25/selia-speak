@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.media.AudioRecord
 import android.os.Looper
 import android.text.InputType
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -104,19 +105,95 @@ class ServiceSettingsRefreshTest {
 
             ServiceConnection.updatePlacement(true)
             idle()
+            fun resizeLabel(size: Int) = context.getString(R.string.action_for_subject,
+                context.getString(R.string.appearance_resize_microphone), context.getString(R.string.appearance_size_value, size))
             val labels = manager.views.map { it.contentDescription }.toSet()
-            assertEquals(setOf(context.getString(R.string.appearance_move_microphone),
-                context.getString(R.string.appearance_resize_microphone)), labels)
+            assertEquals(setOf(context.getString(R.string.appearance_move_microphone), resizeLabel(85)), labels)
             val microphone = manager.views.single { it.contentDescription == context.getString(R.string.appearance_move_microphone) }
             assertFalse(microphone.isClickable)
             microphone.performClick()
             assertEquals(labels, manager.views.map { it.contentDescription }.toSet())
 
+            val handle = manager.views.single { it !== microphone }
+            assertFalse(handle.isClickable)
+            fun resize(action: Int, expectedSize: Int) {
+                assertTrue(handle.createAccessibilityNodeInfo().actionList.any { it.id == action })
+                assertTrue(handle.performAccessibilityAction(action, null))
+                idle()
+                assertEquals(expectedSize, UserSettings.bubble(context).sizePercent)
+                assertEquals(resizeLabel(expectedSize), handle.createAccessibilityNodeInfo().contentDescription)
+                val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SELECTED)
+                handle.onInitializeAccessibilityEvent(event)
+                assertEquals(resizeLabel(expectedSize), event.contentDescription)
+            }
+            resize(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, 100)
+            resize(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, 115)
+            assertFalse(handle.createAccessibilityNodeInfo().actionList.any {
+                it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            })
+            assertFalse(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+            resize(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, 100)
+            resize(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, 85)
+            resize(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, 70)
+            assertFalse(handle.createAccessibilityNodeInfo().actionList.any {
+                it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            })
+            assertFalse(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null))
+
             ServiceConnection.updatePlacement(false)
             idle()
             assertTrue(manager.views.isEmpty())
+            assertFalse(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+            assertEquals(70, UserSettings.bubble(context).sizePercent)
         } finally {
             ServiceConnection.updatePlacement(false)
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun anUnboundServiceIgnoresSettingsAndEditorEventsUntilReconnected() {
+        enableDictation()
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
+        val connect = AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }
+        try {
+            connect.invoke(service)
+            idle()
+            val original = requireNotNull(bubble(service))
+            assertEquals(0.8f, original.alpha)
+            fun touch(action: Int, x: Float) {
+                val event = MotionEvent.obtain(0, 0, action, x, 12f, 0)
+                try {
+                    assertTrue(original.dispatchTouchEvent(event))
+                } finally {
+                    event.recycle()
+                }
+            }
+            val initialX = (original.layoutParams as WindowManager.LayoutParams).x
+            touch(MotionEvent.ACTION_DOWN, 180f)
+            touch(MotionEvent.ACTION_MOVE, 30f)
+            assertTrue((original.layoutParams as WindowManager.LayoutParams).x < initialX)
+            service.onUnbind(null)
+            assertNull(bubble(service))
+
+            UserSettings.saveBubble(context, BubblePreferences(opacityPercent = 40))
+            idle()
+            assertNull(bubble(service))
+            service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
+            assertNull(bubble(service))
+
+            connect.invoke(service)
+            idle()
+            val reconnected = requireNotNull(bubble(service))
+            assertEquals(0.4f, reconnected.alpha)
+            assertEquals(initialX, (reconnected.layoutParams as WindowManager.LayoutParams).x)
+
+            SpeakSettings.save(context, SpeakConfig())
+            idle()
+            assertNull(bubble(service))
+        } finally {
             controller.destroy()
         }
     }

@@ -144,14 +144,16 @@ class VoiceAccessibilityService : AccessibilityService() {
     private val placementActions = mutableListOf<Int>()
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { store, _ ->
         scope.launch {
+            if (placementObserver == null) return@launch
             if (store === getSharedPreferences(PREFERENCES, MODE_PRIVATE)) {
                 val updated = UserSettings.appearance(this@VoiceAccessibilityService)
                 val iconChanged = appearance.microphoneIcon != updated.microphoneIcon
                 appearance = updated
                 if (::bubble.isInitialized && iconChanged && (state == State.READY || state == State.PLACING)) showMicrophone()
                 microphonePosition = UserSettings.bubblePosition(this@VoiceAccessibilityService, orientation)
+            } else {
+                configuration = runCatching { SpeakSettings.load(this@VoiceAccessibilityService) }.getOrNull()
             }
-            configuration = runCatching { SpeakSettings.load(this@VoiceAccessibilityService) }.getOrNull()
             refreshTarget()
         }
     }
@@ -168,7 +170,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         createOverlay()
         ServiceConnection.update(true)
         placementObserver?.cancel()
-        placementObserver = scope.launch { ServiceConnection.placementOpen.collect { refreshTarget() } }
+        // The first state arrives synchronously. Publish the binding before collecting it.
+        placementObserver = scope.launch(start = CoroutineStart.LAZY) {
+            ServiceConnection.placementOpen.collect { refreshTarget() }
+        }
+        placementObserver?.start()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -198,27 +204,27 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
+    private fun disconnect() {
         placementObserver?.cancel()
         placementObserver = null
+        settingsStores().forEach { it.unregisterOnSharedPreferenceChangeListener(settingsListener) }
+        CloudSettings.unregisterListener(cloudListener)
+        configuration = null
         ServiceConnection.update(false)
         dismissCopy()
         refreshAfterCancellation = false
         cancelSession()
-        hideCancel()
         hideUndo(clearSnapshot = true)
         state = State.HIDDEN
         detachOverlay()
-        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        ServiceConnection.update(false)
-        dismissCopy()
-        settingsStores().forEach { it.unregisterOnSharedPreferenceChangeListener(settingsListener) }
-        CloudSettings.unregisterListener(cloudListener)
-        cancelSession()
-        detachOverlay()
-        hideUndo(clearSnapshot = true)
+        if (placementObserver != null) disconnect() else dismissCopy()
         // A replacement service in this process must wait for the old native workers to release.
         if (retiredServiceScope?.isCompleted != false) retiredServiceScope = scope.coroutineContext.job
         scope.cancel()
@@ -290,6 +296,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         resizeParams = WindowManager.LayoutParams().apply { copyFrom(cancelParams) }
         resizeBubble = BubbleView(this).apply {
             show(R.drawable.ic_resize, Color.rgb(65, 65, 65), R.string.appearance_resize_microphone)
+            isClickable = false
+            accessibilityDelegate = resizeDrag
             setOnTouchListener(resizeDrag)
         }
         applyBubblePreferences()
@@ -1331,6 +1339,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     ): SessionRecognition? = coroutineScope {
         val rate = AudioCapture.SAMPLE_RATE
         val phrases = if (preview) speechGate.PreviewPhrases(rate) else null
+        val clauses = if (preview) OrukeetPreviewClauses() else null
         var phrase: FloatArray? = null
         try {
             if (phrases == null) {
@@ -1338,7 +1347,9 @@ class VoiceAccessibilityService : AccessibilityService() {
                 running.stopPreviewInput()
             } else {
                 while (!phrases.hasSpeech && phrase == null) {
-                    phrase = phrases.accept(running.nextPreviewSamples() ?: return@coroutineScope null)
+                    val chunk = running.nextPreviewSamples() ?: return@coroutineScope null
+                    clauses?.accept(chunk)
+                    phrase = phrases.accept(chunk)
                 }
             }
             if (running.overflow) return@coroutineScope null
@@ -1364,7 +1375,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     }
                 }
                 if (phrases != null) {
-                    publishBatchPhrases(running, recognizer, phrases, phrase)
+                    publishBatchPhrases(running, recognizer, phrases, phrase, directClauses = clauses)
                     running.stopPreviewInput()
                 }
                 if (running.overflow) null else finalAudio.await()
@@ -1384,6 +1395,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         firstOnly: Boolean = false,
         checkedCzechOpening: FloatArray? = null,
         onTailLanguageChange: ((String, FloatArray, Int?) -> Unit)? = null,
+        directClauses: OrukeetPreviewClauses? = null,
     ): Boolean {
         var phrase = firstPhrase
         val text = StringBuilder()
@@ -1393,6 +1405,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         while (running.needsPreviewSamples()) {
             if (phrase == null) {
                 val chunk = running.nextPreviewSamples() ?: break
+                directClauses?.accept(chunk)
                 phrase = phrases.accept(chunk)
             }
             var audio = phrase ?: continue
@@ -1467,6 +1480,15 @@ class VoiceAccessibilityService : AccessibilityService() {
                 applyPreview(running, text.toString(), cleanupLanguage, detectedLanguage ?: routeLanguage)
             }
             if (firstOnly) break
+            if (directClauses != null && running.needsPreviewSamples()) {
+                try {
+                    recognizer.prepareOrukeetClause(directClauses, running::needsPreviewSamples)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: RuntimeException) {
+                    // Stop can decode this clause from the full recording.
+                }
+            }
         }
         return true
     }
@@ -2285,6 +2307,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshTarget() {
+        if (placementObserver == null) return
         val config = configuration
         val placementOpen = ServiceConnection.placementOpen.value
         if (!UserSettings.accessibilityDisclosureAccepted(this) || config?.enabled != true && !placementOpen) {
@@ -2428,6 +2451,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         hideCancel()
         hideResize()
         if (!overlayAttached || !::bubble.isInitialized) return
+        // Removing the window does not guarantee ACTION_CANCEL for an unfinished press or drag.
+        if (state == State.HIDDEN) bubbleDrag.cancelGesture()
         runCatching { windowManager.removeView(bubble) }
         overlayAttached = false
     }
@@ -2447,6 +2472,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun showResize() {
         if (resizeAttached || !overlayAttached) return
+        describeResize(appearance.bubble.sizePercent)
         positionActionBubble(resizeParams)
         windowManager.addView(resizeBubble, resizeParams)
         resizeAttached = true
@@ -2454,6 +2480,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         addPlacementAction(R.string.appearance_move_right, 0.1f, 0f)
         addPlacementAction(R.string.appearance_move_up, 0f, -0.1f)
         addPlacementAction(R.string.appearance_move_down, 0f, 0.1f)
+    }
+
+    private fun describeResize(percent: Int) {
+        resizeBubble.contentDescription = getString(R.string.action_for_subject,
+            getString(R.string.appearance_resize_microphone), getString(R.string.appearance_size_value, percent))
     }
 
     private fun addPlacementAction(@StringRes label: Int, dx: Float, dy: Float) {
@@ -2597,6 +2628,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val left = x.coerceIn(0, maxX)
         val top = y.coerceIn(0, maxY)
         val changed = params.width != size || params.height != size || params.x != left || params.y != top
+        if (resizeAttached && params.width != size) describeResize(preferences.sizePercent)
         params.width = size
         params.height = size
         params.x = left
@@ -2790,10 +2822,38 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private inner class ResizeListener : View.OnTouchListener {
+    private inner class ResizeListener : View.AccessibilityDelegate(), View.OnTouchListener {
         private var origin: Float? = null
         private var sizeIndex = 0
         private var direction = 1
+
+        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(host, info)
+            if (state != State.PLACING || host !== resizeBubble) return
+            val size = resizeDraft ?: appearance.bubble.sizePercent
+            info.isScrollable = true
+            if (size < BubblePreferences.sizes.last()) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, getString(R.string.appearance_make_larger),
+            ))
+            if (size > BubblePreferences.sizes.first()) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, getString(R.string.appearance_make_smaller),
+            ))
+        }
+
+        override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+            val step = when (action) {
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> 1
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> -1
+                else -> return super.performAccessibilityAction(host, action, args)
+            }
+            if (state != State.PLACING || !resizeAttached || host !== resizeBubble || origin != null) return false
+            val current = UserSettings.bubble(host.context)
+            val sizes = BubblePreferences.sizes
+            val size = sizes.getOrNull(sizes.indexOf(current.sizePercent) + step) ?: return false
+            UserSettings.saveBubble(host.context, current.copy(sizePercent = size))
+            host.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+            return true
+        }
 
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             if (state != State.PLACING) return false

@@ -38,6 +38,7 @@
     <string name="cloud_translation_language">Translate into %1$s</string>
     <string name="cloud_key">API key</string>
     <string name="cloud_key_replace">Replace saved API key</string>
+    <string name="cloud_invalid_key">Use printable ASCII characters without spaces or line breaks. The character limit is %1$,d.</string>
     <string name="cloud_save">Save</string>
     <string name="cloud_storage_error">Could not access the provider settings. Check the settings and try again.</string>
 </resources>

@@ -10,6 +10,8 @@ a visible keyboard, eligible focused field, accepted disclosure, and enabled
 dictation. A tap toggles recording and holding supports push-to-talk. Cancel
 and Undo are separate controls. Undo lasts eight seconds by default. Android
 10 and later can extend it through **Time to take action**.
+During placement, the resize handle reports the current size and offers
+accessibility actions for each available direction, alongside dragging.
 
 The idle microphone checks eligibility on focus, window and text changes.
 During recording or processing, caret changes also check field ownership.
@@ -136,8 +138,13 @@ Batch transcription finishes after Stop.
 With Orukeet selected directly, the service verifies and opens the recognizer
 after the speech gate confirms an onset. With live preview on and no selected
 text, it decodes provisional phrases at pauses or after about six seconds of
-continuous speech. Stop drops queued preview audio and decodes the full trimmed
-recording. Overflow releases the preview recognizer and uses the ordinary batch
+continuous speech. After publishing a phrase, the same recognizer can prepare
+one interior clause bounded by two clean pauses. It looks back up to 20 seconds
+and prepares clauses of at most six seconds, retaining at most 120 seconds of
+their audio in memory. Stop drops queued preview audio and determines the final
+boundaries from the full trimmed recording. It reuses a prepared decode only
+when the sample range and every sample match. The usual checks for missing
+speech still run. Overflow releases the preview recognizer and uses the ordinary batch
 path. If a field's reported length limit rejects a preview, the recording
 continues to Stop. Cancellation waits for native release before restarting.
 With live preview enabled, an empty selection, and a streaming model on
@@ -224,6 +231,8 @@ the remainder of its existing window.
 An Android request to interrupt accessibility feedback dismisses any pending
 Copy dialog. Dictation and its Undo action continue to follow the current
 editor state. Unbinding the service ends the recording and clears its controls.
+It also cancels unfinished microphone gestures. Settings changes and editor
+events cannot restore the overlay until the service reconnects.
 Selected-text replacement also waits until Stop.
 With live preview enabled and an empty selection, final recognition can update
 the visible draft while cleanup runs. If a matching contextual edit is
@@ -250,10 +259,14 @@ limit, **Copy original** writes only the recognized speech to the clipboard.
 Copying leaves the field and the Undo deadline intact.
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
-Unseen older content stays outside tail replacements. If the trimmed tail has
-at least 160 UTF-16 code units and the trimmed replacement is shorter than
-half that length, the service keeps the original transcript and offers the
-proposed shorter edit.
+Unseen older content stays outside tail replacements. Local cleanup checks
+both the old tail and the new speech for text loss. When the proposal starts
+with the unchanged tail, only the remainder counts toward the new speech.
+For each trimmed input of at least 160 UTF-16 code units, a result shorter
+than half its length requires review. This also covers a short nonempty
+whole-draft proposal on the first input. The original transcript stays in
+the field and **Use shorter edit** offers the proposal. A later whole-draft
+reset confirmed independently can clear an earlier review.
 A failed final cleanup leaves **Use original transcript** available for the
 same accessibility timeout as Undo when the raw text fits the same eligible
 field. Choosing it uses the usual target and write
@@ -267,11 +280,11 @@ private payloads in errors.
 
 ## Distribution
 
-Minimum API 28. Internal namespace remains cz.localvoice.app. New install identity
-is com.majkeylab.seliaspeak. Google Play version 0.1.0 (1) is published to internal
-testing. Newer builds are GitHub pre-releases; from Preview 133 the version code
-equals the preview number, so each one upgrades the last and can be uploaded to
-Play. Production access remains gated by app setup and closed testing. Optional
+Minimum API 28. The namespace is `cz.localvoice.app` and the application ID
+is `com.majkeylab.seliaspeak`. From Preview 133 the version code equals the
+preview number. [Preview 137](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.137)
+is an arm64 GitHub pre-release and a Google Play internal test release.
+Production access remains gated by app setup and closed testing. Optional
 cloud transcription and cleanup use providers and keys the user configures; Selia
 accounts, hosted Selia inference, desktop clients, voice cloning, and acoustic
 fine-tuning are outside this Android iteration.

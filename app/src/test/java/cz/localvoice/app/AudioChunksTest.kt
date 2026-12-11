@@ -199,6 +199,59 @@ class AudioChunksTest {
         assertEquals(original, orukeetRanges(samples, checkLeadingSpeech = { true }).toList())
     }
 
+    @Test
+    fun preparesOnlyClosedInteriorClausesAcrossUnalignedChunks() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(33 * rate).apply {
+            for (start in indices step 3 * rate) fillActivity(start, start + 2 * rate)
+        }
+        val expected = orukeetRanges(samples).toList().drop(1).dropLast(1)
+        val clauses = OrukeetPreviewClauses()
+        val prepared = mutableListOf<IntRange>()
+        val phrases = SpeechGate().PreviewPhrases(rate)
+        for (start in samples.indices step 4_096) {
+            val chunk = samples.copyOfRange(start, minOf(samples.size, start + 4_096))
+            clauses.accept(chunk)
+            if (phrases.accept(chunk) == null) continue
+            val (range, audio) = clauses.next() ?: continue
+            assertTrue(samples.copyOfRange(range.first, range.last + 1).contentEquals(audio))
+            prepared += range
+            assertNull(clauses.next())
+        }
+        assertEquals(expected, prepared)
+    }
+
+    @Test
+    fun limitsRetainedClauseAudioDuringLongRecordings() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val phrase = FloatArray(3 * rate).apply { fillActivity(0, 2 * rate) }
+        val clauses = OrukeetPreviewClauses()
+        var retained = 0
+        repeat(AudioCapture.DEFAULT_LIMIT_SECONDS / 3) {
+            clauses.accept(phrase)
+            retained += clauses.next()?.second?.size ?: 0
+        }
+        assertEquals(120 * rate, retained)
+    }
+
+    @Test
+    fun skipsUnconfirmedPausesAndLongSpeculativeDecodes() {
+        val rate = AudioCapture.SAMPLE_RATE
+        val samples = FloatArray(12 * rate).apply {
+            fillActivity(0, rate)
+            fillActivity(2 * rate, 9 * rate)
+            fillActivity(10 * rate, size)
+        }
+        val clauses = OrukeetPreviewClauses()
+        clauses.accept(samples)
+        assertNull(clauses.next())
+        val short = OrukeetPreviewClauses()
+        short.accept(samples.copyOfRange(0, 4 * rate) + FloatArray(rate) + samples.copyOfRange(0, rate / 2 - 1))
+        assertNull(short.next())
+        short.accept(floatArrayOf(-0.1f))
+        assertEquals(rate * 3 / 2 until rate * 9 / 2, short.next()?.first)
+    }
+
     private fun FloatArray.fillActivity(from: Int, to: Int) {
         for (index in from until to) this[index] = if (index % 2 == 0) 0.1f else -0.1f
     }

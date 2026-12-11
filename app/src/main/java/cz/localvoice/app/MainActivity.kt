@@ -1574,7 +1574,7 @@ class MainActivity : ComponentActivity() {
                 val selectLabel = when {
                     routedDefault && selected -> R.string.default_speech_model
                     routedDefault -> R.string.select_default_model
-                    selected -> R.string.selected
+                    selected -> R.string.model_selected
                     else -> R.string.select_model
                 }
                 val select: @Composable (Modifier) -> Unit = { modifier ->

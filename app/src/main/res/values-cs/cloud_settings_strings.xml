@@ -38,6 +38,7 @@
     <string name="cloud_translation_language">Jazyk překladu: %1$s</string>
     <string name="cloud_key">Klíč API</string>
     <string name="cloud_key_replace">Nahradit uložený klíč API</string>
+    <string name="cloud_invalid_key">Použijte tisknutelné znaky ASCII bez mezer a zalomení řádků. Maximální počet znaků je %1$,d.</string>
     <string name="cloud_save">Uložit</string>
     <string name="cloud_storage_error">K nastavení poskytovatele se nepodařilo získat přístup. Zkontrolujte údaje a zkuste to znovu.</string>
 </resources>

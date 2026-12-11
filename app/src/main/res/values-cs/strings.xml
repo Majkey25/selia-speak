@@ -200,7 +200,7 @@
     <string name="route_language_unsupported">Vybraný detektor tento jazyk nerozpozná. Odeberte přiřazení nebo vyberte jiný detektor.</string>
     <string name="route_model_missing">Nainstalujte tento model pro přepis nebo odeberte přiřazení.</string>
     <string name="action_for_subject">%1$s, %2$s</string>
-    <string name="selected">Vybráno</string>
+    <string name="model_selected">Vybráno</string>
     <string name="select_model">Vybrat</string>
     <string name="select_default_model">Nastavit jako výchozí</string>
     <string name="use_model_directly">Použít bez směrování jazyků</string>

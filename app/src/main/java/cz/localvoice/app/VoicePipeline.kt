@@ -386,8 +386,13 @@ object SemanticDraft {
         val contiguousChunk = previousInputChunk?.lastOrNull()?.isWhitespace() == false &&
             !spokenInput.first().isWhitespace()
         val first = parseResponse(generate(editRequest.json)).let { fields ->
+            if (previousInputChunk == null || fields["op"] != "append") return@let fields
             val tail = previousDraft.substring(editRequest.tailStart).trim()
+            if (tail.isEmpty()) return@let fields
             val text = fields.getValue("text")
+            val startsWithTail = text.trimStart().startsWith(tail)
+            val endsWithTail = text.trimEnd().endsWith(tail)
+            if (!startsWithTail && !endsWithTail) return@let fields
             fun words(passage: String) = transcriptWord.findAll(passage).map { it.value.lowercase(Locale.ROOT) }.toList()
             val tailWords = words(tail)
             // Consecutive copies of the tail at one edge, without case or punctuation, so cleanup cannot hide a
@@ -414,16 +419,14 @@ object SemanticDraft {
             // the tail must also end at a word boundary, so "go" never cuts "going".
             fun echoes(atEnd: Boolean): Boolean {
                 val body = if (atEnd) text.trimEnd() else text.trimStart()
-                if (!(if (atEnd) body.endsWith(tail) else body.startsWith(tail))) return false
                 if (contiguousChunk || tailWords.isEmpty()) return literalCopies(text, atEnd) > literalCopies(spokenInput, atEnd)
                 val next = if (atEnd) body.getOrNull(body.length - tail.length - 1) else body.getOrNull(tail.length)
                 return next?.isLetterOrDigit() != true && tailCopies(text, atEnd) > tailCopies(spokenInput, atEnd)
             }
             // An automatic continuation that repeats the visible draft around the new section would insert it twice.
             val section = when {
-                previousInputChunk == null || tail.isEmpty() || fields["op"] != "append" -> null
-                echoes(atEnd = false) -> text.trimStart().removePrefix(tail).trimStart()
-                echoes(atEnd = true) ->
+                startsWithTail && echoes(atEnd = false) -> text.trimStart().removePrefix(tail).trimStart()
+                endsWithTail && echoes(atEnd = true) ->
                     text.trimEnd().removeSuffix(tail).trimEnd() + spokenInput.takeLastWhile { it.isWhitespace() }
                 else -> null
             }
@@ -435,14 +438,18 @@ object SemanticDraft {
             if (op != "append") {
                 return apply(editRequest, fields).also {
                     if (op == "replace_draft") {
-                        if (edited.isNotEmpty() && edited.isBlank()) onShorteningChanged(true)
-                        // Only a confirmed replacement can dismiss an earlier omission.
-                        else if (previousDraft.isNotBlank()) onShorteningChanged(false)
+                        // Only a reset confirmed against a second request can dismiss an earlier omission.
+                        if (previousDraft.isNotBlank()) onShorteningChanged(false)
+                        else if (edited.isNotEmpty() && substantiallyShortened(spokenInput, edited)) {
+                            onShorteningChanged(true)
+                        }
                     }
                     if (op == "replace_tail") {
-                        val tail = previousDraft.substring(editRequest.tailStart)
+                        val tail = previousDraft.substring(editRequest.tailStart).trim()
+                        // An unchanged draft prefix cannot account for any of the new speech.
                         if (substantiallyShortened(tail, edited) ||
-                            tail.isNotBlank() && copiesNewSpeech(spokenInput, edited)) {
+                            substantiallyShortened(spokenInput, edited.trimStart().removePrefix(tail)) ||
+                            tail.isNotEmpty() && copiesNewSpeech(spokenInput, edited)) {
                             onShorteningChanged(true)
                         }
                     }

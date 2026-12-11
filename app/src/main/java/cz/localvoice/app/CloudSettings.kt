@@ -104,6 +104,10 @@ internal fun CloudProfile.validated(task: CloudTask): CloudProfile {
     return copy(baseUrl = endpoint)
 }
 
+internal const val MAX_CLOUD_KEY_LENGTH = 8_192
+
+internal fun validCloudKey(key: String) = key.length in 1..MAX_CLOUD_KEY_LENGTH && key.all { it.code in 33..126 }
+
 internal class CloudSettings(context: Context) {
     private val directory = context.applicationContext.noBackupFilesDir
     private class Entry(val profile: CloudProfile, val key: String)
@@ -162,8 +166,7 @@ internal class CloudSettings(context: Context) {
             it.profile.providerId == next.providerId && it.profile.baseUrl == next.baseUrl
         }?.key else null
         val key = replacementKey ?: retained.orEmpty()
-        require(key.length <= 8192 && key.all { it.code in 33..126 })
-        require(!next.enabled || key.isNotEmpty())
+        require(validCloudKey(key) || key.isEmpty() && !next.enabled)
         try {
             val payload = JSONObject().put("provider", next.providerId).put("url", next.baseUrl)
                 .put("model", next.model).put("enabled", next.enabled).put("revision", next.revision)

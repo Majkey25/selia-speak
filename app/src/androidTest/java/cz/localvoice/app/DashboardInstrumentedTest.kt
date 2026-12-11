@@ -23,6 +23,8 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
@@ -32,6 +34,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -49,6 +52,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -249,15 +253,48 @@ class DashboardInstrumentedTest {
         ui.onNodeWithText(text(R.string.routing_title)).assertExists()
     }
 
+    private fun openCloudTranscription() {
+        openDashboard()
+        ui.onNodeWithText(text(R.string.cloud_settings)).performScrollTo().performClick()
+        fun configure(title: Int) = ui.activity.getString(R.string.action_for_subject, text(R.string.cloud_configure), text(title))
+        val audio = configure(R.string.cloud_transcription)
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasContentDescription(audio)).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithContentDescription(configure(R.string.cloud_cleanup)).assert(hasClickAction())
+        ui.onNodeWithContentDescription(audio).performScrollTo().performClick()
+    }
+
+    @Test fun malformedCloudKeyBlocksSavingAndKeepsTheDraftEditable() {
+        val store = CloudSettings(ui.activity)
+        assumeTrue(store.profile(CloudTask.TRANSCRIPTION) == null)
+        openCloudTranscription()
+        val model = ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_model)))
+        val key = ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_key)))
+        val consent = ui.onNodeWithText(text(R.string.cloud_audio_consent))
+        val save = ui.onNodeWithText(text(R.string.cloud_save))
+        model.performScrollTo().performTextReplacement("test-model")
+        key.performScrollTo().performTextReplacement("test-input")
+        consent.performScrollTo().assertIsOff().performClick().assertIsOn()
+        key.performScrollTo().performTextReplacement("test input")
+        val warning = ui.onNodeWithText(ui.activity.getString(R.string.cloud_invalid_key, MAX_CLOUD_KEY_LENGTH))
+        warning.performScrollTo().assertIsDisplayed()
+        consent.assertIsOff().assertIsNotEnabled()
+        save.assertIsNotEnabled()
+        key.performTextReplacement("test-input")
+        warning.assertDoesNotExist()
+        model.assertTextContains("test-model")
+        consent.assertIsOff().assertIsEnabled()
+        ui.onNodeWithText(text(R.string.cloud_ask_each_time)).assertHeightIsAtLeast(48.dp).assertIsOn()
+        save.assertIsEnabled()
+        ui.onNodeWithText(text(R.string.cancel)).performClick()
+        assertEquals(null, store.profile(CloudTask.TRANSCRIPTION))
+    }
+
     @Test fun geminiLivePresetsShowTheirOwnQuotaAndLeaveAudioSharingOff() {
         assumeTrue(UserSettings.isOnboardingDone(ui.activity))
         assumeTrue(CloudSettings(ui.activity).profile(CloudTask.TRANSCRIPTION) == null)
-        openDashboard()
-        ui.onNodeWithText(text(R.string.cloud_settings)).performScrollTo().performClick()
-        ui.waitUntil(5_000) {
-            ui.onAllNodesWithText(text(R.string.cloud_configure)).fetchSemanticsNodes().size == 2
-        }
-        ui.onAllNodesWithText(text(R.string.cloud_configure))[0].performScrollTo().performClick()
+        openCloudTranscription()
         val context = ui.activity
         var current = "OpenAI"
         for ((preset, limit) in listOf("Gemini 4 Live" to 65_000, "Gemini 4 Live Translate" to 20_000)) {
@@ -1018,14 +1055,6 @@ class DashboardInstrumentedTest {
             }
             Log.i("SeliaSpeakQA", "editor_memory case=$case phase=$phase rss_kib=$rss")
         }
-    }
-
-    private fun editorMatrixAudio(clips: List<BenchmarkCase>, firstGap: Int): FloatArray {
-        val rate = AudioCapture.SAMPLE_RATE
-        return clips.flatMapIndexed { index, clip ->
-            val gap = if (index > 1) 1_000 else firstGap
-            if (index == 0) listOf(clip.samples) else listOf(FloatArray(rate * gap / 1_000), clip.samples)
-        }.reduce(FloatArray::plus) + FloatArray(rate * 3 / 2)
     }
 
     private suspend fun auditEditorPausedWindows(

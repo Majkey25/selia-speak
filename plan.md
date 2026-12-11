@@ -65,10 +65,10 @@ Status as of 2026-12-11. Update a row whenever its status changes.
 | Live text while speaking, for models that stream | Done for streaming models. |
 | Rambler-style local cleanup, e.g. "nvm just say ok" gives "ok" | Works with Gemma 4 E2B in English and Czech. Experimental and off by default. On the 5.5 GiB Huawei, corrected text appeared about 18 s after Stop for the short retraction fixtures. Orukeet finishes in about 1 s, Gemma opens in about 6 s, and the edit takes about 10 s. Longer passages add generation time. |
 | Free and local by default, strong privacy and security | Done. Optional cloud providers exist; whether to hide them waits for the user. |
-| Proprietary license; GitHub repo and Google Play | Proprietary license restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. GitHub repo and pre-releases done; versionCode follows the preview number from 133. Play internal testing has version 1 (0.1.0) from 16 November; newer uploads and the listing refresh wait for the user's Play Console login. |
+| Proprietary license; GitHub repo and Google Play | The proprietary license was restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. Preview 137 is on GitHub and available to Google Play internal testers. The listing refresh is still pending. |
 | Proprietary license in the user's other repos | 9 of 10 done. [SeliaLists #31](https://github.com/Majkey25/selia-lists/pull/31) is still open and needs another maintainer's approval. |
 | Windows, Linux and macOS apps with a shortcut | Later stage. Not started. |
-| Independent quality rating | The user paused the scoring goal on 2026-12-11 to finish the current build. After Preview 136, Fable gave 7.7 and Sol gave 8.0. Language routing and cleanup scored lowest. |
+| Independent quality rating | Fable scored Preview 136 at 7.7 and Sol at 8.0. Language routing and cleanup scored lowest. The current target of 9.5 covers code quality, performance, accessibility and dictation quality. Battery life and distribution are outside this assessment. |
 
 ## Open work
 
@@ -85,7 +85,7 @@ Status as of 2026-12-11. Update a row whenever its status changes.
 
 ## Waiting for the user
 
-* Later, by the user's decision: Google Play upload of a current preview and the listing from `store/`, with the user's Play Console login.
+* Whether to update the Google Play listing from `store/`.
 * Not measurable here, by the user's decision: unplugged battery discharge.
 * Draft PR or merge of `feat/local-dictation-preview/30-11-2026` into `main`.
 * Whether to trust verified model files by size and modification time.
@@ -96,8 +96,9 @@ Status as of 2026-12-11. Update a row whenever its status changes.
 Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
 APK with the local preview signing script, and publish a GitHub pre-release
 `v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Set `versionCode` and
-`versionName` in `app/build.gradle.kts` to the preview number first. Latest
-published: [Preview 136](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.136) (2026-12-10).
+`versionName` in `app/build.gradle.kts` to the preview number first.
+[Preview 137](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.137)
+was published on GitHub and Google Play internal testing on 2026-12-11.
 
 Device testing uses the connected Huawei. Start the emulator only when a
 check truly needs it, and stop it afterwards.
@@ -175,7 +176,13 @@ check truly needs it, and stop it afterwards.
 * 2026-12-11: preserved the live preview when Stop requires a missing language model. On the offline Huawei, PCM replay showed an English preview and VoxLingua detected a Czech ending. The baseline named the missing model and discarded the preview. The candidate kept that message, restored the field and caret, and offered the partial preview without including the editor's existing text. The control with live preview off also passed. In both candidate runs, a subsequent English recording inserted all 17 words, Undo restored the field, and the original handset state was restored. All 303 JVM tests, debug and release lint, and APK builds passed. [Baseline test](.reference/huawei-return-paused/missing-ending-preview-baseline-test.log) | [Candidate test](.reference/huawei-return-paused/missing-ending-preview-candidate-test.log) | [Routing trace](.reference/huawei-return-paused/missing-ending-preview-candidate-trace.log) | [Preview-off test](.reference/huawei-return-paused/missing-ending-preview-control-test.log) | [Device restoration](.reference/huawei-return-paused/missing-ending-preview-candidate-device.txt)
 * 2026-12-11: refreshed the [independent evaluation package](.reference/independent-dictation-check/README.md) at production patch `07d98cf`. The test-signed release matched all 181 unsigned APK payload entries and the installed base APK matched its checksum. On clean Android 16, the app downloaded FastConformer Czech and selected it offline. In Android Settings Search with Gboard, Stop and Cancel both released an unsilenced 16 kHz microphone capture and preserved the typed text. The emulator received no speech and was removed. The physical microphone trial and independent rating are pending. [Audio and APK trace](.reference/independent-dictation-check/android16-07d98cf-audio.txt)
 * 2026-12-11: checked the earlier English-only false switch on the current debug build. On a new Huawei speaker-to-microphone capture at volume 8/15, VoxLingua labeled both phrases English. Zipformer committed in 2.008 s after Stop with 5 edits in 26 words. An Orukeet replay of that same capture made 0 edits. The English-to-Czech control confirmed Czech live, switched to Orukeet, and committed in 3.290 s with 2 edits in 27 words. Its Orukeet replay matched the editor. Both takes passed Undo. The earlier capture with the wrong Czech label was unavailable, so the new results do not validate a guard against that label. Routing stayed unchanged and the handset state was restored. [Routing and replay trace](.reference/huawei-return-paused/english-tail-diagnosis-trace.log) | [Test](.reference/huawei-return-paused/english-tail-diagnosis-test.log) | [Device restoration](.reference/huawei-return-paused/english-tail-diagnosis-device.txt)
-* 2026-12-11: packaged [Preview 137](.reference/preview137/notes.md) locally at the user’s request. The release build passed and the APK uses the same certificate as Preview 136, with version code 137. The unsigned and signed payloads matched across all 181 entries. Device evidence comes from earlier builds of the same production source, `07d98cf`. The automatic scoring goal is paused.
+* 2026-12-11: published Preview 137 from `ead0e40` after [all four CI jobs](https://github.com/Majkey25/selia-speak/actions/runs/48888372747) passed. The APK uses the Preview 136 certificate. All 181 unsigned and signed payload entries matched. GitHub reported matching SHA-256 digests for the APK and checksum file. Google Play marked version 137 available to internal testers. Its arm64 bundle supports eight fewer device variants than the previous internal build (104). Device evidence for the production source comes from earlier builds of patch `07d98cf`.
+* 2026-12-11: after Preview 137, fixed the microphone returning while unbound and a drag that left it at the left edge on reconnection. The resize handle now offers labeled accessibility actions and reports the new size. Robolectric verified the action limits, event description and reconnect behavior. Spoken TalkBack feedback is unverified.
+* 2026-12-11: local cleanup now flags major losses of new speech in tail edits and short first-draft proposals. A legitimate long command that produces a short answer may also require review. The common append path skips tokenizing the previous draft when neither edge repeats it. On the host JVM, a fixed append with 930 prior and 630 new characters took a median 11.6 µs and allocated 42,184 bytes per edit, down from 34.9 µs and 90,536 bytes in Preview 137. Both release class sets used the same response and seven batches of 1,500 edits after warmup. This measures text handling alone.
+* 2026-12-11: all 304 JVM tests, both lint tasks and the debug, test and release builds passed after these changes. Three tests passed in a separate debug package on the Huawei, covering scripted cleanup output, appearance after recreation and reporting a disconnected service. Both temporary packages were removed and the original service remained bound.
+* 2026-12-12: [prepared completed Orukeet clauses](#preparing-interior-clauses-during-direct-preview) during direct live preview. The final decode took 0.845 s instead of 9.148 s in a paired Huawei test with identical final text and language.
+* 2026-12-12: cloud settings now identify the task on each provider action for screen readers. An invalid key keeps the form open with an inline error and disables consent in the draft. Huawei Compose tests covered correcting a key, cancelling without saving, the 48 dp switch target and both Gemini Live presets. The encrypted storage test passed separately. The tests used synthetic input without contacting a provider.
+* 2026-12-12: all 307 JVM tests passed. Debug, test and release builds passed. Lint reported zero errors and 22 debug and 23 release warnings. The Huawei ran four tests in an isolated debug installation. The final wording of the key error changed after the device test. Both temporary packages were removed and the original accessibility service remained bound.
 
 ## Direct Orukeet on longer inputs
 
@@ -233,6 +240,34 @@ passed and the original APKs, settings and corpus were restored.
 [Clause and PCM trace](.reference/huawei-return-paused/orukeet-length-spans-trace.log) |
 [JUnit result](.reference/huawei-return-paused/orukeet-length-spans-test.log) |
 [Build hashes and restoration](.reference/huawei-return-paused/orukeet-length-spans-device.txt)
+
+### Preparing interior clauses during direct preview
+
+On 12 December an isolated debug installation on the Huawei replayed the
+same 20-clip playlist above through one open Orukeet recognizer. The test
+fed 4,096-sample blocks as fast as the decoder accepted them. It ran the
+original preview first and the preparation variant second, once each.
+
+| Work during preview | Process CPU before final (s) | Final decodes | Final elapsed (s) | Final process CPU (s) | Total process CPU (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Provisional text only | 14.430 | 20 | 9.148 | 18.660 | 33.090 |
+| Also prepare completed clauses | 31.370 | 2 | 0.845 | 1.730 | 33.100 |
+
+Both runs returned exactly the same text and language. The test also
+checked that a Stop signal prevented starting a pending decode. In a
+three-clause control, changing a single sample by one PCM16 unit raised
+the number of final decodes from two to three.
+
+This measures the decoder on fixed input. It excludes microphone pacing,
+model startup, editing, field insertion and Undo. An in-flight native
+decode can still delay Stop or cancellation. A changed boundary can discard
+prepared work. The rolling buffer and retained audio together use at most
+8.96 MB of PCM, excluding recognizer results and the original capture.
+
+With Orukeet installed and the same pinned corpus in `files/short-full-routing`, run
+`RecognitionModelInstrumentedTest#reusesClosedOrukeetClausesWithoutChangingTheFinalTranscript`
+with `-e orukeetClosedClauses true`. The two `orukeet_closed` log lines report
+the counts and times without logging the transcript.
 
 ### Nemotron on the same long input
 

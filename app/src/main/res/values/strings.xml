@@ -200,7 +200,7 @@
     <string name="route_language_unsupported">The selected detector cannot identify this language. Remove this route or choose another detector.</string>
     <string name="route_model_missing">Install this speech model or remove this route.</string>
     <string name="action_for_subject">%1$s, %2$s</string>
-    <string name="selected">Selected</string>
+    <string name="model_selected">Selected</string>
     <string name="select_model">Select</string>
     <string name="select_default_model">Set default</string>
     <string name="use_model_directly">Use without language routing</string>

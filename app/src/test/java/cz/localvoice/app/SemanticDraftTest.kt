@@ -76,7 +76,7 @@ class SemanticDraftTest {
     }
 
     @Test
-    fun majorAppendLossFlagsAnEditForReview() = runBlocking<Unit> {
+    fun majorLossRequiresReviewUnlessTheResetWasConfirmed() = runBlocking<Unit> {
         val previous = "Earlier draft."
         val passage = "The key to the cellar is now in the second drawer by the kitchen door. " +
             "The spare bulbs are still on the shelf above the old toolbox in the garage. " +
@@ -87,6 +87,13 @@ class SemanticDraftTest {
         val result = SemanticDraft.edit(previous, passage, "en", onShorteningChanged = { requiresReview = it }) { proposal }
         assertTrue(requiresReview)
         assertEquals("$previous $shortened", result)
+
+        requiresReview = false
+        val firstEdit = SemanticDraft.edit("", passage, "en", onShorteningChanged = { requiresReview = it }) {
+            JSONObject().put("op", "replace_draft").put("text", shortened).toString()
+        }
+        assertEquals(shortened, firstEdit)
+        assertTrue(requiresReview)
 
         val slightlyEdited = passage.replace("old toolbox", "toolbox")
         val harmless = SemanticDraft.edit(previous, passage, "en", onShorteningChanged = {
@@ -147,7 +154,7 @@ class SemanticDraftTest {
     }
 
     @Test
-    fun tailReplacementRequiresReviewIfItMayDropEarlierText() = runBlocking<Unit> {
+    fun tailReplacementRequiresReviewIfItMayDropEarlierOrNewText() = runBlocking<Unit> {
         val prior = "Termín platby jsme ověřili."
         val spoken = "Těch 900 korun neposílej, promiň, účet je zablokovaný."
         val longDraft = "Earlier sentence. ".repeat(100) + prior
@@ -173,6 +180,11 @@ class SemanticDraftTest {
             Case("The meeting is at eight. Bring the receipt.", "Actually at nine. Pack the keys.",
                 "The meeting is at nine. Bring the receipt. Pack the keys.", false),
             Case(detailedDraft, "Send me the receipt by Friday.", "Please forward the receipt before Friday.", true),
+            Case("", detailedDraft, "Pick up the contract on Monday.", true),
+            Case(prior, detailedDraft, "$prior Pick up the contract on Monday.", true),
+            Case(prior, detailedDraft, "$prior $detailedDraft", false),
+            Case(detailedDraft, spoken, detailedDraft, true),
+            Case(detailedDraft, detailedDraft, "$detailedDraft $detailedDraft", false),
             Case(detailedDraft, correction, detailedDraft.replace("Monday", "Tuesday"), false),
             Case(longerDraft, correction, correctedTail, false),
             Case(detailedDraft, "Remove the last sentence.",
@@ -182,7 +194,8 @@ class SemanticDraftTest {
             var requiresReview = false
             var calls = 0
             val result = SemanticDraft.edit(case.draft, case.input, "auto",
-                previousInputChunk = "${case.draft} ", onShorteningChanged = { requiresReview = it }) {
+                previousInputChunk = if (case.draft.isEmpty()) null else "${case.draft} ",
+                onShorteningChanged = { requiresReview = it }) {
                 calls++
                 JSONObject().put("op", "replace_tail").put("text", case.response).toString()
             }

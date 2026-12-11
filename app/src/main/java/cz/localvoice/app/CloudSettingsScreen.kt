@@ -1,9 +1,11 @@
 package cz.localvoice.app
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,7 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -101,7 +109,7 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
     for (task in CloudTask.entries) {
         val entry = rows[task] ?: continue
         HorizontalDivider()
-        Text(stringResource(task.title), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(task.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         Text(stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled))
         entry.profile?.let { profile ->
             Text(profile.baseUrl)
@@ -115,17 +123,18 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
                 Text(stringResource(if (profile.askBeforeSending) R.string.cloud_ask_each_time else R.string.cloud_send_after_stop))
             }
             if (entry.active) TextButton(onClick = { applyChange { store.save(task, profile.copy(enabled = false), null, profile.revision) } }, enabled = !busy) {
-                Text(stringResource(R.string.cloud_turn_off))
+                CloudActionLabel(R.string.cloud_turn_off, task)
             }
         }
         OutlinedButton(onClick = { error = false; editing = task to entry }, enabled = !busy) {
-            Text(stringResource(R.string.cloud_configure))
+            CloudActionLabel(R.string.cloud_configure, task)
         }
         if (entry.profile != null || entry.hasKey) TextButton(onClick = { error = false; removing = task to entry.profile?.revision.orEmpty() }, enabled = !busy) {
-            Text(stringResource(R.string.cloud_remove))
+            CloudActionLabel(R.string.cloud_remove, task)
         }
     }
-    if (error && editing == null && removing == null) Text(stringResource(R.string.cloud_storage_error), color = MaterialTheme.colorScheme.error)
+    if (error && editing == null && removing == null) Text(stringResource(R.string.cloud_storage_error),
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
     editing?.let { (task, entry) ->
         CloudProfileDialog(task, entry, busy, openUrl, onDismiss = { if (!busy) editing = null }) { profile, key ->
             applyChange { store.save(task, profile, key, entry.profile?.revision.orEmpty()) }
@@ -138,6 +147,13 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
             confirmButton = { TextButton(onClick = { applyChange { store.remove(task, revision) } }, enabled = !busy) { Text(stringResource(R.string.cloud_remove)) } },
             dismissButton = { TextButton(onClick = { removing = null }, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
     }
+}
+
+@Composable
+private fun CloudActionLabel(@StringRes action: Int, task: CloudTask) {
+    val label = stringResource(action)
+    val description = stringResource(R.string.action_for_subject, label, stringResource(task.title))
+    Text(label, Modifier.clearAndSetSemantics { contentDescription = description })
 }
 
 @Composable
@@ -167,7 +183,8 @@ private fun CloudProfileDialog(
         }
     }
     val retainsKey = entry.hasKey && saved != null && saved.providerId == provider.id && saved.baseUrl == profile?.baseUrl
-    val canEnable = profile != null && (key.isNotBlank() || retainsKey)
+    val invalidKey = key.isNotEmpty() && !validCloudKey(key)
+    val canEnable = profile != null && !invalidKey && (key.isNotEmpty() || retainsKey)
     AlertDialog(onDismissRequest = onDismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(stringResource(task.title)) },
         text = {
@@ -230,6 +247,11 @@ private fun CloudProfileDialog(
                     OutlinedTextField(key, { if (key != it) { enabled = false; key = it } }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        isError = invalidKey,
+                        supportingText = if (invalidKey) { {
+                            Text(stringResource(R.string.cloud_invalid_key, MAX_CLOUD_KEY_LENGTH),
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        } } else null,
                         label = { Text(stringResource(if (retainsKey) R.string.cloud_key_replace else R.string.cloud_key)) })
                 }
                 CloudPermissionSwitch(stringResource(task.consent), enabled, !busy && (enabled || canEnable)) { enabled = it }
@@ -246,8 +268,8 @@ private fun CloudProfileDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeUnless(String::isBlank)) } },
-            enabled = !busy && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
+        confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeIf(String::isNotEmpty)) } },
+            enabled = !busy && !invalidKey && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
 }
 
@@ -276,7 +298,8 @@ private fun TranslationLanguageMenu(locale: Locale, target: String, enabled: Boo
 
 @Composable
 private fun CloudPermissionSwitch(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, Modifier.weight(1f))
         Switch(checked, null, enabled = enabled)

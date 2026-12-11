@@ -2833,6 +2833,73 @@ class RecognitionModelInstrumentedTest {
     }
 
     @Test
+    fun reusesClosedOrukeetClausesWithoutChangingTheFinalTranscript() = runBlocking<Unit>(Dispatchers.Default) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetClosedClauses") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        val clips = loadPinnedShortBilingualPairs(File(context.filesDir, "short-full-routing"))
+            .flatMap { (english, czech) -> listOf(english, czech) }
+        val gate = SpeechGate()
+        val rate = AudioCapture.SAMPLE_RATE
+        val playlist = List(20) { clips[it % clips.size] }
+        val samples = publicFixturePcm16(editorMatrixAudio(playlist, 1_000)).normalizedPcm16()
+        val span = orukeetDecodeSpan(CapturedSpeech(samples, gate.speechRange(samples, rate)))
+        val ranges = orukeetRanges(samples, span = span).toList()
+        assertEquals(playlist.size, ranges.size)
+        DictationRecognition(context).nativeWork.withLock {
+            checkNotNull(ModelRepository(context).acquireVerified(model)).use {
+                LocalRecognizer(context, model, null).use { recognizer ->
+                    suspend fun replay(prepared: Boolean): Pair<RecognitionResult, Int> {
+                        val clauses = if (prepared) OrukeetPreviewClauses() else null
+                        val phrases = gate.PreviewPhrases(rate)
+                        var ahead = 0
+                        val before = Process.getElapsedCpuTime()
+                        for (start in samples.indices step 4_096) {
+                            val chunk = samples.copyOfRange(start, minOf(samples.size, start + 4_096))
+                            clauses?.accept(chunk)
+                            val phrase = phrases.accept(chunk) ?: continue
+                            val preview = recognizer.transcribe(phrase, splitOrukeetAtPauses = true,
+                                recoverOrukeetOmissions = false, rememberOrukeetPreview = true)
+                            if (clauses != null && preview.text.isNotEmpty() &&
+                                recognizer.prepareOrukeetClause(clauses) { true }) ahead++
+                        }
+                        var decodes = 0
+                        val stopCpu = Process.getElapsedCpuTime()
+                        val stop = SystemClock.elapsedRealtime()
+                        val result = recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = span,
+                            onDecodeForTest = { decodes++ })
+                        Log.i("SeliaSpeakQA", "orukeet_closed prepared=$prepared previews_cpu_ms=${stopCpu - before} " +
+                            "ahead=$ahead final_decodes=$decodes final_ms=${SystemClock.elapsedRealtime() - stop} " +
+                            "final_cpu_ms=${Process.getElapsedCpuTime() - stopCpu}")
+                        if (prepared) assertEquals(ranges.size - 2, ahead)
+                        return result to decodes
+                    }
+                    val baseline = replay(false)
+                    val candidate = replay(true)
+                    assertTrue(baseline.first.text.isNotBlank())
+                    assertEquals(baseline.first, candidate.first)
+                    assertEquals(ranges.size - 2, baseline.second - candidate.second)
+
+                    // Even a single changed sample invalidates the prepared primary decode.
+                    val firstThree = ranges.first().first..ranges[2].last
+                    val changed = samples.copyOf().apply { this[ranges[1].first] += 1f / 32_768 }
+                    fun firstClauses() = OrukeetPreviewClauses().apply { accept(samples.copyOfRange(0, firstThree.last + 1)) }
+                    assertFalse(recognizer.prepareOrukeetClause(firstClauses()) { false })
+                    suspend fun decodesFor(input: FloatArray): Int {
+                        assertTrue(recognizer.prepareOrukeetClause(firstClauses()) { true })
+                        var decodes = 0
+                        recognizer.transcribe(input, splitOrukeetAtPauses = true, span = firstThree,
+                            recoverOrukeetOmissions = false, onDecodeForTest = { decodes++ })
+                        return decodes
+                    }
+                    assertEquals(2, decodesFor(samples))
+                    assertEquals(3, decodesFor(changed))
+                }
+            }
+        }
+    }
+
+    @Test
     fun recoversVoicedOrukeetGapWithoutChangingControlTranscripts() = runBlocking<Unit>(Dispatchers.Default) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("orukeetVoicedGap") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -5166,6 +5233,14 @@ private fun fixturePause(withClick: Boolean): FloatArray {
         }
     }
     return gap
+}
+
+internal fun editorMatrixAudio(clips: List<BenchmarkCase>, firstGap: Int): FloatArray {
+    val rate = AudioCapture.SAMPLE_RATE
+    return clips.flatMapIndexed { index, clip ->
+        val gap = if (index > 1) 1_000 else firstGap
+        if (index == 0) listOf(clip.samples) else listOf(FloatArray(rate * gap / 1_000), clip.samples)
+    }.reduce(FloatArray::plus) + FloatArray(rate * 3 / 2)
 }
 
 internal fun publicFixturePcm16(samples: FloatArray): ShortArray {

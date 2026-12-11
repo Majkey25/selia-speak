@@ -37,6 +37,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Semaphore
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.roundToInt
 
 data class RecognitionResult(val text: String, val language: String?)
@@ -140,6 +141,7 @@ class LocalRecognizer internal constructor(
     private var activeStream: StreamingRecognition? = null
     private var closed = false
     private var previewPrimary: OrukeetPreview? = null
+    private var preparedClauses: MutableMap<IntRange, OrukeetPreview>? = null
 
     private data class OrukeetPreview(val audio: FloatArray, val result: OfflineRecognizerResult)
 
@@ -298,6 +300,41 @@ class LocalRecognizer internal constructor(
         }
     }
 
+    private fun OfflineRecognizer.decodeSegment(segment: FloatArray, caller: CoroutineContext): OfflineRecognizerResult {
+        caller.ensureActive()
+        val stream = createStream()
+        try {
+            // A tiny last CTC chunk needs enough samples for a 25 ms feature window.
+            val waveform = if (spec.family == ModelFamily.NEMO_CTC && segment.size < NEMO_CTC_FRAME_SAMPLES) {
+                segment.copyOf(NEMO_CTC_FRAME_SAMPLES)
+            } else segment
+            stream.acceptWaveform(waveform, AudioCapture.SAMPLE_RATE)
+            caller.ensureActive()
+            decode(stream)
+            caller.ensureActive()
+            return getResult(stream)
+        } finally {
+            stream.release()
+        }
+    }
+
+    internal suspend fun prepareOrukeetClause(
+        clauses: OrukeetPreviewClauses,
+        stillListening: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.Default) {
+        synchronized(lock) {
+            coroutineContext.ensureActive()
+            ensureOpen()
+            check(spec.id == ModelCatalog.ORUKEET_MODEL_ID)
+            val (range, audio) = clauses.next() ?: return@synchronized false
+            if (!stillListening()) return@synchronized false
+            val result = checkNotNull(offline).decodeSegment(audio, coroutineContext)
+            val prepared = preparedClauses ?: mutableMapOf<IntRange, OrukeetPreview>().also { preparedClauses = it }
+            prepared[range] = OrukeetPreview(audio, result)
+            true
+        }
+    }
+
     internal suspend fun transcribe(
         samples: FloatArray,
         splitOrukeetAtPauses: Boolean,
@@ -319,6 +356,7 @@ class LocalRecognizer internal constructor(
             ensureOpen()
             validateAudio(samples, MAX_SAMPLES, span)
             val previousPreview = previewPrimary.also { previewPrimary = null }
+            val prepared = if (rememberOrukeetPreview) null else preparedClauses.also { preparedClauses = null }
             val sampleCount = span.last - span.first + 1
             if (spec.family == ModelFamily.PARAKEET) {
                 require(sampleCount >= AudioCapture.SAMPLE_RATE / 200) { "Audio is too short to decode" }
@@ -361,22 +399,9 @@ class LocalRecognizer internal constructor(
                 }
             }
             fun decode(segment: FloatArray): OfflineRecognizerResult {
-                caller.ensureActive()
-                val stream = recognizer.createStream()
-                try {
-                    // A tiny last CTC chunk needs enough samples for a 25 ms feature window.
-                    val waveform = if (spec.family == ModelFamily.NEMO_CTC && segment.size < NEMO_CTC_FRAME_SAMPLES) {
-                        segment.copyOf(NEMO_CTC_FRAME_SAMPLES)
-                    } else segment
-                    stream.acceptWaveform(waveform, AudioCapture.SAMPLE_RATE)
-                    caller.ensureActive()
-                    recognizer.decode(stream)
-                    caller.ensureActive()
-                    if (BuildConfig.DEBUG) onDecodeForTest?.invoke()
-                    return recognizer.getResult(stream)
-                } finally {
-                    stream.release()
-                }
+                val result = recognizer.decodeSegment(segment, caller)
+                if (BuildConfig.DEBUG) onDecodeForTest?.invoke()
+                return result
             }
             fun recoverEdge(segment: FloatArray, missing: IntRange, strict: Boolean = false): OfflineRecognizerResult? {
                 val hasSpeech = try {
@@ -424,12 +449,10 @@ class LocalRecognizer internal constructor(
                 caller.ensureActive()
                 val segment = if (range == samples.indices) samples
                 else samples.copyOfRange(range.first, range.last + 1)
-                val matchingPreview = previousPreview?.takeIf {
-                    !rememberOrukeetPreview && range == span && segment.contentEquals(it.audio)
-                }
-                val result = matchingPreview?.result ?: decode(segment)
+                val cached = if (!rememberOrukeetPreview && range == span) previousPreview else prepared?.remove(range)
+                val result = cached?.takeIf { segment.contentEquals(it.audio) }?.result ?: decode(segment)
                 // Keep the native result so final transcription still runs its own speech recovery.
-                if (rememberOrukeetPreview && isOrukeet && range == span && segment.size <= AudioCapture.SAMPLE_RATE * 6) {
+                if (rememberOrukeetPreview && isOrukeet && range == span && segment.size <= ORUKEET_PREVIEW_SAMPLES) {
                     previewPrimary = OrukeetPreview(segment.copyOf(), result)
                 }
                 val forceEmpty = BuildConfig.DEBUG && isOrukeet && onEmptyOrukeetEnding != null &&
@@ -528,6 +551,7 @@ class LocalRecognizer internal constructor(
         if (!closed) {
             closed = true
             previewPrimary = null
+            preparedClauses = null
             try {
                 activeStream?.releaseLocked()
                 offline?.release()
@@ -694,6 +718,7 @@ internal const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
 internal const val DEFAULT_OFFLINE_CHUNK_SAMPLES = AudioCapture.SAMPLE_RATE * 29
 private const val NEMO_CTC_FRAME_SAMPLES = AudioCapture.SAMPLE_RATE * 25 / 1_000
 private const val ORUKEET_QUIET_RMS = 0.005
+private const val ORUKEET_PREVIEW_SAMPLES = AudioCapture.SAMPLE_RATE * 6
 
 internal fun parakeetUntranscribedEdge(sampleCount: Int, timestamps: FloatArray): IntRange? {
     val first = timestamps.firstOrNull() ?: return null
@@ -896,6 +921,53 @@ internal fun orukeetRanges(
     }
     yieldAll(parakeetRanges(samples, first))
     while (clauses.hasNext()) yieldAll(parakeetRanges(samples, clauses.next()))
+}
+
+/** Direct preview sees the original capture in order. Only two clean breaks can close an interior clause. */
+internal class OrukeetPreviewClauses {
+    private val recent = FloatArray(PARAKEET_MAX_SAMPLES)
+    private var origin = 0
+    private var size = 0
+    private var preparedThrough = 0
+    // At most 7.68 MB of exact PCM comparisons, even for a fifteen-minute dictation.
+    private var remaining = AudioCapture.SAMPLE_RATE * 120
+
+    fun accept(chunk: FloatArray) {
+        if (remaining == 0) return
+        var from = 0
+        while (from < chunk.size) {
+            if (size == recent.size) {
+                // Shift by whole seconds to preserve the decoder's 20 ms frame grid.
+                val shift = ORUKEET_PREVIEW_SAMPLES
+                recent.copyInto(recent, startIndex = shift)
+                origin += shift
+                size -= shift
+            }
+            val count = minOf(chunk.size - from, recent.size - size)
+            chunk.copyInto(recent, size, from, from + count)
+            size += count
+            from += count
+        }
+    }
+
+    fun next(): Pair<IntRange, FloatArray>? {
+        val frame = AudioCapture.SAMPLE_RATE / 50
+        val end = size - size % frame
+        if (remaining == 0 || end == 0) return null
+        // The first clause may merge after VAD. The last can still grow or split.
+        val closed = orukeetClauses(recent, 0 until end, tolerateClicks = false) {}
+            .drop(1).lastOrNull { it.last < end - 1 } ?: return null
+        if (origin + closed.last < preparedThrough) return null
+        preparedThrough = origin + closed.last + 1
+        val count = closed.last + 1 - closed.first
+        if (count > ORUKEET_PREVIEW_SAMPLES) return null
+        if (count > remaining) {
+            remaining = 0
+            return null
+        }
+        remaining -= count
+        return (origin + closed.first until preparedThrough) to recent.copyOfRange(closed.first, closed.last + 1)
+    }
 }
 
 // A new decoder stream can choose a different language after an audible break.
