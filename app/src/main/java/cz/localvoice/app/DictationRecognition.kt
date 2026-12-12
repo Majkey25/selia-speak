@@ -930,9 +930,10 @@ internal class DictationRecognition(
         confirmedBatchChange: ConfirmedLiveEnding? = null,
     ): FinalRoute {
         val (samples, bounds) = speech
-        val audio = if (range == samples.indices) samples else samples.copyOfRange(range.first, range.last + 1)
-        val checked = checkedOpening?.takeIf { it.first.contentEquals(audio) }
-        val detected = if (checked == null) detectLanguage(audio) else {
+        val checked = checkedOpening?.takeIf { it.first.matchesPcm(samples, range) }
+        val detected = if (checked == null) {
+            detectLanguage(if (range == samples.indices) samples else samples.copyOfRange(range.first, range.last + 1))
+        } else {
             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "reused final VoxLingua language=${checked.second}")
             checked.second
         }

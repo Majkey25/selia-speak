@@ -74,6 +74,22 @@ class AudioChunksTest {
     }
 
     @Test
+    fun cachedAudioRequiresTheSameSamplesAcrossTheEntireSpan() {
+        val recording = floatArrayOf(0.9f, -0.5f, 0f, 0.25f, 0.8f)
+        val cache = recording.copyOfRange(1, 4)
+        assertTrue(cache.matchesPcm(recording, 1..3))
+        assertTrue(cache.matchesPcm(cache.copyOf(), cache.indices))
+        assertFalse(cache.matchesPcm(recording, 1..2))
+        assertFalse(cache.matchesPcm(recording, 1..4))
+        assertFalse(cache.matchesPcm(recording, 3..5))
+        recording[2] = -0f
+        assertFalse(cache.matchesPcm(recording, 1..3))
+        recording[2] = 0f
+        recording[3] += 1f / 32_768
+        assertFalse(cache.matchesPcm(recording, 1..3))
+    }
+
+    @Test
     fun audioValidationReadsOnlyTheSelectedSpan() {
         val samples = floatArrayOf(Float.NaN, -1f, 0f, 1f, Float.POSITIVE_INFINITY)
         validateAudio(samples, 3, 1..3)

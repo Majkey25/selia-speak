@@ -6,10 +6,13 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.icu.text.BreakIterator
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -54,6 +57,7 @@ internal fun ShortArray.normalizedPcm16(buffer: FloatArray? = null): FloatArray 
     (if (buffer?.size == size) buffer else FloatArray(size)).also { writeNormalizedPcm16(it) }
 
 internal class MicrophoneInUseException : IllegalStateException("Another recording is using the microphone")
+internal class MicrophoneSilencedException : IllegalStateException("Android silenced the microphone")
 
 class AudioCapture internal constructor(
     private val maxDurationSeconds: Int,
@@ -106,7 +110,13 @@ class AudioCapture internal constructor(
         val captured = CaptureSession(audioRecord, scope.coroutineContext[Job])
         try {
             check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "Microphone initialization failed" }
+            if (Build.VERSION.SDK_INT >= 29) {
+                captured.monitor = monitorSilencing(context, audioRecord) {
+                    finishCapture(captured, MicrophoneSilencedException(), scope, onLimit)
+                }
+            }
             audioRecord.startRecording()
+            check(audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start" }
             active = captured
             captured.job = scope.launch(Dispatchers.IO) {
                 val buffer = ShortArray(max(minBuffer / 2, 4_096))
@@ -118,7 +128,12 @@ class AudioCapture internal constructor(
                         AudioRecord.ERROR
                     }
                     if (read <= 0) {
-                        if (captured.running.get()) finishCapture(captured, "Microphone audio could not be read", scope, onLimit)
+                        finishCapture(captured, IllegalStateException("Microphone audio could not be read"), scope, onLimit)
+                        break
+                    }
+                    // A recording that starts silenced need not produce a configuration change.
+                    if (samples == 0 && Build.VERSION.SDK_INT >= 29 && isSilenced(audioRecord)) {
+                        finishCapture(captured, MicrophoneSilencedException(), scope, onLimit)
                         break
                     }
                     val accepted = min(read, AudioCapture.SAMPLE_RATE * durationLimitSeconds - samples)
@@ -126,7 +141,7 @@ class AudioCapture internal constructor(
                         val chunk = buffer.copyOf(accepted)
                         if (BuildConfig.DEBUG) replayPcm16ForTest?.invoke(chunk)
                         val current = synchronized(audioLock) {
-                            if (active === captured && !captured.cancelled) {
+                            if (active === captured && !captured.cancelled && captured.error == null) {
                                 captured.chunks += chunk
                                 true
                             } else false
@@ -136,7 +151,7 @@ class AudioCapture internal constructor(
                             onPcm16(chunk)
                         }
                     } catch (_: RuntimeException) {
-                        finishCapture(captured, "Live audio processing could not keep up", scope, onLimit)
+                        finishCapture(captured, IllegalStateException("Live audio processing could not keep up"), scope, onLimit)
                         break
                     }
                     samples += accepted
@@ -155,7 +170,33 @@ class AudioCapture internal constructor(
         }
     }
 
-    internal data class StoppedDictation(val samples: FloatArray, val interrupted: Boolean)
+    @RequiresApi(29)
+    private fun monitorSilencing(context: Context, recorder: AudioRecord, onSilenced: () -> Unit): AudioManager.AudioRecordingCallback? {
+        val sessionId = recorder.audioSessionId
+        val monitor = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                if (configs.any { it.clientAudioSessionId == sessionId && it.isClientSilenced }) onSilenced()
+            }
+        }
+        return try {
+            recorder.registerAudioRecordingCallback(context.mainExecutor, monitor)
+            monitor
+        } catch (_: RuntimeException) {
+            // Some devices allow recording but do not expose recording policy updates.
+            null
+        }
+    }
+
+    @RequiresApi(29)
+    private fun isSilenced(recorder: AudioRecord): Boolean = try {
+        recorder.activeRecordingConfiguration?.isClientSilenced == true
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    internal data class StoppedDictation(val samples: FloatArray, val interruption: IllegalStateException?) {
+        val interrupted get() = interruption != null
+    }
 
     suspend fun stop(): FloatArray = stopCapture(acceptInterruption = false).samples
 
@@ -171,17 +212,23 @@ class AudioCapture internal constructor(
         }
         try {
             return withContext(Dispatchers.Default) {
+                // Stop can win the race with a queued policy callback. Android drops the config after stop().
+                if (Build.VERSION.SDK_INT >= 29 && isSilenced(captured.recorder)) {
+                    synchronized(audioLock) {
+                        if (captured.error == null) captured.error = MicrophoneSilencedException()
+                    }
+                }
                 runCatching { captured.recorder.stop() }
                 captured.job?.join()
                 val (chunks, captureError) = synchronized(audioLock) {
                     if (captured.cancelled) throw CancellationException("Recording was cancelled")
-                    if (!acceptInterruption) captured.error?.let { error(it) }
+                    if (!acceptInterruption) captured.error?.let { throw it }
                     val recorded = captured.chunks.toList()
                     captured.chunks.clear()
                     recorded to captured.error
                 }
                 val sampleCount = chunks.sumOf { it.size }
-                if (captureError != null && sampleCount <= SAMPLE_RATE / 4) error(captureError)
+                if (captureError != null && sampleCount <= SAMPLE_RATE / 4) throw captureError
                 require(sampleCount > SAMPLE_RATE / 4) { "No speech audio captured" }
                 val output = FloatArray(sampleCount)
                 var offset = 0
@@ -193,7 +240,7 @@ class AudioCapture internal constructor(
                 synchronized(audioLock) {
                     if (captured.cancelled) throw CancellationException("Recording was cancelled")
                 }
-                StoppedDictation(output, interrupted = captureError != null)
+                StoppedDictation(output, captureError)
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
@@ -216,6 +263,8 @@ class AudioCapture internal constructor(
             captured.running.set(false)
             captured.cancelled = true
             captured.chunks.clear()
+            // Once Stop owns the recorder, only its non-cancellable cleanup may release it.
+            if (captured.stopping) return
         }
         runCatching { captured.recorder.stop() }
         val job = captured.job
@@ -225,11 +274,10 @@ class AudioCapture internal constructor(
         }
     }
 
-    private fun finishCapture(captured: CaptureSession, error: String?, scope: CoroutineScope, onLimit: () -> Unit) {
+    private fun finishCapture(captured: CaptureSession, error: IllegalStateException?, scope: CoroutineScope, onLimit: () -> Unit) {
         val current = synchronized(audioLock) {
-            if (active === captured && !captured.cancelled && !captured.stopping) {
+            if (active === captured && captured.running.getAndSet(false)) {
                 captured.error = error
-                captured.running.set(false)
                 true
             } else false
         }
@@ -241,6 +289,9 @@ class AudioCapture internal constructor(
     private fun releaseCapture(captured: CaptureSession) {
         if (captured.released.compareAndSet(false, true)) {
             try {
+                if (Build.VERSION.SDK_INT >= 29) captured.monitor?.let {
+                    runCatching { captured.recorder.unregisterAudioRecordingCallback(it) }
+                }
                 captured.recorder.release()
             } finally {
                 synchronized(audioLock) {
@@ -260,7 +311,8 @@ class AudioCapture internal constructor(
         val released = AtomicBoolean(false)
         val chunks = mutableListOf<ShortArray>()
         var job: Job? = null
-        var error: String? = null
+        var monitor: AudioManager.AudioRecordingCallback? = null
+        var error: IllegalStateException? = null
         var cancelled = false
         var stopping = false
     }

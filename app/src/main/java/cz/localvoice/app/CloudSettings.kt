@@ -86,6 +86,22 @@ internal class CloudRequestException(val rateLimited: Boolean = false) : Runtime
     if (rateLimited) "Cloud provider rate limit reached" else "Cloud request unavailable",
 )
 
+internal const val MAX_CLOUD_MODEL_LENGTH = 256
+internal const val MAX_CLOUD_KEY_LENGTH = 8_192
+private val endpointPath = Regex("[/A-Za-z0-9._~-]*")
+
+internal fun validCloudModel(model: String) = model.length in 1..MAX_CLOUD_MODEL_LENGTH && model.all { it.code in 33..126 }
+
+internal fun validCloudKey(key: String) = key.length in 1..MAX_CLOUD_KEY_LENGTH && key.all { it.code in 33..126 }
+
+internal fun validCloudEndpoint(baseUrl: String): Boolean {
+    if (baseUrl.length !in 1..2048) return false
+    val uri = try { URI(baseUrl) } catch (_: java.net.URISyntaxException) { return false }
+    return uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.rawUserInfo == null &&
+        uri.rawQuery == null && uri.rawFragment == null && uri.port in -1..65535 && uri.port != 0 &&
+        uri.rawPath.matches(endpointPath) && uri.rawPath.split('/').none { it == "." || it == ".." }
+}
+
 internal fun CloudProfile.validated(task: CloudTask): CloudProfile {
     val provider = requireNotNull(cloudProviders.find { it.id == providerId })
     require(if (task == CloudTask.TRANSCRIPTION) provider.supportsTranscription else provider.supportsCleanup)
@@ -93,30 +109,24 @@ internal fun CloudProfile.validated(task: CloudTask): CloudProfile {
     require(provider.liveModel == null || model == provider.liveModel.id)
     require(if (provider.liveModel == GeminiLiveModel.TRANSLATION) targetLanguage in GeminiLiveModel.targetLanguages
         else targetLanguage == null)
-    require(model.length in 1..256 && model.all { it.code in 33..126 })
-    require(baseUrl.length in 1..2048)
-    val uri = try { URI(baseUrl) } catch (_: java.net.URISyntaxException) { throw IllegalArgumentException("Invalid endpoint") }
-    require(uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.rawUserInfo == null)
-    require(uri.rawQuery == null && uri.rawFragment == null && uri.port in -1..65535 && uri.port != 0)
-    require(uri.rawPath.matches(Regex("[/A-Za-z0-9._~-]*")) && uri.rawPath.split('/').none { it == "." || it == ".." })
+    require(validCloudModel(model))
+    require(validCloudEndpoint(baseUrl))
     val endpoint = baseUrl.trimEnd('/')
     require(provider.id == "custom" || endpoint == provider.baseUrl)
     return copy(baseUrl = endpoint)
 }
 
-internal const val MAX_CLOUD_KEY_LENGTH = 8_192
-
-internal fun validCloudKey(key: String) = key.length in 1..MAX_CLOUD_KEY_LENGTH && key.all { it.code in 33..126 }
-
 internal class CloudSettings(context: Context) {
     private val directory = context.applicationContext.noBackupFilesDir
     private class Entry(val profile: CloudProfile, val key: String)
 
-    private data class Metadata(val profile: CloudProfile?, val hasKey: Boolean)
+    data class Metadata(val profile: CloudProfile?, val hasKey: Boolean) {
+        val active get() = profile?.enabled == true && hasKey
+    }
     private val cache = mutableMapOf<CloudTask, Metadata>()
     private var observedGeneration = -1L
 
-    private fun metadata(task: CloudTask): Metadata = synchronized(lock) {
+    fun metadata(task: CloudTask): Metadata = synchronized(lock) {
         if (observedGeneration != generation) {
             cache.clear()
             observedGeneration = generation
@@ -129,9 +139,7 @@ internal class CloudSettings(context: Context) {
 
     fun profile(task: CloudTask): CloudProfile? = metadata(task).profile
 
-    fun active(task: CloudTask): CloudProfile? = metadata(task).run {
-        profile?.takeIf { it.enabled && hasKey }
-    }
+    fun active(task: CloudTask): CloudProfile? = metadata(task).run { if (active) profile else null }
 
     fun hasKey(task: CloudTask): Boolean = metadata(task).hasKey
 

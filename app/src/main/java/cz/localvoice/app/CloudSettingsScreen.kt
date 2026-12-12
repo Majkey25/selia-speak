@@ -34,11 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -62,7 +64,6 @@ private fun CloudTask.payloadDescription(profile: CloudProfile) = when {
     profile.shareLanguage -> R.string.cloud_contents_text_language
     else -> R.string.cloud_contents_text
 }
-private data class CloudEntry(val profile: CloudProfile?, val hasKey: Boolean, val active: Boolean)
 
 @Composable
 internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) {
@@ -70,15 +71,15 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
     val store = remember(context) { CloudSettings(context) }
     val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
-    var rows by remember { mutableStateOf<Map<CloudTask, CloudEntry>>(emptyMap()) }
-    var editing by remember { mutableStateOf<Pair<CloudTask, CloudEntry>?>(null) }
+    var rows by remember { mutableStateOf<Map<CloudTask, CloudSettings.Metadata>>(emptyMap()) }
+    var editing by remember { mutableStateOf<Pair<CloudTask, CloudSettings.Metadata>?>(null) }
     var removing by remember { mutableStateOf<Pair<CloudTask, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     LaunchedEffect(store, version, cloudRevision) {
         try {
             rows = withContext(Dispatchers.IO) {
-                CloudTask.entries.associateWith { CloudEntry(store.profile(it), store.hasKey(it), store.active(it) != null) }
+                CloudTask.entries.associateWith(store::metadata)
             }
         } catch (e: CancellationException) {
             throw e
@@ -93,12 +94,12 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { change() }
+                editing = null
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 error = true
             } finally {
-                editing = null
                 removing = null
                 version++
                 busy = false
@@ -133,10 +134,15 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
             CloudActionLabel(R.string.cloud_remove, task)
         }
     }
-    if (error && editing == null && removing == null) Text(stringResource(R.string.cloud_storage_error),
-        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+    if (error && editing == null && removing == null) CloudWarning(stringResource(R.string.cloud_storage_error))
     editing?.let { (task, entry) ->
-        CloudProfileDialog(task, entry, busy, openUrl, onDismiss = { if (!busy) editing = null }) { profile, key ->
+        CloudProfileDialog(task, entry, busy, changed = !busy && rows[task] != entry, failed = error, openUrl,
+            onDismiss = {
+                if (!busy) {
+                    editing = null
+                    error = false
+                }
+            }) { profile, key ->
             applyChange { store.save(task, profile, key, entry.profile?.revision.orEmpty()) }
         }
     }
@@ -150,6 +156,13 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
 }
 
 @Composable
+private fun CloudWarning(message: String) {
+    Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+}
+
+private fun Modifier.fieldError(message: String?) = if (message == null) this else semantics { error(message) }
+
+@Composable
 private fun CloudActionLabel(@StringRes action: Int, task: CloudTask) {
     val label = stringResource(action)
     val description = stringResource(R.string.action_for_subject, label, stringResource(task.title))
@@ -158,7 +171,7 @@ private fun CloudActionLabel(@StringRes action: Int, task: CloudTask) {
 
 @Composable
 private fun CloudProfileDialog(
-    task: CloudTask, entry: CloudEntry, busy: Boolean,
+    task: CloudTask, entry: CloudSettings.Metadata, busy: Boolean, changed: Boolean, failed: Boolean,
     openUrl: (String) -> Unit, onDismiss: () -> Unit, onSave: (CloudProfile, String?) -> Unit,
 ) {
     val providers = remember(task) { cloudProviders.filter { if (task == CloudTask.TRANSCRIPTION) it.supportsTranscription else it.supportsCleanup } }
@@ -173,7 +186,16 @@ private fun CloudProfileDialog(
     var shareLanguage by remember { mutableStateOf(saved?.shareLanguage ?: false) }
     var targetLanguage by remember { mutableStateOf(saved?.targetLanguage) }
     var menu by remember { mutableStateOf(false) }
+    var urlEdited by remember(provider) { mutableStateOf(false) }
+    var modelEdited by remember(provider) { mutableStateOf(false) }
+    val urlError = if (urlEdited && !remember(url) { validCloudEndpoint(url.trim()) })
+        stringResource(R.string.cloud_invalid_url) else null
+    val modelError = if (modelEdited && !validCloudModel(model.trim()))
+        stringResource(R.string.cloud_invalid_model, MAX_CLOUD_MODEL_LENGTH) else null
+    val keyError = if (key.isNotEmpty() && !validCloudKey(key))
+        stringResource(R.string.cloud_invalid_key, MAX_CLOUD_KEY_LENGTH) else null
     val profile = remember(provider, url, model, enabled, task, askBeforeSending, shareLanguage, targetLanguage) {
+        if (urlError != null || modelError != null || url.isEmpty() || model.isEmpty()) return@remember null
         try {
             CloudProfile(provider.id, url.trim(), model.trim(), enabled,
                 askBeforeSending = askBeforeSending, shareLanguage = shareLanguage,
@@ -183,12 +205,21 @@ private fun CloudProfileDialog(
         }
     }
     val retainsKey = entry.hasKey && saved != null && saved.providerId == provider.id && saved.baseUrl == profile?.baseUrl
-    val invalidKey = key.isNotEmpty() && !validCloudKey(key)
-    val canEnable = profile != null && !invalidKey && (key.isNotEmpty() || retainsKey)
+    val canEnable = profile != null && keyError == null && (key.isNotEmpty() || retainsKey)
     AlertDialog(onDismissRequest = onDismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(stringResource(task.title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val scroll = rememberScrollState()
+            val focus = LocalFocusManager.current
+            Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (changed || failed) {
+                    CloudWarning(if (changed) stringResource(R.string.cloud_settings_changed) else
+                        stringResource(R.string.cloud_save_failed, stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled)))
+                    LaunchedEffect(changed) {
+                        focus.clearFocus()
+                        scroll.scrollTo(0)
+                    }
+                }
                 Column {
                     OutlinedButton(onClick = { menu = true }, enabled = !busy) {
                         Text(stringResource(R.string.cloud_provider, if (provider.id == "custom") stringResource(R.string.cloud_custom) else provider.label))
@@ -216,20 +247,30 @@ private fun CloudProfileDialog(
                 }
                 if (provider.id == "custom") OutlinedTextField(url, {
                     if (url != it) {
+                        urlEdited = true
                         enabled = false
                         key = ""
                         url = it
                         askBeforeSending = true
                         shareLanguage = false
                     }
-                }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                }, Modifier.fillMaxWidth().fieldError(urlError), enabled = !busy, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    isError = urlError != null,
+                    supportingText = urlError?.let { { CloudWarning(it) } },
                     label = { Text(stringResource(R.string.cloud_url)) })
                 else Text(url)
                 val liveModel = provider.liveModel
                 if (liveModel == null) {
-                    OutlinedTextField(model, { if (model != it) { enabled = false; model = it } },
-                        Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                    OutlinedTextField(model, {
+                        if (model != it) {
+                            modelEdited = true
+                            enabled = false
+                            model = it
+                        }
+                    }, Modifier.fillMaxWidth().fieldError(modelError), enabled = !busy, singleLine = true,
+                        isError = modelError != null,
+                        supportingText = modelError?.let { { CloudWarning(it) } },
                         label = { Text(stringResource(R.string.cloud_model)) })
                 } else {
                     Text(stringResource(R.string.cloud_gemini_free_limit, liveModel.publishedFreeTokensPerMinute),
@@ -244,14 +285,12 @@ private fun CloudProfileDialog(
                 }
                 // Prevent the text field's own editor state from entering the activity's saved-state bundle.
                 CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-                    OutlinedTextField(key, { if (key != it) { enabled = false; key = it } }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                    OutlinedTextField(key, { if (key != it) { enabled = false; key = it } },
+                        Modifier.fillMaxWidth().fieldError(keyError), enabled = !busy, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                        isError = invalidKey,
-                        supportingText = if (invalidKey) { {
-                            Text(stringResource(R.string.cloud_invalid_key, MAX_CLOUD_KEY_LENGTH),
-                                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        } } else null,
+                        isError = keyError != null,
+                        supportingText = keyError?.let { { CloudWarning(it) } },
                         label = { Text(stringResource(if (retainsKey) R.string.cloud_key_replace else R.string.cloud_key)) })
                 }
                 CloudPermissionSwitch(stringResource(task.consent), enabled, !busy && (enabled || canEnable)) { enabled = it }
@@ -269,7 +308,7 @@ private fun CloudProfileDialog(
             }
         },
         confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeIf(String::isNotEmpty)) } },
-            enabled = !busy && !invalidKey && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
+            enabled = !busy && !changed && keyError == null && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
 }
 

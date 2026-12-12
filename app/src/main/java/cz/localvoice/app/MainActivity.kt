@@ -431,6 +431,8 @@ class MainActivity : ComponentActivity() {
                 else ModelTrialState.Completed(samples.size * 1_000L / AudioCapture.SAMPLE_RATE, outputs)
             } catch (error: CancellationException) {
                 throw error
+            } catch (_: MicrophoneSilencedException) {
+                ModelTrialState.Failed(R.string.microphone_silenced)
             } catch (_: IllegalArgumentException) {
                 ModelTrialState.Failed(R.string.no_speech_detected)
             } catch (_: Exception) {

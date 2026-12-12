@@ -132,6 +132,10 @@ language check.
 Audio is mono 16 kHz PCM held in bounded RAM, with a 900-second ceiling. Native
 streaming produces provisional text during recording. The bundled English formatter
 restores casing and punctuation for the English Zipformer during preview and at Stop.
+On Android 10 and later, AudioCapture checks for system silencing on the first
+read and before Stop, and listens for changes to its own recording session.
+An interruption ends capture once. Dictation can keep preceding audio. Model
+trials report the interruption instead of timing a partial recording.
 At Stop, Nemotron receives one additional 560 ms block of digital silence so
 its last chunk can emit trailing tokens. Recording ends before this padding.
 Batch transcription finishes after Stop.
@@ -143,8 +147,10 @@ one interior clause bounded by two clean pauses. It looks back up to 20 seconds
 and prepares clauses of at most six seconds, retaining at most 120 seconds of
 their audio in memory. Stop drops queued preview audio and determines the final
 boundaries from the full trimmed recording. It reuses a prepared decode only
-when the sample range and every sample match. The usual checks for missing
-speech still run. Overflow releases the preview recognizer and uses the ordinary batch
+when the sample range and every sample match. It compares retained audio
+directly against the capture and reuses the matched buffer for recovery.
+The usual checks for missing speech still run. Overflow releases the preview
+recognizer and uses the ordinary batch
 path. If a field's reported length limit rejects a preview, the recording
 continues to Stop. Cancellation waits for native release before restarting.
 With live preview enabled, an empty selection, and a streaming model on
@@ -223,11 +229,19 @@ is still running. This cancels cleanup work and uses the final recognized text.
 Closing the keyboard while processing hides the microphone and its controls.
 Processing can finish while the same eligible field stays focused and the
 text and selection still match the dictation. A change to that target cancels
-the pending insertion, and the finished text is offered to copy. If the field
-leaves the screen while recording, the microphone stops and the captured
-speech is processed the same way. A field that stays focused but changes,
-such as a moved caret, still cancels. Reopening the keyboard can show Undo for
-the remainder of its existing window.
+the pending insertion. With local dictation the finished text can be offered
+to copy. If the field leaves the screen during local recording, the microphone
+stops and the captured speech is processed the same way. A field that stays
+focused but changes, such as a moved caret, still cancels. Reopening the
+keyboard can show Undo for the remainder of its existing window.
+
+With cloud transcription or cloud cleanup enabled, an automatic stop never
+authorizes a send. A recording limit, interruption or hidden keyboard leaves
+the recording pending only while the same eligible field stays focused and
+unchanged. Finish and Cancel return with the keyboard. An explicit Finish
+continues through the usual field, profile and consent checks. After one
+minute without a decision, the service discards the recording. An unfinished
+press cannot activate a different action when the control changes or reappears.
 An Android request to interrupt accessibility feedback dismisses any pending
 Copy dialog. Dictation and its Undo action continue to follow the current
 editor state. Unbinding the service ends the recording and clears its controls.
@@ -243,8 +257,8 @@ If the editor refuses a live write and a
 fresh read confirms the same field, text and selection, capture continues
 without further preview writes. Stop still processes and inserts the final
 transcript using the normal target checks.
-If final recognition returns no words or cannot continue because the assigned
-model is missing, Selia restores the original editor text and caret. The
+If final recognition returns no words or fails before producing a transcript,
+Selia attempts to restore the original editor text and caret. The
 missing-model message still names the required model. If the restored field
 still matches, Selia offers the last acknowledged live preview in a copy dialog
 and labels it as partial. Copying requires an explicit tap.
@@ -282,8 +296,8 @@ private payloads in errors.
 
 Minimum API 28. The namespace is `cz.localvoice.app` and the application ID
 is `com.majkeylab.seliaspeak`. From Preview 133 the version code equals the
-preview number. [Preview 137](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.137)
-is an arm64 GitHub pre-release and a Google Play internal test release.
+preview number. Release builds target arm64. GitHub pre-releases carry the
+signed APK and its SHA-256 checksum. Google Play internal tests use an app bundle.
 Production access remains gated by app setup and closed testing. Optional
 cloud transcription and cleanup use providers and keys the user configures; Selia
 accounts, hosted Selia inference, desktop clients, voice cloning, and acoustic

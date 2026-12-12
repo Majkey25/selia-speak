@@ -115,6 +115,11 @@ internal fun validateAudio(samples: FloatArray, maxSamples: Int, span: IntRange 
     }
 }
 
+// Keep contentEquals semantics without allocating a slice of the final recording for every cache hit.
+internal fun FloatArray.matchesPcm(capture: FloatArray, span: IntRange): Boolean = isNotEmpty() &&
+    span.first in capture.indices && span.last in capture.indices && span.last - span.first + 1 == size &&
+        indices.all { this[it].toBits() == capture[span.first + it].toBits() }
+
 @WorkerThread
 class LocalRecognizer internal constructor(
     context: Context,
@@ -447,13 +452,14 @@ class LocalRecognizer internal constructor(
             }
             ranges.forEach { range ->
                 caller.ensureActive()
-                val segment = if (range == samples.indices) samples
-                else samples.copyOfRange(range.first, range.last + 1)
-                val cached = if (!rememberOrukeetPreview && range == span) previousPreview else prepared?.remove(range)
-                val result = cached?.takeIf { segment.contentEquals(it.audio) }?.result ?: decode(segment)
+                val candidate = if (!rememberOrukeetPreview && range == span) previousPreview else prepared?.remove(range)
+                val cached = candidate?.takeIf { it.audio.matchesPcm(samples, range) }
+                val segment = cached?.audio ?: if (range == samples.indices) samples
+                    else samples.copyOfRange(range.first, range.last + 1)
+                val result = cached?.result ?: decode(segment)
                 // Keep the native result so final transcription still runs its own speech recovery.
                 if (rememberOrukeetPreview && isOrukeet && range == span && segment.size <= ORUKEET_PREVIEW_SAMPLES) {
-                    previewPrimary = OrukeetPreview(segment.copyOf(), result)
+                    previewPrimary = OrukeetPreview(if (segment === samples) segment.copyOf() else segment, result)
                 }
                 val forceEmpty = BuildConfig.DEBUG && isOrukeet && onEmptyOrukeetEnding != null &&
                     text.isNotEmpty() && range.last == span.last && forceLastOrukeetClauseBlankForTest?.invoke(range) == true

@@ -31,7 +31,9 @@
     <string name="cloud_provider">Provider: %1$s</string>
     <string name="cloud_custom">Custom endpoint</string>
     <string name="cloud_url">HTTPS base URL</string>
+    <string name="cloud_invalid_url">Enter an HTTPS address with a host and an optional path. Leave out credentials, query parameters and fragments.</string>
     <string name="cloud_model">Model ID</string>
+    <string name="cloud_invalid_model">Enter a model ID using printable ASCII characters without spaces. The character limit is %1$d.</string>
     <string name="cloud_gemini_free_limit">Google lists %1$,d tokens per minute where the free tier is available.</string>
     <string name="cloud_gemini_free_data">Google may use recordings sent on the free tier to improve its products, depending on the terms that apply to you.</string>
     <string name="cloud_gemini_project_quota">Check project quota in Google AI Studio</string>
@@ -41,4 +43,6 @@
     <string name="cloud_invalid_key">Use printable ASCII characters without spaces or line breaks. The character limit is %1$,d.</string>
     <string name="cloud_save">Save</string>
     <string name="cloud_storage_error">Could not access the provider settings. Check the settings and try again.</string>
+    <string name="cloud_save_failed">Could not confirm the change. The last saved setting for sending was “%1$s”. Try again before dictating.</string>
+    <string name="cloud_settings_changed">These settings changed. Close this form and open it again to review the saved settings.</string>
 </resources>

@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
@@ -19,7 +20,14 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
@@ -273,12 +281,25 @@ class DashboardInstrumentedTest {
         val key = ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_key)))
         val consent = ui.onNodeWithText(text(R.string.cloud_audio_consent))
         val save = ui.onNodeWithText(text(R.string.cloud_save))
+        val invalidModel = ui.activity.getString(R.string.cloud_invalid_model, MAX_CLOUD_MODEL_LENGTH)
+        val modelWarning = ui.onNodeWithText(invalidModel)
+        modelWarning.assertDoesNotExist()
+        model.performScrollTo().performTextReplacement("invalid model")
+        modelWarning.performScrollTo().assertIsDisplayed()
+        save.assertIsNotEnabled()
+        model.performTextReplacement("")
+        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, invalidModel))
+        save.assertIsNotEnabled()
         model.performScrollTo().performTextReplacement("test-model")
+        model.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
+        modelWarning.assertDoesNotExist()
         key.performScrollTo().performTextReplacement("test-input")
         consent.performScrollTo().assertIsOff().performClick().assertIsOn()
         key.performScrollTo().performTextReplacement("test input")
         val warning = ui.onNodeWithText(ui.activity.getString(R.string.cloud_invalid_key, MAX_CLOUD_KEY_LENGTH))
         warning.performScrollTo().assertIsDisplayed()
+        key.assert(SemanticsMatcher.expectValue(SemanticsProperties.Error,
+            ui.activity.getString(R.string.cloud_invalid_key, MAX_CLOUD_KEY_LENGTH)))
         consent.assertIsOff().assertIsNotEnabled()
         save.assertIsNotEnabled()
         key.performTextReplacement("test-input")
@@ -287,8 +308,87 @@ class DashboardInstrumentedTest {
         consent.assertIsOff().assertIsEnabled()
         ui.onNodeWithText(text(R.string.cloud_ask_each_time)).assertHeightIsAtLeast(48.dp).assertIsOn()
         save.assertIsEnabled()
+        ui.onNodeWithText(ui.activity.getString(R.string.cloud_provider, "OpenAI")).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.cloud_custom)).performScrollTo().performClick()
+        val endpoint = ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_url)))
+        endpoint.performScrollTo().performTextReplacement("https://example.test?wrong")
+        model.performScrollTo().performTextReplacement("test-model")
+        val urlWarning = ui.onNodeWithText(text(R.string.cloud_invalid_url))
+        urlWarning.performScrollTo().assertIsDisplayed()
+        save.assertIsNotEnabled()
+        endpoint.performTextReplacement("")
+        endpoint.assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, text(R.string.cloud_invalid_url)))
+        save.assertIsNotEnabled()
+        endpoint.performScrollTo().performTextReplacement("https://example.test/v1")
+        urlWarning.assertDoesNotExist()
+        consent.assertIsOff().assertIsNotEnabled()
+        save.assertIsEnabled()
         ui.onNodeWithText(text(R.string.cancel)).performClick()
         assertEquals(null, store.profile(CloudTask.TRANSCRIPTION))
+    }
+
+    @Test fun failedCloudSaveKeepsTheDraftForRetry() {
+        val activity = ui.activity
+        // A regular file in place of the private directory forces an actual write failure.
+        val directory = File.createTempFile("cloud-save-", ".tmp", activity.cacheDir)
+        val isolated = object : ContextWrapper(activity) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        val store = CloudSettings(isolated)
+        val task = CloudTask.TRANSCRIPTION
+        val configure = activity.getString(R.string.action_for_subject, text(R.string.cloud_configure), text(R.string.cloud_transcription))
+        val save = ui.onNodeWithText(text(R.string.cloud_save))
+        val model = ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_model)))
+        val consent = ui.onNodeWithText(text(R.string.cloud_audio_consent))
+        try {
+            ui.runOnUiThread {
+                activity.setContent {
+                    SpeakTheme {
+                        CompositionLocalProvider(LocalContext provides isolated) {
+                            Column(Modifier.verticalScroll(rememberScrollState())) { CloudSettingsScreen(0) {} }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { ui.onAllNodes(hasContentDescription(configure)).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription(configure).performScrollTo().performClick()
+            model.performScrollTo().performTextReplacement("fixture-model")
+            ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_key))).performScrollTo().performTextReplacement("fixture-key")
+            consent.performScrollTo().performClick().assertIsOn()
+            save.performClick()
+            val message = activity.getString(R.string.cloud_save_failed, text(R.string.cloud_disabled))
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(message).assertIsDisplayed()
+            model.assertTextContains("fixture-model")
+            consent.assertIsOn()
+            assertEquals(null, store.profile(task))
+
+            check(directory.delete() && directory.mkdir())
+            save.assertIsEnabled().performClick()
+            ui.waitUntil(5_000) { ui.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            val saved = requireNotNull(store.active(task))
+            assertEquals("fixture-model", saved.model)
+            assertTrue(store.authorizedKey(task, saved) == "fixture-key")
+            assertTrue(saved.askBeforeSending)
+
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(saved.model).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription(configure).performScrollTo().performClick()
+            model.performScrollTo().performTextReplacement("stale-draft")
+            store.save(task, saved.copy(model = "newer-model"), null, saved.revision)
+            save.performClick()
+            val conflict = text(R.string.cloud_settings_changed)
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(conflict).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(conflict).assertIsDisplayed()
+            save.assertIsNotEnabled()
+            model.assertTextContains("stale-draft")
+            ui.onNodeWithText(text(R.string.cancel)).performClick()
+            ui.onNodeWithContentDescription(configure).performScrollTo().performClick()
+            model.assertTextContains("newer-model")
+            ui.onNodeWithText(text(R.string.cancel)).performClick()
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun geminiLivePresetsShowTheirOwnQuotaAndLeaveAudioSharingOff() {

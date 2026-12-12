@@ -3,6 +3,9 @@ package cz.localvoice.app
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Rect
@@ -17,6 +20,7 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.ImageButton
+import cz.localvoice.app.AudioCaptureSilencingTest.RecordingMonitor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -24,13 +28,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -51,10 +58,12 @@ import org.robolectric.annotation.LooperMode
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAccessibilityNodeInfo
+import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadows.ShadowPausedLooper
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.shadows.ShadowWindowManagerImpl
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], shadows = [ServiceSettingsRefreshTest.FocusedNode::class])
@@ -163,17 +172,9 @@ class ServiceSettingsRefreshTest {
             idle()
             val original = requireNotNull(bubble(service))
             assertEquals(0.8f, original.alpha)
-            fun touch(action: Int, x: Float) {
-                val event = MotionEvent.obtain(0, 0, action, x, 12f, 0)
-                try {
-                    assertTrue(original.dispatchTouchEvent(event))
-                } finally {
-                    event.recycle()
-                }
-            }
             val initialX = (original.layoutParams as WindowManager.LayoutParams).x
-            touch(MotionEvent.ACTION_DOWN, 180f)
-            touch(MotionEvent.ACTION_MOVE, 30f)
+            original.touch(MotionEvent.ACTION_DOWN, 180f)
+            original.touch(MotionEvent.ACTION_MOVE, 30f)
             assertTrue((original.layoutParams as WindowManager.LayoutParams).x < initialX)
             service.onUnbind(null)
             assertNull(bubble(service))
@@ -393,6 +394,178 @@ class ServiceSettingsRefreshTest {
     }
 
     @Test
+    fun hidingTheKeyboardAfterAnInterruptionDoesNotAuthorizeCloudTranscription() {
+        withPendingCloudRecording(interruptFirst = true, expectedRequests = 1) { _, mic ->
+            assertTrue(mic.performClick())
+            awaitMain { mic.contentDescription == context.getString(R.string.dictation_start) }
+        }
+    }
+
+    @Test
+    fun hidingTheKeyboardDuringCloudRecordingWaitsForFinishAndExpiresWithoutSending() {
+        withPendingCloudRecording(interruptFirst = false) { _, mic ->
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(59_900, TimeUnit.MILLISECONDS)
+            assertEquals(context.getString(R.string.cloud_finish_pending), mic.contentDescription)
+            mic.touch(MotionEvent.ACTION_DOWN)
+            main.idleFor(100, TimeUnit.MILLISECONDS)
+            assertEquals(context.getString(R.string.dictation_start), mic.contentDescription)
+            // Releasing Finish after expiry must not start another recording.
+            mic.touch(MotionEvent.ACTION_UP)
+            assertEquals(context.getString(R.string.dictation_start), mic.contentDescription)
+            assertEquals(context.getString(R.string.recording_cancelled), ShadowToast.getTextOfLatestToast())
+        }
+    }
+
+    @Test
+    fun aDifferentFieldCannotFinishAnInterruptedRecordingWhenOnlyCleanupUsesTheCloud() {
+        withPendingCloudRecording(interruptFirst = true, task = CloudTask.CLEANUP) { service, _ ->
+            val other = appWindow("Another draft")
+            shadowOf(service).setWindows(listOf(keyboardWindow(), other))
+            service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_FOCUSED))
+            assertEquals(context.getString(R.string.dictation_start), bubble(service)?.contentDescription)
+            assertEquals(context.getString(R.string.target_lost), ShadowToast.getTextOfLatestToast())
+            assertEquals("Another draft", other.root?.text)
+        }
+    }
+
+    private fun withPendingCloudRecording(
+        interruptFirst: Boolean,
+        task: CloudTask = CloudTask.TRANSCRIPTION,
+        expectedRequests: Int = 0,
+        inspect: (VoiceAccessibilityService, View) -> Unit,
+    ) {
+        enableDictation()
+        if (task == CloudTask.CLEANUP) {
+            markInstalled(requireNotNull(ModelCatalog.byId(SpeakSettings.load(context).activeModelId)))
+        }
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val editor = appWindow("Keep this")
+        val keyboard = keyboardWindow()
+        shadowOf(service).setWindows(listOf(keyboard, editor))
+        // The JVM has no Android Keystore. Seed only the public status of an opted-in profile.
+        val settings = ReflectionHelpers.callInstanceMethod<CloudSettings>(service, "getCloudSettings")
+        assertNull(settings.active(task))
+        val cache = ReflectionHelpers.getField<MutableMap<CloudTask, CloudSettings.Metadata>>(settings, "cache")
+        val profile = CloudProfile("custom", "https://dictation.invalid/v1", "fixture", true, askBeforeSending = false)
+        cache[task] = CloudSettings.Metadata(profile, hasKey = true)
+        val attempts = AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor {
+            attempts.incrementAndGet()
+            throw IOException("Offline fixture")
+        }.build()
+        val transport = CloudDictation({ _, _, _ -> "offline-fixture" }, { _, _ -> }, http)
+        check(VoiceAccessibilityService.nextCloudTransportForTest.compareAndSet(null, transport))
+        val captured = CountDownLatch(1)
+        val release = CountDownLatch(if (interruptFirst) 0 else 1)
+        provideInterruptedSpeech(captured, release)
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            val mic = requireNotNull(bubble(service))
+            assertTrue(mic.performClick())
+            assertTrue(captured.await(5, TimeUnit.SECONDS))
+            if (interruptFirst) {
+                awaitMain { ShadowToast.getTextOfLatestToast() == context.getString(R.string.cloud_recording_stopped) }
+                mic.touch(MotionEvent.ACTION_DOWN)
+            }
+            shadowOf(service).setWindows(listOf(editor))
+            service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
+            release.countDown()
+            if (!interruptFirst) {
+                awaitMain { ShadowToast.getTextOfLatestToast() == context.getString(R.string.cloud_recording_hidden) }
+            }
+            assertNull(bubble(service))
+            shadowOf(service).setWindows(listOf(keyboard, editor))
+            service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
+            if (interruptFirst) mic.touch(MotionEvent.ACTION_UP)
+            val manager = Shadow.extract<ShadowWindowManagerImpl>(service.getSystemService(Context.WINDOW_SERVICE))
+            assertEquals(setOf(R.string.cloud_finish_pending, R.string.cancel_recording).map(context::getString).toSet(),
+                manager.views.filterIsInstance<ImageButton>().map { it.contentDescription }.toSet())
+            assertEquals(0, attempts.get())
+            inspect(service, mic)
+            assertEquals(expectedRequests, attempts.get())
+            assertEquals("Keep this", editor.root?.text)
+        } finally {
+            release.countDown()
+            controller.destroy()
+            VoiceAccessibilityService.nextCloudTransportForTest.compareAndSet(transport, null)
+            ShadowAudioRecord.clearSource()
+        }
+    }
+
+    @Test
+    @Config(sdk = [29], shadows = [FocusedNode::class, RecordingMonitor::class])
+    fun aSilencedMicrophoneLeavesTheDraftIntactAndReturnsToReady() {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        markInstalled(english)
+        SpeakSettings.save(context, SpeakConfig(activeModelId = english.id, language = "en", enabled = true, livePreview = false))
+        UserSettings.acceptAccessibilityDisclosure(context)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        ShadowAudioRecord.setSourceProvider { recorder ->
+            RecordingMonitor.of(recorder).active = RecordingMonitor.muted(recorder)
+            object : ShadowAudioRecord.AudioRecordSource {
+                override fun readInShortArray(data: ShortArray, offset: Int, size: Int, blocking: Boolean) = size
+            }
+        }
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val editor = appWindow("Keep my draft")
+        shadowOf(service).setWindows(listOf(keyboardWindow(), editor))
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            val mic = requireNotNull(bubble(service))
+            assertTrue(mic.performClick())
+            awaitMain { mic.contentDescription == context.getString(R.string.dictation_start) }
+            assertEquals(context.getString(R.string.microphone_silenced), ShadowToast.getTextOfLatestToast())
+            assertEquals("Keep my draft", editor.root?.text)
+        } finally {
+            controller.destroy()
+            ShadowAudioRecord.clearSource()
+        }
+    }
+
+    @Test
+    fun failedFinalVerificationOffersOnlyTheAcknowledgedWordsInTheOriginalField() {
+        val english = requireNotNull(ModelCatalog.byId("zipformer-en-streaming"))
+        // The size marker passes startup. Full verification rejects the sparse model files.
+        markInstalled(english)
+        SpeakSettings.save(context, SpeakConfig(activeModelId = english.id, language = "en", enabled = true, livePreview = true))
+        UserSettings.acceptAccessibilityDisclosure(context)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val captured = CountDownLatch(1)
+        provideInterruptedSpeech(captured)
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val editor = appWindow("Existing text")
+        val clipboard = service.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("existing", "untouched"))
+        shadowOf(service).setWindows(listOf(keyboardWindow(), editor))
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            val mic = requireNotNull(bubble(service))
+            assertTrue(mic.performClick())
+            assertTrue(captured.await(5, TimeUnit.SECONDS))
+            // The native preview decoder is unavailable on the JVM. Start from its acknowledged result.
+            val session = ReflectionHelpers.getField<Any>(service, "session")
+            ReflectionHelpers.setField(session, "lastAcknowledgedPreview", "only my dictation")
+            awaitMain { mic.contentDescription == context.getString(R.string.dictation_start) }
+            assertEquals(context.getString(R.string.dictation_model_invalid), ShadowToast.getTextOfLatestToast())
+            assertEquals("Existing text", editor.root?.text)
+            assertEquals("untouched", clipboard.primaryClip?.getItemAt(0)?.text)
+            val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+            assertEquals(context.getString(R.string.copy_partial_result_message) + "\n\nonly my dictation", shadowOf(dialog).message)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            idle()
+            assertEquals("only my dictation", clipboard.primaryClip?.getItemAt(0)?.text)
+        } finally {
+            controller.destroy()
+            ShadowAudioRecord.clearSource()
+        }
+    }
+
+    @Test
     fun failedOrukeetPreparationStopsCaptureAndAllowsRetryAfterTheRecorderReleases() {
         val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
         // Only startup's installed-size check runs. The ready marker disappears before verification.
@@ -474,6 +647,22 @@ class ServiceSettingsRefreshTest {
         }
     }
 
+    private fun provideInterruptedSpeech(captured: CountDownLatch, release: CountDownLatch = CountDownLatch(0)) {
+        val source = object : ShadowAudioRecord.AudioRecordSource {
+            private var reads = 0
+            override fun readInShortArray(data: ShortArray, offset: Int, size: Int, blocking: Boolean): Int {
+                if (++reads > 2) {
+                    captured.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    return AudioRecord.ERROR_DEAD_OBJECT
+                }
+                for (i in offset until offset + size) data[i] = if (i % 2 == 0) 1_000 else -1_000
+                return size
+            }
+        }
+        ShadowAudioRecord.setSourceProvider { source }
+    }
+
     private fun markInstalled(model: ModelSpec): File {
         val repository = ModelRepository(context)
         val directory = repository.directory(model)
@@ -502,6 +691,15 @@ class ServiceSettingsRefreshTest {
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun View.touch(action: Int, x: Float = 12f) {
+        val event = MotionEvent.obtain(0, 0, action, x, 12f, 0)
+        try {
+            assertTrue(dispatchTouchEvent(event))
+        } finally {
+            event.recycle()
+        }
+    }
 
     private fun bubble(service: VoiceAccessibilityService): View? =
         Shadow.extract<ShadowWindowManagerImpl>(service.getSystemService(Context.WINDOW_SERVICE))

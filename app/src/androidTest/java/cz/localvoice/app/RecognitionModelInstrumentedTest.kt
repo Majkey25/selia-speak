@@ -2864,13 +2864,15 @@ class RecognitionModelInstrumentedTest {
                                 recognizer.prepareOrukeetClause(clauses) { true }) ahead++
                         }
                         var decodes = 0
+                        val allocatedBefore = artAllocatedBytes()
                         val stopCpu = Process.getElapsedCpuTime()
                         val stop = SystemClock.elapsedRealtime()
                         val result = recognizer.transcribe(samples, splitOrukeetAtPauses = true, span = span,
                             onDecodeForTest = { decodes++ })
                         Log.i("SeliaSpeakQA", "orukeet_closed prepared=$prepared previews_cpu_ms=${stopCpu - before} " +
                             "ahead=$ahead final_decodes=$decodes final_ms=${SystemClock.elapsedRealtime() - stop} " +
-                            "final_cpu_ms=${Process.getElapsedCpuTime() - stopCpu}")
+                            "final_cpu_ms=${Process.getElapsedCpuTime() - stopCpu} " +
+                            "final_allocated_bytes=${artAllocationDelta(allocatedBefore)}")
                         if (prepared) assertEquals(ranges.size - 2, ahead)
                         return result to decodes
                     }

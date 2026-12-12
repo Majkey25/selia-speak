@@ -31,7 +31,9 @@
     <string name="cloud_provider">Poskytovatel: %1$s</string>
     <string name="cloud_custom">Vlastní server</string>
     <string name="cloud_url">Základní adresa HTTPS</string>
+    <string name="cloud_invalid_url">Zadejte adresu HTTPS se serverem a případnou cestou. Vynechte přihlašovací údaje, parametry za otazníkem a část za mřížkou.</string>
     <string name="cloud_model">ID modelu</string>
+    <string name="cloud_invalid_model">Zadejte ID modelu. Použijte 1 až %1$d tisknutelných znaků ASCII bez mezer.</string>
     <string name="cloud_gemini_free_limit">Kde je dostupný bezplatný tarif, Google uvádí %1$,d tokenů za minutu.</string>
     <string name="cloud_gemini_free_data">Google může nahrávky odeslané v bezplatném tarifu využít ke zlepšování svých produktů podle podmínek, které pro vás platí.</string>
     <string name="cloud_gemini_project_quota">Ověřit limit projektu v Google AI Studiu</string>
@@ -41,4 +43,6 @@
     <string name="cloud_invalid_key">Použijte tisknutelné znaky ASCII bez mezer a zalomení řádků. Maximální počet znaků je %1$,d.</string>
     <string name="cloud_save">Uložit</string>
     <string name="cloud_storage_error">K nastavení poskytovatele se nepodařilo získat přístup. Zkontrolujte údaje a zkuste to znovu.</string>
+    <string name="cloud_save_failed">Změnu se nepodařilo ověřit. Poslední uložené nastavení odesílání bylo „%1$s“. Před diktováním to zkuste znovu.</string>
+    <string name="cloud_settings_changed">Nastavení se mezitím změnilo. Zavřete formulář a znovu ho otevřete, abyste viděli uložené údaje.</string>
 </resources>

@@ -209,8 +209,10 @@ works with contextual cleanup off and uses no editing model. Clear the phrase
 to turn it off.
 
 Recording is bounded to 15 minutes and the transcript to 50,000 UTF-16 code units.
-If recording is interrupted, Selia shows a notice and can transcribe the
-speech already captured.
+If recording is interrupted, Selia can transcribe speech captured before
+the interruption. On Android 10 and later, if Android reports that it muted
+the microphone, Selia stops recording and tells you. If no speech was captured,
+your draft stays intact.
 Hardware memory, latency, battery use, and language accuracy require device checks.
 
 ## Privacy and safe insertion
@@ -236,7 +238,12 @@ prompt discards the recording. Declining cleanup keeps the original transcript.
 The same applies when the corresponding prompt expires after one minute.
 If the cleanup profile allows sharing the language, each prompt offers a choice
 between sending just the transcript and sending it with the language code.
-Turn off the prompt for a task to send automatically after Stop.
+Turn off the prompt for a task to send automatically when you finish dictation.
+
+If recording stops on its own while either cloud option is on, nothing is sent.
+Return to the same field, reopen the keyboard if needed, and tap the checkmark
+to finish or **Cancel** to discard the recording. Selia discards it after one
+minute or if you change the field, its text or the cursor position.
 
 Choose a preset or an HTTPS endpoint with the OpenAI-compatible API for that
 task. The experimental **Gemini 4 Live** and **Gemini 4 Live Translate**
@@ -257,6 +264,9 @@ EEA, Switzerland, or the UK. See the [Gemini API terms](https://aistudio.google.
 Each request includes the selected model ID and uses your API key to
 authenticate. Saving a key leaves sending off until you enable the task.
 Selia protects API keys with Android Keystore and excludes them from backup.
+If saving fails, the form keeps your changes open for another attempt. Check
+the saved sending status before dictating. If the profile changed elsewhere,
+close the form and reopen it to see the current settings.
 The provider handles submitted data under its own terms and may bill you.
 Disable a task to stop future requests or remove its profile and key.
 Data already received stays subject to the provider's retention policy.
@@ -274,6 +284,9 @@ different text and the app cannot insert it, choose **Copy edited** or **Copy or
 Interim updates in supported fields replace only this dictation's span.
 Field, cursor, and application changes block further updates.
 Cancel and Undo restore text only while the field still matches.
+If final recognition fails or returns no words, Selia can offer the last
+preview that the editor accepted. It restores the original field first and
+labels the preview as partial. Only the dictated words are offered for copying.
 When formatting or cleanup changes the insertion, the original is available
 beside **Undo** for the same accessibility timeout. **Use original transcript** restores
 the recognized wording if it fits the same unchanged field. Otherwise,

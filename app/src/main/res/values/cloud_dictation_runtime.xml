@@ -1,5 +1,8 @@
 <resources>
-    <string name="cloud_recording_stopped">Recording stopped. Tap Finish to send the dictation, or cancel to discard it.</string>
+    <string name="cloud_finish_pending">Finish dictation with the recorded audio</string>
+    <string name="cloud_recording_stopped">Recording stopped. Tap Finish or Cancel within a minute.</string>
+    <string name="cloud_recording_silenced">Android muted the mic. Tap Finish or Cancel within a minute.</string>
+    <string name="cloud_recording_hidden">Nothing sent. Reopen the keyboard and tap Finish within a minute.</string>
     <string name="cloud_transcription_failed">Cloud transcription failed. Check your connection and provider settings.</string>
     <string name="cloud_cleanup_failed">Cloud text cleanup failed. You can copy the original transcript.</string>
     <string name="cloud_rate_limited">Cloud rate limit reached. Try later or dictate on your device.</string>

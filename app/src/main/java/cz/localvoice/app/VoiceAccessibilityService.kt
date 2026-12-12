@@ -307,7 +307,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         when (state) {
             State.HIDDEN, State.PLACING -> Unit
             State.READY -> startRecording()
-            State.LISTENING -> stopAndProcess()
+            State.LISTENING, State.RECORDED -> stopAndProcess()
             State.PROCESSING -> toast(getString(R.string.dictation_processing))
         }
     }
@@ -500,16 +500,43 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (session !== running || state != State.LISTENING) return
         if (!running.usesCloud) {
             stopAndProcess()
-        } else if (running.stoppedCapture == null) {
-            running.stoppedCapture = scope.async { capture.stopDictation() }
-            running.input.close()
-            toast(getString(R.string.cloud_recording_stopped))
+            return
+        }
+        // A system stop never authorizes a cloud request, even with per-send prompts off.
+        setState(State.RECORDED)
+        val captureResult = scope.async {
+            capture.stopDictation().also { running.input.close() }
+        }
+        running.stoppedCapture = captureResult
+        running.awaitingFinish = scope.launch {
+            val stopped = try {
+                captureResult.await()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (session === running && state == State.RECORDED) {
+                    cancelSession()
+                    resetTargetState()
+                    if (error is IllegalArgumentException) toast(getString(R.string.no_speech_detected))
+                    else reportDictationFailure(error)
+                }
+                return@launch
+            }
+            if (session !== running || state != State.RECORDED) return@launch
+            toast(getString(when {
+                !editorKeyboardVisible -> R.string.cloud_recording_hidden
+                stopped.interruption is MicrophoneSilencedException -> R.string.cloud_recording_silenced
+                else -> R.string.cloud_recording_stopped
+            }))
+            delay(CLOUD_REVIEW_TIMEOUT_MS)
+            if (session === running && state == State.RECORDED) cancelRecording()
         }
     }
 
     private fun stopAndProcess() {
-        if (state != State.LISTENING) return
+        if (state != State.LISTENING && state != State.RECORDED) return
         val running = session ?: return
+        running.awaitingFinish?.cancel()
         if (BuildConfig.DEBUG && running.phrasePreview) {
             batchPhraseEventForTest.get()?.invoke("stop", SystemClock.elapsedRealtimeNanos())
         }
@@ -548,13 +575,18 @@ class VoiceAccessibilityService : AccessibilityService() {
                         }
                     }
                     ordinary ?: withContext(Dispatchers.Default) { recoverQuietSpeech(this@VoiceAccessibilityService, samples) }
-                        ?: throw IllegalArgumentException("No speech detected")
+                        ?: run {
+                            if (stopped.interruption is MicrophoneSilencedException) throw stopped.interruption
+                            throw IllegalArgumentException("No speech detected")
+                        }
                 } catch (_: IllegalArgumentException) {
                     toast(getString(R.string.no_speech_detected))
                     restoreSessionDraft(running)
                     return@launch
                 }
-                if (stopped.interrupted) toast(getString(R.string.dictation_capture_interrupted))
+                if (stopped.interruption is MicrophoneSilencedException) {
+                    if (running.stoppedCapture == null) toast(getString(R.string.dictation_capture_silenced))
+                } else if (stopped.interrupted) toast(getString(R.string.dictation_capture_interrupted))
                 val cloudSpeech = running.transcription
                 if (cloudSpeech?.askBeforeSending == true) {
                     requireCurrentDictation(running)
@@ -702,7 +734,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (session !== running) return@launch
                 reportDictationFailure(error, rawText != null && running.cleanupEnabled)
                 if (rawText != null) offerCopy(rawText)
-                else if (error is MissingLanguageRouteException) offerPartialPreview(running)
+                else offerPartialPreview(running)
             } finally {
                 if (running.keepOriginal != null && session === running) hideRawBubble()
                 running.keepOriginal = null
@@ -877,7 +909,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         try {
             dialog.show()
-            return withTimeoutOrNull(60_000L) {
+            return withTimeoutOrNull(CLOUD_REVIEW_TIMEOUT_MS) {
                 select {
                     keepOriginal?.onAwait { OverlayDecision.DECLINE }
                     decision.onAwait { it }
@@ -901,6 +933,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun reportDictationFailure(error: Exception, cleanupFailed: Boolean = false) = toast(when (error) {
+        is MicrophoneSilencedException -> getString(R.string.microphone_silenced)
         is ModelIntegrityException -> getString(R.string.dictation_model_invalid)
         is LanguageDetectorException -> getString(R.string.dictation_detector_failed)
         is MissingLanguageRouteException -> routeFailureMessage(error)
@@ -925,7 +958,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun cancelRecording() {
-        if (state != State.LISTENING && state != State.PROCESSING) return
+        if (state != State.LISTENING && state != State.RECORDED && state != State.PROCESSING) return
         if (BuildConfig.DEBUG && session?.phrasePreview == true) {
             batchPhraseEventForTest.get()?.invoke("cancel", SystemClock.elapsedRealtimeNanos())
         }
@@ -997,9 +1030,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 DraftWrite.PREVIEW_TOO_LONG -> if (running.phrasePreview) running.stopPreviewInput()
                 DraftWrite.REFUSED, DraftWrite.REJECTED, DraftWrite.TIMED_OUT, DraftWrite.PREVIEW_SETTLED_LATE -> {
                     if (dictationField() == null) {
-                        // The field left the screen. Keep the captured speech; Stop offers it to copy.
-                        stopAndProcess()
-                        toast(getString(R.string.target_lost_transcribing))
+                        refreshTarget()
                     } else {
                         cancelSession()
                         resetTargetState()
@@ -1190,6 +1221,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val liveCleanup = running?.cleanup?.worker
         val processing = processingJob
         session = null
+        running?.awaitingFinish?.cancel()
         if (running?.keepOriginal != null) hideRawBubble()
         val captureRelease = capture.cancel()
         running?.input?.close()
@@ -2347,8 +2379,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         applyBubblePreferences()
-        // Stop already authorized writing to this field. Losing the keyboard only hides the controls.
-        val node = if (hasKeyboard || state == State.PROCESSING || recoveryTarget != null) focusedEditable(activeWindows) else null
+        // A hidden keyboard can leave the same editor focused. Check it before retaining cloud-bound audio.
+        val checkEditor = hasKeyboard || running?.usesCloud == true || state == State.PROCESSING || recoveryTarget != null
+        val node = if (checkEditor) focusedEditable(activeWindows) else null
         if (isMicrophonePlacementField(node)) {
             deactivateTarget()
             return
@@ -2365,16 +2398,15 @@ class VoiceAccessibilityService : AccessibilityService() {
         } else null
         val supported = if (running != null) facts != null else node?.fieldMetadata(excluded) != null
         val targetLost = running != null && (facts == null || !running.accepts(facts))
-        // A field that is still focused but changed cancels. A field that left the screen keeps the speech.
-        val fieldGone = node == null && (state == State.LISTENING || state == State.PROCESSING)
+        // Only local speech or a dictation the user already finished can proceed without a visible field.
+        val fieldGone = node == null && (state == State.PROCESSING || state == State.LISTENING && running?.usesCloud != true)
         if (running != null && running.config != config || targetLost && !fieldGone) {
             cancelSession()
             toast(getString(R.string.target_lost))
             state = State.HIDDEN
-        } else if (targetLost && state == State.LISTENING) {
-            // Keep the captured speech. The final write checks the target again and offers Copy if it changed.
-            stopAndProcess()
-            toast(getString(R.string.target_lost_transcribing))
+        } else if (running != null && state == State.LISTENING && (!hasKeyboard || targetLost)) {
+            finishCaptureAutomatically(running)
+            if (!running.usesCloud) toast(getString(R.string.target_lost_transcribing))
         }
         if (!supported) {
             hideUndo(clearSnapshot = true)
@@ -2391,7 +2423,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val reattaching = !overlayAttached
         attachOverlay()
         if (state == State.HIDDEN) setState(State.READY)
-        if (reattaching && state == State.PROCESSING) {
+        if (reattaching && (state == State.PROCESSING || state == State.RECORDED)) {
             showCancel()
             if (session?.keepOriginal?.isCompleted == false) showRawBubble()
         }
@@ -2452,7 +2484,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         hideResize()
         if (!overlayAttached || !::bubble.isInitialized) return
         // Removing the window does not guarantee ACTION_CANCEL for an unfinished press or drag.
-        if (state == State.HIDDEN) bubbleDrag.cancelGesture()
+        if (state != State.LISTENING) bubbleDrag.cancelGesture()
         runCatching { windowManager.removeView(bubble) }
         overlayAttached = false
     }
@@ -2645,8 +2677,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         val previous = state
         state = value
         if (!::bubble.isInitialized) return
+        // A release can only finish the action that was pressed. Hold to dictate spans Ready and Listening.
+        if (value != previous && value != State.LISTENING) bubbleDrag.cancelGesture()
         // A short tick confirms that the microphone started or stopped.
-        if (value == State.LISTENING && previous != State.LISTENING || value == State.PROCESSING && previous == State.LISTENING) {
+        if (value == State.LISTENING && previous != State.LISTENING ||
+            previous == State.LISTENING && (value == State.PROCESSING || value == State.RECORDED)) {
             bubble.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
         when (value) {
@@ -2666,6 +2701,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             }
             State.LISTENING -> {
                 bubble.showListening()
+                showCancel()
+            }
+            State.RECORDED -> {
+                bubble.show(R.drawable.ic_check, Color.rgb(36, 91, 219), R.string.cloud_finish_pending)
                 showCancel()
             }
             State.PROCESSING -> {
@@ -2892,7 +2931,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private enum class State { HIDDEN, READY, PLACING, LISTENING, PROCESSING }
+    private enum class State { HIDDEN, READY, PLACING, LISTENING, RECORDED, PROCESSING }
 
     private enum class PreviewInput { OPEN, STOPPED, OVERFLOW }
 
@@ -2916,6 +2955,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val localCleanup get() = config.semanticEnabled && cloudCleanup == null
         val usesCloud get() = transcription != null || cloudCleanup != null
         var stoppedCapture: Deferred<AudioCapture.StoppedDictation>? = null
+        var awaitingFinish: Job? = null
         private val testTransport = if (BuildConfig.DEBUG && usesCloud) nextCloudTransportForTest.getAndSet(null) else null
         fun transport(default: CloudDictation) = testTransport ?: default
         fun profile(task: CloudTask) = when (task) {
@@ -2979,6 +3019,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         const val PREFERENCES = "local_voice"
         private const val EXCLUDED_PACKAGES = "excluded_packages"
         private const val COPY_PREVIEW_TIMEOUT_MS = 60_000L
+        private const val CLOUD_REVIEW_TIMEOUT_MS = 60_000L
         // Drag deltas and the placement setting both measure from the physical left.
         @Suppress("RtlHardcoded")
         private const val BUBBLE_GRAVITY = Gravity.TOP or Gravity.LEFT

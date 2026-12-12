@@ -31,7 +31,11 @@ class CloudProfileTest {
                 assertThrows(IllegalArgumentException::class.java) { profile.copy(baseUrl = custom.baseUrl).validated(task) }
             }
         }
-        assertThrows(IllegalArgumentException::class.java) { custom.copy(model = "model\r\n").validated(CloudTask.CLEANUP) }
+        val longest = custom.copy(model = "x".repeat(256))
+        assertEquals(longest.model, longest.validated(CloudTask.CLEANUP).model)
+        for (invalid in listOf("", "model\r\n", "model name", longest.model + "x")) {
+            assertThrows(IllegalArgumentException::class.java) { custom.copy(model = invalid).validated(CloudTask.CLEANUP) }
+        }
     }
 
     @Test
