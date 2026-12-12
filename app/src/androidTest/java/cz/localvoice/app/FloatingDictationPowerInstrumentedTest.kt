@@ -26,6 +26,7 @@ import android.util.AtomicFile
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -211,8 +212,9 @@ class FloatingDictationPowerInstrumentedTest {
     fun keepsCapturedSpeechWhenRecordingIsInterrupted() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
         val mode = arguments.getString("interruptedCaptureOverlay")
-        assumeTrue(mode in setOf("baseline", "candidate", "feedback"))
+        assumeTrue(mode in setOf("baseline", "candidate", "feedback", "cancel-hold"))
         val feedbackOnly = mode == "feedback"
+        val manualFinish = feedbackOnly || mode == "cancel-hold"
         val talkBack = arguments.getString("talkBackOverlay") == "true"
         require(!talkBack || feedbackOnly)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -226,12 +228,12 @@ class FloatingDictationPowerInstrumentedTest {
         val replayed = CompletableDeferred<Unit>()
         var offset = 0
         val replay: (ShortArray) -> Unit = { chunk ->
-            check(feedbackOnly || offset < pcm.size) { "Injected interruption after the complete fixture" }
+            check(manualFinish || offset < pcm.size) { "Injected interruption after the complete fixture" }
             val count = minOf(chunk.size, pcm.size - offset)
             pcm.copyInto(chunk, startIndex = offset, endIndex = offset + count)
             chunk.fill(0, fromIndex = count)
             offset += count
-            if (feedbackOnly && offset == pcm.size) replayed.complete(Unit)
+            if (manualFinish && offset == pcm.size) replayed.complete(Unit)
         }
         val prefs = context.getSharedPreferences(SpeakSettings.PREFERENCES, Context.MODE_PRIVATE)
         val (originalConfig, testSettings) = synchronized(ModelRepository.mutationLock) {
@@ -307,10 +309,25 @@ class FloatingDictationPowerInstrumentedTest {
             val expectedToast = context.getString(if (mode == "baseline") R.string.dictation_failed
                 else R.string.dictation_capture_interrupted)
             val logStart = System.currentTimeMillis()
-            if (feedbackOnly) {
+            if (manualFinish) {
                 activate(ready)
                 withTimeout(15_000) { replayed.await() }
-                interruptFeedback()
+                if (feedbackOnly) {
+                    interruptFeedback()
+                } else {
+                    val finish = automation.awaitControl(context.getString(R.string.dictation_finish),
+                        editorMatches = ::restored)
+                    val bounds = Rect().also(finish::getBoundsInScreen)
+                    check(!bounds.isEmpty)
+                    val down = SystemClock.uptimeMillis()
+                    automation.sendTouch(down, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY())
+                    try {
+                        delay(ViewConfiguration.getLongPressTimeout().toLong())
+                        instrumentation.waitForIdleSync()
+                    } finally {
+                        automation.sendTouch(down, MotionEvent.ACTION_CANCEL, bounds.exactCenterX(), bounds.exactCenterY())
+                    }
+                }
                 activate(automation.awaitControl(context.getString(R.string.dictation_finish), 5_000L,
                     editorMatches = ::restored))
             } else {
@@ -6563,12 +6580,16 @@ internal fun UiAutomation.tap(node: AccessibilityNodeInfo) {
 internal fun UiAutomation.tapAt(x: Float, y: Float) {
     val downTime = SystemClock.uptimeMillis()
     for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        try {
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            check(injectInputEvent(event, true)) { "Android rejected the floating control tap" }
-        } finally {
-            event.recycle()
-        }
+        sendTouch(downTime, action, x, y)
+    }
+}
+
+private fun UiAutomation.sendTouch(downTime: Long, action: Int, x: Float, y: Float) {
+    val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+    try {
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        check(injectInputEvent(event, true)) { "Android rejected the floating control touch" }
+    } finally {
+        event.recycle()
     }
 }

@@ -108,6 +108,12 @@ class VoiceAccessibilityService : AccessibilityService() {
     private var copyDialog: AlertDialog? = null
     private var copyHideJob: Job? = null
     private var processingJob: Job? = null
+    private class PendingStart(val job: Job, val target: FieldSnapshot)
+    private var pendingStart: PendingStart? = null
+        set(value) {
+            field = value
+            subscribeToEditorEvents()
+        }
     private var rollbackJob: Job? = null
     private var cancelledRecordingRefresh: Job? = null
     private var refreshAfterCancellation = false
@@ -120,6 +126,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private val cloudDictation by lazy { CloudDictation(this) }
     private val cloudListener: (CloudTask) -> Unit = { task ->
         scope.launch {
+            cancelPendingStart()
             val running = session
             if (running != null && running.profile(task) != null && running.profile(task) != cloudSettings.active(task)) {
                 cancelSession()
@@ -152,6 +159,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (::bubble.isInitialized && iconChanged && (state == State.READY || state == State.PLACING)) showMicrophone()
                 microphonePosition = UserSettings.bubblePosition(this@VoiceAccessibilityService, orientation)
             } else {
+                cancelPendingStart()
                 configuration = runCatching { SpeakSettings.load(this@VoiceAccessibilityService) }.getOrNull()
             }
             refreshTarget()
@@ -179,7 +187,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (session == null && undoHideJob == null && !rawAttached &&
+        if (session == null && pendingStart == null && undoHideJob == null && !rawAttached &&
             event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
         refreshTarget()
     }
@@ -312,7 +320,17 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun cancelPendingStart() {
+        val pending = pendingStart ?: return
+        pendingStart = null
+        pending.job.cancel()
+    }
+
     private fun startRecording() {
+        if (pendingStart != null) {
+            cancelPendingStart()
+            return
+        }
         if (ServiceConnection.placementOpen.value) return
         if (rollbackJob?.isActive == true || cleanupDrain?.isCompleted == false ||
             retiredServiceScope?.isCompleted == false) {
@@ -337,12 +355,60 @@ class VoiceAccessibilityService : AccessibilityService() {
             resetTargetState()
             return
         }
-        val selected = ModelCatalog.byId(config.activeModelId)
+        val original = FieldSnapshot.from(facts)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // Keystore access and model installation checks can wait on storage or another download.
+                val setup = withContext(Dispatchers.IO) { recordingSetup(config) }
+                if (state != State.READY || !overlayAttached || ServiceConnection.placementOpen.value ||
+                    !UserSettings.accessibilityDisclosureAccepted(this@VoiceAccessibilityService) ||
+                    SpeakSettings.load(this@VoiceAccessibilityService) != config) return@launch
+                val current = dictationField()?.takeUnless { isMicrophonePlacementField(it) }
+                    ?.toFacts(excludedPackages()) ?: return@launch
+                if (!FieldTargetPolicy.isFresh(original, current)) return@launch
+                beginCapture(config, original, setup)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportDictationFailure(error)
+            } finally {
+                if (pendingStart?.job === coroutineContext.job) pendingStart = null
+            }
+        }
+        pendingStart = PendingStart(job, original)
+        job.start()
+    }
+
+    private class RecordingSetup(
+        val repository: ModelRepository,
+        val transcription: CloudProfile?,
+        val cleanup: CloudProfile?,
+        val installed: Set<ModelSpec>,
+    )
+
+    private fun recordingSetup(config: SpeakConfig): RecordingSetup {
+        val repository = ModelRepository(this)
         val transcription = cloudSettings.active(CloudTask.TRANSCRIPTION)
         val cleanup = cloudSettings.active(CloudTask.CLEANUP)
-        val repository = ModelRepository(this)
+        val candidates = buildSet<ModelSpec> {
+            if (transcription != null) return@buildSet
+            add(ModelCatalog.formatter)
+            if (config.routingEnabled) {
+                config.routes.values.mapNotNullTo(this, ModelCatalog::byId)
+                ModelCatalog.byId(config.detectorModelId)?.let(::add)
+                if (config.usesRoutingFallback) SpeakSettings.automaticFallbackModel(config)?.let(::add)
+            } else ModelCatalog.byId(config.activeModelId)?.let(::add)
+        }
+        return RecordingSetup(repository, transcription, cleanup, candidates.filterTo(mutableSetOf(), repository::isInstalled))
+    }
+
+    private fun beginCapture(config: SpeakConfig, original: FieldSnapshot, setup: RecordingSetup) {
+        val selected = ModelCatalog.byId(config.activeModelId)
+        val transcription = setup.transcription
+        val cleanup = setup.cleanup
+        val repository = setup.repository
         // Routed dictation verifies the files for the model selected after detection.
-        if (transcription == null && (selected == null || !config.routingEnabled && !repository.isInstalled(selected))) {
+        if (transcription == null && (selected == null || !config.routingEnabled && selected !in setup.installed)) {
             toast(getString(R.string.dictation_model_required))
             startActivity(
                 Intent(this, MainActivity::class.java)
@@ -365,17 +431,16 @@ class VoiceAccessibilityService : AccessibilityService() {
             val speech = if (config.routingEnabled) {
                 val fallback = SpeakSettings.automaticFallbackModel(config)
                     ?.takeIf { config.routingAutomaticFallback || config.routingFallbackOnLanguageChange }
-                (config.routes.values.mapNotNull(ModelCatalog::byId) + listOfNotNull(fallback)).filter(repository::isInstalled)
+                (config.routes.values.mapNotNull(ModelCatalog::byId) + listOfNotNull(fallback)).filter(setup.installed::contains)
             } else listOfNotNull(selected)
             if (speech.any { !ModelCatalog.allowsLiveCleanup(it, preparingCleanup, memory.totalMem) }) {
                 toast(getString(R.string.dictation_cleanup_preparing))
                 return
             }
         }
-        val original = FieldSnapshot.from(facts)
-        val livePreviewRequested = transcription == null && config.livePreview && !facts.copyOnly && original.selectedText.isEmpty()
+        val livePreviewRequested = transcription == null && config.livePreview && !original.facts.copyOnly && original.selectedText.isEmpty()
         val previewNeeded = livePreviewRequested &&
-            (if (config.routingEnabled) config.hasLivePreviewRoute(repository::isInstalled) else selected?.streaming == true)
+            (if (config.routingEnabled) config.hasLivePreviewRoute(setup.installed::contains) else selected?.streaming == true)
         val directOrukeet = transcription == null && !config.routingEnabled && selected?.id == ModelCatalog.ORUKEET_MODEL_ID
         val orukeetPreview = livePreviewRequested && directOrukeet
         val routedOrukeet = transcription == null && config.routingEnabled && original.selectedText.isEmpty() &&
@@ -392,7 +457,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         } else null
         val running = DictationSession(
             config, FieldDraft(original), DictationModelFiles(repository::acquireVerified),
-            batchAudio, orukeetPreview, if (transcription == null && repository.isInstalled(ModelCatalog.formatter)) {
+            batchAudio, orukeetPreview, if (ModelCatalog.formatter in setup.installed) {
                 SessionTextFormatting(this, repository)
             } else null, transcription, cleanup,
         )
@@ -1219,6 +1284,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun cancelSession() {
+        cancelPendingStart()
         val running = session
         val pending = running?.pendingWrite
         val liveCleanup = running?.cleanup?.worker
@@ -2397,6 +2463,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         val excluded = excludedPackages()
+        pendingStart?.let { pending ->
+            // A focus change followed by a return to the same field must also revoke the earlier tap.
+            val current = node?.toFacts(excluded)
+            if (current == null || !FieldTargetPolicy.isFresh(pending.target, current)) cancelPendingStart()
+        }
         if (recoveryTarget != null) {
             val current = node?.takeIf { it.refresh() }?.toFacts(excluded)
             if (current == null || !FieldTargetPolicy.isFresh(recoveryTarget, current)) hideUndo(clearSnapshot = true)
@@ -2447,7 +2518,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val selectionChanged = AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
         val requested = when {
             !enabled -> 0
-            session != null || rawAttached || undoHideJob != null -> textChanged or selectionChanged
+            session != null || pendingStart != null || rawAttached || undoHideJob != null -> textChanged or selectionChanged
             editorKeyboardVisible -> textChanged
             else -> 0
         }
@@ -2490,6 +2561,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun detachOverlay() {
+        cancelPendingStart()
         hideCancel()
         hideResize()
         if (!overlayAttached || !::bubble.isInitialized) return
@@ -2817,7 +2889,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         var isDragging = false
             private set
         private val holdAction = Runnable {
-            if (gesture.hold() == BubbleGesture.Action.HOLD_START && state == State.READY) startRecording()
+            if (state == State.READY && gesture.hold() == BubbleGesture.Action.HOLD_START) startRecording()
         }
 
         override fun onTouch(view: View, event: MotionEvent): Boolean {
@@ -2830,7 +2902,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     gesture.down()
                     isDragging = false
                     activeView = view
-                    if (state != State.PLACING) {
+                    if (state == State.READY) {
                         view.postDelayed(holdAction, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                     }
                 }
@@ -2856,7 +2928,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                     isDragging = false
                     when (gesture.up()) {
                         BubbleGesture.Action.TAP -> view.performClick()
-                        BubbleGesture.Action.HOLD_END -> if (state == State.LISTENING) stopAndProcess()
+                        BubbleGesture.Action.HOLD_END -> if (state == State.LISTENING) stopAndProcess() else cancelPendingStart()
                         BubbleGesture.Action.DRAG_END -> {
                             val metrics = resources.displayMetrics
                             val position = BubblePosition.fromPixels(
@@ -2879,7 +2951,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             activeView = null
             val dragged = isDragging
             isDragging = false
-            if (gesture.up() == BubbleGesture.Action.HOLD_END && state == State.LISTENING) cancelRecording()
+            if (gesture.up() == BubbleGesture.Action.HOLD_END) {
+                if (state == State.LISTENING) cancelRecording() else cancelPendingStart()
+            }
             return dragged
         }
     }
