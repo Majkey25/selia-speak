@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -91,6 +92,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.model.MultipleFailureException
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -188,6 +190,40 @@ class DashboardInstrumentedTest {
         assertEmptyPractice()
     }
 
+    @Test fun downloadFailureWhileStoppedStillShowsRequiredSpaceAfterRecreation() {
+        openDashboard()
+        openLibrary()
+        val context = ui.activity.applicationContext
+        val library = ModelRepository(context)
+        val model = ModelCatalog.asrModels.firstOrNull { !library.isInstalled(it) && it.totalBytes > 2_000_000 }
+        assumeNotNull(model)
+        requireNotNull(model)
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "missing-space").toFile()
+        try {
+            val repository = ModelRepository(root, listOf(model), { SpeakConfig() },
+                usableSpace = { model.totalBytes - 1_500_000L }, storageBlockSize = { 4096L },
+                openConnection = { error("Storage must be checked before transfer") })
+            val scenario = ui.activityRule.scenario
+            val before = ModelRepository.libraryChanges.value
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.onActivity { activity ->
+                ViewModelProvider(activity)[ModelDownloads::class.java].start(repository, model, 0)
+            }
+            ui.waitUntil(5_000) { ModelRepository.libraryChanges.value > before }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            fun assertMissingSpace() {
+                val reason = ui.activity.getString(R.string.download_storage_error, model.name, 2L)
+                ui.onNode(hasScrollToIndexAction()).performScrollToKey(model.id)
+                ui.onNodeWithText(reason).performScrollTo().assertIsDisplayed()
+            }
+            assertMissingSpace()
+            scenario.recreate()
+            assertMissingSpace()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun installedLibraryUsesStoredModelsAndResetsWhenChangingRoles() {
         openDashboard()
         val installed = ModelCatalog.asrModels.count(ModelRepository(ui.activity)::isInstalled)
@@ -198,6 +234,11 @@ class DashboardInstrumentedTest {
             ui.onAllNodesWithText(ui.activity.getString(R.string.model_results_count, installed))
                 .fetchSemanticsNodes().isNotEmpty()
         }
+        ui.onNodeWithText(text(R.string.installed_filter)).assertIsSelected()
+        val query = ModelCatalog.ORUKEET_MODEL_ID
+        ui.onNode(hasSetTextAction()).performTextReplacement(query)
+        ui.activityRule.scenario.recreate()
+        ui.onNode(hasSetTextAction()).assertTextContains(query)
         ui.onNodeWithText(text(R.string.installed_filter)).assertIsSelected()
         ui.onNodeWithText(text(R.string.role_semantic)).performScrollTo().performClick()
         ui.onNodeWithText(text(R.string.all_models)).assertIsSelected()
@@ -273,6 +314,78 @@ class DashboardInstrumentedTest {
         ui.onNodeWithContentDescription(audio).performScrollTo().performClick()
     }
 
+    @Test fun aCloudDraftSurvivesRecreationButCancelDiscardsIt() {
+        val store = CloudSettings(ui.activity)
+        val task = CloudTask.TRANSCRIPTION
+        assumeTrue(store.profile(task) == null)
+        openCloudTranscription()
+        val modelField = hasSetTextAction() and hasText(text(R.string.cloud_model))
+        val consent = text(R.string.cloud_audio_consent)
+        val ask = text(R.string.cloud_ask_each_time)
+        ui.onNode(modelField).performScrollTo().performTextReplacement("draft-model")
+        ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_key)))
+            .performScrollTo().performTextReplacement("draft-only-input")
+        ui.onNodeWithText(consent).performScrollTo().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText(ask).performScrollTo().assertIsOn().performClick().assertIsOff()
+
+        ui.activityRule.scenario.recreate()
+        ui.onNode(modelField and hasText("draft-model")).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(ask).performScrollTo().assertIsOff()
+        check(store.active(task) == null)
+        // A valid key is required to enable the switch. Never read or log its value.
+        ui.onNodeWithText(consent).performScrollTo().assertIsOn().performClick().assertIsOff().assertIsEnabled()
+        ui.onNodeWithText(text(R.string.cancel)).performClick()
+        ui.activityRule.scenario.recreate()
+        val configure = ui.activity.getString(R.string.action_for_subject, text(R.string.cloud_configure),
+            text(R.string.cloud_transcription))
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasContentDescription(configure)).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNode(modelField).assertDoesNotExist()
+        ui.onNodeWithContentDescription(configure).performScrollTo().performClick()
+        ui.onNode(modelField).performScrollTo().performTextReplacement("next-model")
+        ui.onNodeWithText(consent).performScrollTo().assertIsNotEnabled().assertIsOff()
+        ui.onNodeWithText(ask).performScrollTo().assertIsOn()
+        check(store.profile(task) == null && !store.hasKey(task))
+    }
+
+    @Test fun aCloudSaveCompletedDuringRecreationClosesTheDraft() {
+        val store = CloudSettings(ui.activity)
+        val task = CloudTask.TRANSCRIPTION
+        assumeTrue(store.metadata(task) == CloudSettings.Metadata(null, false))
+        val model = "offline-draft-${java.util.UUID.randomUUID()}"
+        val written = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val onWrite: (CloudTask) -> Unit = {
+            if (it == task && store.profile(task)?.model == model) {
+                written.countDown()
+                check(resume.await(30, TimeUnit.SECONDS))
+            }
+        }
+        openCloudTranscription()
+        val modelField = hasSetTextAction() and hasText(text(R.string.cloud_model))
+        ui.onNode(modelField).performScrollTo().performTextReplacement(model)
+        val save = text(R.string.cloud_save)
+        CloudSettings.registerListener(onWrite)
+        try {
+            ui.onNodeWithText(save).performClick()
+            check(written.await(10, TimeUnit.SECONDS))
+            ui.activityRule.scenario.recreate()
+            ui.onNodeWithText(save).assertIsNotEnabled()
+            resume.countDown()
+            ui.waitUntil(5_000) {
+                ui.onAllNodes(modelField).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText(model).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(null, store.active(task))
+            assertTrue(!store.hasKey(task))
+        } finally {
+            resume.countDown()
+            CloudSettings.unregisterListener(onWrite)
+            store.profile(task)?.takeIf { it.model == model }?.let { store.remove(task, it.revision) }
+        }
+    }
+
     @Test fun malformedCloudKeyBlocksSavingAndKeepsTheDraftEditable() {
         val store = CloudSettings(ui.activity)
         assumeTrue(store.profile(CloudTask.TRANSCRIPTION) == null)
@@ -327,30 +440,90 @@ class DashboardInstrumentedTest {
         assertEquals(null, store.profile(CloudTask.TRANSCRIPTION))
     }
 
+    private fun isolatedCloudScreen(directory: File): CloudSettings {
+        val isolated = object : ContextWrapper(ui.activity) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                SpeakTheme {
+                    CompositionLocalProvider(LocalContext provides isolated) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) { CloudSettingsScreen(0) {} }
+                    }
+                }
+            }
+        }
+        return CloudSettings(isolated)
+    }
+
+    @Test fun unreadableCloudSettingsRequireExplicitRecovery() {
+        val directory = File.createTempFile("cloud-read-", ".tmp", ui.activity.cacheDir)
+        check(directory.delete() && directory.mkdir())
+        val damaged = File(directory, "cloud-TRANSCRIPTION.bin")
+        val title = text(R.string.cloud_transcription)
+        fun action(label: Int) = ui.activity.getString(R.string.action_for_subject, text(label), title)
+        val configure = action(R.string.cloud_configure)
+        val remove = action(R.string.cloud_remove)
+        val cleanup = text(R.string.cloud_cleanup)
+        val retryCleanup = ui.activity.getString(R.string.action_for_subject, text(R.string.cloud_retry_read), cleanup)
+        val configureCleanup = ui.activity.getString(R.string.action_for_subject, text(R.string.cloud_configure), cleanup)
+        try {
+            damaged.writeBytes(byteArrayOf(1, 2, 3))
+            val temporary = File(directory, "cloud-CLEANUP.bin")
+            temporary.writeBytes(byteArrayOf(4, 5))
+            val store = isolatedCloudScreen(directory)
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            check(temporary.delete())
+            ui.onNodeWithContentDescription(retryCleanup).performScrollTo().performClick()
+            ui.waitUntil(5_000) { ui.onAllNodes(hasContentDescription(configureCleanup)).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(text(R.string.cloud_unreadable)).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithContentDescription(configure).assertDoesNotExist()
+            ui.onNodeWithContentDescription(remove).performScrollTo().performClick()
+            ui.onNodeWithText(text(R.string.cancel)).performClick()
+            assertTrue(damaged.exists())
+            ui.onNodeWithContentDescription(remove).performScrollTo().performClick()
+            ui.onNode(hasAnyAncestor(isDialog()) and hasClickAction() and hasText(text(R.string.cloud_remove))).performClick()
+            ui.waitUntil(5_000) { ui.onAllNodes(hasContentDescription(configure)).fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(!damaged.exists())
+            assertEquals(null, store.active(CloudTask.TRANSCRIPTION))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun dashboardUsesTheRecoveredCloudStatusAfterGoingBack() {
+        openDashboard()
+        val directory = ui.activity.noBackupFilesDir
+        val file = File(directory, "cloud-CLEANUP.bin")
+        assumeTrue(!File(directory, "cloud-CLEANUP.bin.bak").exists() && file.createNewFile())
+        try {
+            ui.activityRule.scenario.recreate()
+            val warning = text(R.string.status_cloud_unreadable)
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(warning).fetchSemanticsNodes().isNotEmpty() }
+            val configure = ui.activity.getString(R.string.action_for_subject, text(R.string.cloud_configure), text(R.string.cloud_cleanup))
+            check(file.length() == 0L && file.delete())
+            ui.onNodeWithText(text(R.string.cloud_settings)).performScrollTo().performClick()
+            ui.waitUntil(5_000) { ui.onAllNodes(hasContentDescription(configure)).fetchSemanticsNodes().isNotEmpty() }
+            goBack()
+            openDashboard()
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(warning).fetchSemanticsNodes().isEmpty() }
+        } finally {
+            if (file.length() == 0L) file.delete()
+        }
+    }
+
     @Test fun failedCloudSaveKeepsTheDraftForRetry() {
         val activity = ui.activity
         // A regular file in place of the private directory forces an actual write failure.
         val directory = File.createTempFile("cloud-save-", ".tmp", activity.cacheDir)
-        val isolated = object : ContextWrapper(activity) {
-            override fun getApplicationContext(): Context = this
-            override fun getNoBackupFilesDir(): File = directory
-        }
-        val store = CloudSettings(isolated)
+        val store = isolatedCloudScreen(directory)
         val task = CloudTask.TRANSCRIPTION
         val configure = activity.getString(R.string.action_for_subject, text(R.string.cloud_configure), text(R.string.cloud_transcription))
         val save = ui.onNodeWithText(text(R.string.cloud_save))
         val model = ui.onNode(hasSetTextAction() and hasText(text(R.string.cloud_model)))
         val consent = ui.onNodeWithText(text(R.string.cloud_audio_consent))
         try {
-            ui.runOnUiThread {
-                activity.setContent {
-                    SpeakTheme {
-                        CompositionLocalProvider(LocalContext provides isolated) {
-                            Column(Modifier.verticalScroll(rememberScrollState())) { CloudSettingsScreen(0) {} }
-                        }
-                    }
-                }
-            }
             ui.waitUntil(5_000) { ui.onAllNodes(hasContentDescription(configure)).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithContentDescription(configure).performScrollTo().performClick()
             model.performScrollTo().performTextReplacement("fixture-model")
@@ -2097,6 +2270,8 @@ class DashboardInstrumentedTest {
         ui.onNodeWithText(text(R.string.model_filters)).performScrollTo().performClick()
         ui.onNodeWithText(text(R.string.measured_accuracy_filter)).performScrollTo().performClick()
         val measured = ModelCatalog.asrModels.filter { it.benchmarks.isNotEmpty() }
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithText(text(R.string.measured_accuracy_filter)).performScrollTo().assertIsSelected()
         // TalkBack announces the count when a filter changes it.
         ui.onNodeWithText(ui.activity.getString(R.string.model_results_count, measured.size))
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
@@ -2188,6 +2363,10 @@ class DashboardInstrumentedTest {
         val applied = ui.onNodeWithText(ui.activity.getString(R.string.language_count, 2))
         applied.performScrollTo().performClick()
         findLanguage("en").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.activityRule.scenario.recreate()
+        val english = Locale.forLanguageTag("en").getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+        ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages))).assertTextContains(english)
+        ui.onNode(hasText(english) and hasClickAction() and !hasSetTextAction()).assertIsOff()
         ui.onNodeWithText(text(R.string.cancel)).performClick()
         results.assertExists()
         applied.assertExists()
@@ -2393,6 +2572,61 @@ class DashboardInstrumentedTest {
         } finally {
             UserSettings.saveAppearance(ui.activity, before)
         }
+    }
+
+    @Test fun pastedCueCannotBeSavedAsOnlyItsFirstWordOrAsDisabled() {
+        openDashboard()
+        val before = SpeakSettings.load(ui.activity)
+        openCorrectionCue()
+        val input = ui.onNode(hasSetTextAction() and hasText(text(R.string.correction_cue_phrase)))
+        val save = ui.onNodeWithText(text(R.string.correction_cue_save))
+        val max = SpokenCorrectionCue.MAX_LENGTH
+        input.performTextReplacement("My correction")
+        input.assertTextContains("My correction")
+        input.performTextReplacement("a".repeat(max) + " second")
+        input.assertTextContains("My correction")
+        save.assertIsNotEnabled()
+        ui.onNodeWithText(ui.activity.getString(R.string.correction_cue_too_long, max),
+            useUnmergedTree = true).assertIsDisplayed()
+        input.performTextReplacement(" ".repeat(max + 1) + "first second")
+        save.assertIsEnabled()
+        input.assertTextContains("first second")
+        input.performTextReplacement("a".repeat(max))
+        save.assertIsEnabled()
+        ui.onNodeWithText(text(R.string.cancel)).performClick()
+        assertEquals(before, SpeakSettings.load(ui.activity))
+    }
+
+    @Test fun correctionCueEntryRemainsReachableInLandscape() {
+        openDashboard()
+        val entry = ui.activity.requestedOrientation
+        try {
+            ui.runOnUiThread { ui.activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            ui.waitUntil(8_000) {
+                ui.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            }
+            openCorrectionCue()
+            val input = ui.onNode(hasSetTextAction() and hasText(text(R.string.correction_cue_phrase)))
+            input.performTextReplacement("Invalid!")
+            input.performScrollTo().assertIsDisplayed()
+            val height = input.fetchSemanticsNode().boundsInWindow.height / ui.activity.resources.displayMetrics.density
+            assertTrue("Only $height dp of the cue field is reachable", height >= 48f)
+            val invalid = ui.onNodeWithText(ui.activity.getString(R.string.correction_cue_invalid, SpokenCorrectionCue.MAX_LENGTH),
+                useUnmergedTree = true)
+            invalid.performScrollTo().assertIsDisplayed()
+            input.performTextReplacement("First second")
+            ui.onNodeWithText(text(R.string.correction_cue_save)).assertIsEnabled()
+            ui.onNodeWithText(text(R.string.cancel)).performClick()
+        } finally {
+            ui.runOnUiThread { ui.activity.requestedOrientation = entry }
+        }
+    }
+
+    private fun openCorrectionCue() {
+        val open = hasClickAction() and
+            (hasText(text(R.string.correction_cue_off)) or hasText(text(R.string.correction_cue)))
+        ui.waitUntil(5_000) { ui.onAllNodes(open).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(open).performScrollTo().performClick()
     }
 
     @Test fun permissionsDoNotReportAnUnboundFloatingMicrophoneAsReady() {

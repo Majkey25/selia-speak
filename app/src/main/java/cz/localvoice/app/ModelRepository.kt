@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import android.content.Context
+import android.os.StatFs
 import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
@@ -21,10 +22,13 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
+
+internal class InsufficientModelStorage(val missingBytes: Long) : IOException("Not enough space to install the model")
 
 class ModelRepository internal constructor(
     private val root: File,
@@ -32,6 +36,8 @@ class ModelRepository internal constructor(
     private val configuration: () -> SpeakConfig,
     private val fileVersion: (File) -> FileVersion? = ::readFileVersion,
     private val semanticCacheRoot: () -> File? = { null },
+    private val usableSpace: (File) -> Long = File::getUsableSpace,
+    private val storageBlockSize: (File) -> Long = { StatFs(it.absolutePath).blockSizeLong },
     private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
     constructor(context: Context) : this(
@@ -133,39 +139,41 @@ class ModelRepository internal constructor(
                 onProgress(spec.totalBytes, spec.totalBytes)
                 return@withContext
             }
-            val pending = spec.files.filter { model ->
-                coroutineContext.ensureActive()
-                val destination = file(spec, model.name)
-                if (matches(destination, model)) {
-                    Files.deleteIfExists(partialFile(destination).toPath())
-                    false
-                } else {
-                    if (destination.exists()) check(destination.delete()) { "Could not replace an invalid model file" }
-                    true
-                }
+            // Count all reusable files and partials before the first network request.
+            val saved = spec.files.associateWith { prepareModelFile(spec, it) }
+            val total = spec.totalBytes
+            var complete = saved.values.sum()
+            if (complete > 0) onProgress(complete, total)
+            val marker = File(directory, "ready.part")
+            val contents = stamp(spec)
+            val block = storageBlockSize(directory)
+            fun allocated(bytes: Long) = (bytes + block - 1) / block * block
+            // Partial files already own their last block. The ASCII marker needs space too.
+            var required = (allocated(contents.length.toLong()) - allocated(marker.length())).coerceAtLeast(0L) +
+                saved.entries.sumOf { (model, existing) -> allocated(model.size) - allocated(existing) }
+            fun checkStorage() {
+                val missing = required - usableSpace(directory)
+                if (missing > 0) throw InsufficientModelStorage(missing)
             }
-            var complete = 0L
             var lastProgress = System.nanoTime() - PROGRESS_INTERVAL_NANOS
-            spec.files.forEach { model ->
+            for ((model, existing) in saved) {
+                if (existing == model.size) continue
                 coroutineContext.ensureActive()
-                val destination = file(spec, model.name)
-                if (model in pending) {
-                    if (!reuseVerifiedFile(spec, model, destination)) {
-                        downloadFile(model, destination) { current ->
-                            val now = System.nanoTime()
-                            if (now - lastProgress >= PROGRESS_INTERVAL_NANOS) {
-                                onProgress(complete + current, spec.totalBytes)
-                                lastProgress = now
-                            }
-                        }
+                checkStorage()
+                downloadFile(model, file(spec, model.name), existing) { current ->
+                    val now = System.nanoTime()
+                    if (now - lastProgress >= PROGRESS_INTERVAL_NANOS) {
+                        onProgress(complete + current - existing, total)
+                        lastProgress = now
                     }
                 }
-                complete += model.size
-                onProgress(complete, spec.totalBytes)
+                complete += model.size - existing
+                required -= allocated(model.size) - allocated(existing)
+                onProgress(complete, total)
             }
             coroutineContext.ensureActive()
-            val marker = File(directory, "ready.part")
-            marker.writeText(stamp(spec), Charsets.US_ASCII)
+            checkStorage()
+            marker.writeText(contents, Charsets.US_ASCII)
             check(marker.renameTo(File(directory, "ready"))) { "Could not finish model installation" }
         } finally {
             endOperation(spec)
@@ -244,7 +252,10 @@ class ModelRepository internal constructor(
         synchronized(mutationLock) {
             if (!valid) {
                 recentVerifications.remove(path)
-                if (invalidateOnMismatch) File(directory(spec), "ready").delete()
+                if (invalidateOnMismatch && File(directory(spec), "ready").delete()) {
+                    // A download announces its final state after releasing the mutation guard.
+                    if (operations[path] != Operation.DOWNLOAD) libraryRevision.value += 1
+                }
             } else if (before != null && before == fileVersions(spec) && stored(spec)) {
                 recentVerifications[path] = RecentVerification(stamp, before, SystemClock.elapsedRealtimeNanos())
                 if (recentVerifications.size > MAX_RECENT_VERIFICATIONS) {
@@ -270,10 +281,29 @@ class ModelRepository internal constructor(
         return if (partial.isFile) partial.length().takeIf { it <= model.size } ?: 0L else 0L
     }
 
+    private suspend fun prepareModelFile(spec: ModelSpec, model: ModelFile): Long {
+        coroutineContext.ensureActive()
+        val destination = file(spec, model.name)
+        val partial = partialFile(destination)
+        if (matches(destination, model)) {
+            Files.deleteIfExists(partial.toPath())
+            return model.size
+        }
+        Files.deleteIfExists(destination.toPath())
+        if (matches(partial, model)) {
+            check(partial.renameTo(destination)) { "Could not finish model download" }
+            return model.size
+        }
+        if (partial.length() >= model.size) discardInvalidPartial(partial)
+        if (reuseVerifiedFile(spec, model, destination)) return model.size
+        return partial.length()
+    }
+
     private suspend fun reuseVerifiedFile(spec: ModelSpec, model: ModelFile, destination: File): Boolean {
         for (source in catalog) {
-            if (source == spec || !isInstalled(source)) continue
+            if (source == spec) continue
             val asset = source.files.firstOrNull { it.sha256 == model.sha256 && it.size == model.size } ?: continue
+            if (!isInstalled(source)) continue
             val lease = runCatching { acquire(source) }.getOrNull() ?: continue
             lease.use {
                 val existing = file(source, asset.name)
@@ -287,7 +317,7 @@ class ModelRepository internal constructor(
                     false
                 }
                 if (!linked) {
-                    if (checkNotNull(destination.parentFile).usableSpace < model.size) return@use
+                    if (usableSpace(checkNotNull(destination.parentFile)) < model.size) return@use
                     existing.copyTo(destination)
                 }
                 if (matches(destination, model)) {
@@ -300,33 +330,26 @@ class ModelRepository internal constructor(
         return false
     }
 
-    private suspend fun downloadFile(model: ModelFile, destination: File, onProgress: (Long) -> Unit) =
+    private suspend fun downloadFile(model: ModelFile, destination: File, existing: Long, onProgress: (Long) -> Unit) =
         supervisorScope {
             val connection = AtomicReference<HttpURLConnection?>()
             val worker = async {
                 val partial = partialFile(destination)
-                if (!matches(partial, model)) {
-                    if (partial.length() >= model.size) discardInvalidPartial(partial)
-                    val existing = partial.length()
-                    check(checkNotNull(partial.parentFile).usableSpace >= model.size - existing) {
-                        "Not enough free storage for this model"
-                    }
-                    val request = openConnection(URL(model.url)).apply {
-                        connectTimeout = 30_000
-                        readTimeout = 30_000
-                        setRequestProperty("User-Agent", "SeliaSpeak/0.1")
-                        if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
-                    }
-                    connection.set(request)
-                    try {
-                        ensureActive()
-                        receiveFile(request, partial, existing, model, onProgress)
-                    } catch (error: InvalidModelBody) {
-                        discardInvalidPartial(partial)
-                        throw error
-                    } finally {
-                        connection.getAndSet(null)?.disconnect()
-                    }
+                val request = openConnection(URL(model.url)).apply {
+                    connectTimeout = 30_000
+                    readTimeout = 30_000
+                    setRequestProperty("User-Agent", "SeliaSpeak/0.1")
+                    if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
+                }
+                connection.set(request)
+                try {
+                    ensureActive()
+                    receiveFile(request, partial, existing, model, onProgress)
+                } catch (error: InvalidModelBody) {
+                    discardInvalidPartial(partial)
+                    throw error
+                } finally {
+                    connection.getAndSet(null)?.disconnect()
                 }
                 ensureActive()
                 check(partial.renameTo(destination)) { "Could not finish model download" }
@@ -360,7 +383,12 @@ class ModelRepository internal constructor(
         require(contentLength == -1L || contentLength == model.size - offset) { "Unexpected model download size" }
         var written = offset
         request.inputStream.use { input ->
-            FileOutputStream(partial, append).buffered().use { output ->
+            // A server can ignore Range. Rewrite from zero without truncating saved bytes
+            // in case this transfer stops earlier. Only a complete, verified file can be installed.
+            val stream = if (existing > 0 && !append) {
+                Files.newOutputStream(partial.toPath(), StandardOpenOption.WRITE)
+            } else FileOutputStream(partial, append)
+            stream.buffered().use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 while (true) {
                     coroutineContext.ensureActive()
@@ -371,7 +399,7 @@ class ModelRepository internal constructor(
                     }
                     output.write(buffer, 0, read)
                     written += read
-                    onProgress(written)
+                    onProgress(maxOf(existing, written))
                 }
             }
         }

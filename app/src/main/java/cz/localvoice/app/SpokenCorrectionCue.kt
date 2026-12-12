@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import android.icu.text.BreakIterator
+import java.text.Normalizer
 import java.util.Locale
 
 internal object SpokenCorrectionCue {
@@ -9,8 +10,13 @@ internal object SpokenCorrectionCue {
 
     fun isValid(cue: String): Boolean = cue.length <= MAX_LENGTH && words.matches(cue)
 
-    fun occursIn(transcript: String, cue: String?): Boolean {
-        if (cue.isNullOrEmpty()) return false
+    // Compare canonical accents, but keep the recognizer's original offsets for the edit.
+    private fun String.canonical() = Normalizer.normalize(this, Normalizer.Form.NFC)
+
+    fun occursIn(transcript: String, cue: String?): Boolean =
+        !cue.isNullOrEmpty() && containsCue(transcript.canonical(), cue.canonical())
+
+    private fun containsCue(transcript: String, cue: String): Boolean {
         var from = 0
         while (true) {
             val start = transcript.indexOf(cue, from, ignoreCase = true)
@@ -28,7 +34,8 @@ internal object SpokenCorrectionCue {
     }
 
     fun proposal(transcript: String, cue: String?): String? {
-        if (cue == null) return null
+        if (cue.isNullOrEmpty()) return null
+        val canonicalCue = cue.canonical()
         // A speech recognizer may split quoted dialogue into several sentences.
         if (transcript.indices.any { index ->
                 val char = transcript[index]
@@ -43,12 +50,14 @@ internal object SpokenCorrectionCue {
         var end = sentences.next()
         var edited: String? = null
         while (end != BreakIterator.DONE) {
-            val sentence = transcript.substring(start, end).trim()
-            if (sentence.trimEnd('.', '!', '?').equals(cue, ignoreCase = true)) {
+            val sentence = transcript.substring(start, end).trim().canonical()
+            if (sentence.trimEnd('.', '!', '?').equals(canonicalCue, ignoreCase = true)) {
                 if (previousStart < 0 || edited != null) return null
                 val replacement = transcript.substring(end).trimStart()
                 if (replacement.none(Char::isLetterOrDigit)) return null
                 edited = transcript.substring(0, previousStart) + replacement
+            } else if (containsCue(sentence, canonicalCue)) {
+                return null
             }
             previousStart = start.takeIf { sentence.any(Char::isLetterOrDigit) } ?: -1
             start = end

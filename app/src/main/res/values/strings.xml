@@ -112,6 +112,7 @@
     <string name="correction_cue_example">Dictation correction</string>
     <string name="correction_cue_help">Say your cue as a separate sentence, then repeat the full corrected sentence. After Stop, tap Use shorter edit to replace the preceding sentence. Leave the cue blank to turn it off.</string>
     <string name="correction_cue_invalid">Enter words or numbers separated by spaces, up to %1$d characters.</string>
+    <string name="correction_cue_too_long">That edit was too long. Shorten the phrase to fit the %1$d-character limit.</string>
     <string name="correction_cue_save">Save</string>
     <string name="semantic_large_stream_after_stop">On this device, cleanup with %1$s runs after you stop for recordings made with Orukeet, Nemotron or Parakeet Unified. The live preview shows the raw transcript.</string>
     <string name="semantic_small_limit">This smaller model can keep text you asked to discard. Use Gemma 4 E2B for spoken corrections.</string>
@@ -211,6 +212,7 @@
     <string name="download_model">Download</string>
     <string name="model_source">Model source and license</string>
     <string name="download_error">%1$s could not be downloaded. Check the connection and free space, then try again.</string>
+    <string name="download_storage_error">Free up at least %2$d MB to download %1$s, then try again.</string>
     <string name="remove_error">The model could not be removed. Stop using it and try again after dictation finishes.</string>
     <string name="choose_language">Choose language</string>
     <string name="search_languages">Search languages</string>
@@ -261,6 +263,7 @@
     <string name="copy_result_message">The result was not inserted. Copying shares it with the system clipboard. This preview closes after one minute.</string>
     <string name="copy_partial_result_message">The final transcript is unavailable. You can copy the partial preview to the system clipboard. This preview closes after one minute.</string>
     <string name="copy_result">Copy</string>
+    <string name="copy_failed">Couldn’t copy the text. Try again.</string>
     <string name="copy_edited_result">Copy edited</string>
     <string name="copy_original_transcript">Copy original</string>
     <string name="dictation_processing">Your dictation is still being processed.</string>

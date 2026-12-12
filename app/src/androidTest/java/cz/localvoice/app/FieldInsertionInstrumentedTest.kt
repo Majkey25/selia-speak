@@ -311,6 +311,31 @@ class FieldInsertionInstrumentedTest {
             assertTrue(service.setField(node, original.text, original.selectionStart, original.selectionEnd, emptySet()))
             assertTrue(node.refresh())
             assertTrue(FieldTargetPolicy.isFresh(draft.original, with(service) { checkNotNull(node.toFacts(emptySet())) }))
+
+            scenario.onActivity {
+                editor.accessibilityDelegate = null
+                editor.setText("A🙂B")
+                editor.setSelection(2)
+            }
+            assertTrue(node.refresh())
+            assertEquals(2, node.textSelectionStart)
+            assertFalse(service.setField(node, "replacement", 11, 11, emptySet()))
+            scenario.onActivity {
+                assertEquals("A🙂B", editor.text.toString())
+                // Some custom editors expose a caret but omit the document text.
+                editor.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.text = null
+                        info.setTextSelection(2, 2)
+                    }
+                }
+            }
+            assertTrue(node.refresh())
+            assertTrue(node.text.isNullOrEmpty())
+            assertEquals(2, node.textSelectionStart)
+            assertFalse(service.setField(node, "replacement", 11, 11, emptySet()))
+            scenario.onActivity { assertEquals("A🙂B", editor.text.toString()) }
         }
     }
 }

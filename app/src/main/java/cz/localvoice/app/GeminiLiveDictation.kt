@@ -117,7 +117,12 @@ internal class GeminiLiveDictation(
 
         override fun onOpen(webSocket: WebSocket, response: Response) { connected.complete(Unit) }
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (bytes.size > MAX_FRAME_BYTES) fail() else onMessage(webSocket, bytes.utf8())
+            if (bytes.size > MAX_FRAME_BYTES) return fail()
+            try {
+                onMessage(webSocket, bytes.toByteArray().decodeToString(throwOnInvalidSequence = true))
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                fail()
+            }
         }
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (result.isCompleted) return
@@ -153,9 +158,7 @@ internal class GeminiLiveDictation(
                         turnEnded && generationComplete && interactionStatus == "IDLE"
                     } else turnComplete && transcriptionFinished
                     if (finished) {
-                        val output = transcript.toString().trim()
-                        check(output.isNotEmpty())
-                        result.complete(output)
+                        result.complete(transcript.toString().validatedCloudText())
                     }
                 }
             } catch (_: Exception) {

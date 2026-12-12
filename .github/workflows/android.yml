@@ -81,4 +81,4 @@ jobs:
           # A slow first boot can leave a System UI ANR dialog over the test activity.
           script: |
             adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS
-            ./gradlew :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class=cz.localvoice.app.CloudSettingsInstrumentedTest,cz.localvoice.app.DashboardInstrumentedTest,cz.localvoice.app.DictationPowerInstrumentedTest,cz.localvoice.app.FieldInsertionInstrumentedTest,cz.localvoice.app.LocalPipelineInstrumentedTest,cz.localvoice.app.SemanticTextInstrumentedTest
+            ./gradlew :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class=cz.localvoice.app.CloudSettingsInstrumentedTest,cz.localvoice.app.DashboardInstrumentedTest,cz.localvoice.app.DictationPowerInstrumentedTest,cz.localvoice.app.FieldInsertionInstrumentedTest,cz.localvoice.app.LocalPipelineInstrumentedTest,cz.localvoice.app.ModelDownloadInstrumentedTest,cz.localvoice.app.SemanticTextInstrumentedTest

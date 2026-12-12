@@ -16,13 +16,67 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowClipboardManager
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class ClipboardFallbackTest {
+    @Implements(ClipboardManager::class)
+    class RestrictedClipboard : ShadowClipboardManager() {
+        var deny = false
+
+        @Implementation override fun setPrimaryClip(clip: ClipData) {
+            if (deny) throw SecurityException("Clipboard unavailable")
+            super.setPrimaryClip(clip)
+        }
+    }
+
+    @Test
+    @Config(shadows = [RestrictedClipboard::class])
+    fun aRefusedCopyKeepsBothChoicesAvailableUntilRetryOrExpiry() {
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val restrictions = Shadow.extract<RestrictedClipboard>(clipboard)
+        val looper = shadowOf(Looper.getMainLooper())
+        try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("existing", "untouched"))
+            service.offerCopy("edited", "uncorrected")
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            restrictions.deny = true
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+            looper.idle()
+            assertTrue(dialog.isShowing)
+            assertEquals("untouched", clipboard.primaryClip?.getItemAt(0)?.text)
+            assertEquals(service.getString(R.string.copy_failed), ShadowToast.getTextOfLatestToast())
+            restrictions.deny = false
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            looper.idle()
+            assertFalse(dialog.isShowing)
+            assertEquals("edited", clipboard.primaryClip?.getItemAt(0)?.text)
+
+            service.offerCopy("private")
+            val limited = ShadowAlertDialog.getLatestAlertDialog()
+            looper.idleFor(Duration.ofSeconds(55))
+            restrictions.deny = true
+            limited.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            looper.idle()
+            assertTrue(limited.isShowing)
+            looper.idleFor(Duration.ofSeconds(5))
+            assertFalse(limited.isShowing)
+            assertEquals("edited", clipboard.primaryClip?.getItemAt(0)?.text)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test
     fun fallbackKeepsClipboardPrivateUntilExplicitCopyAndMarksItSensitive() {
         val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
@@ -94,6 +148,8 @@ class ClipboardFallbackTest {
             val expired = ShadowAlertDialog.getLatestAlertDialog()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
             assertFalse(expired.isShowing)
+            expired.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
             assertEquals("keep me", clipboard.primaryClip?.getItemAt(0)?.text)
 
             service.offerCopy("another transcript")

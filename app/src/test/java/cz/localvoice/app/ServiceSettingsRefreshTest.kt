@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.EditText
 import android.widget.ImageButton
 import cz.localvoice.app.AudioCaptureSilencingTest.RecordingMonitor
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +30,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -429,10 +433,96 @@ class ServiceSettingsRefreshTest {
         }
     }
 
+    @Test
+    fun cleanupLimitExplainsWhyAndOffersTheOriginalWithoutAnotherRequest() {
+        val field = EditText(context).apply {
+            setText("Keep this")
+            setSelection(length())
+        }
+        val paths = mutableListOf<String>()
+        withPendingCloudRecording(
+            interruptFirst = true,
+            expectedRequests = 2,
+            field = field,
+            cleanupResponse = { request ->
+                paths.add(request.url.encodedPath)
+                val transcription = request.url.encodedPath.endsWith("/transcriptions")
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(if (transcription) 200 else 429)
+                    .message("Offline fixture")
+                    .body((if (transcription) """{"text":"spoken words"}""" else "private-quota-detail").toResponseBody())
+                    .build()
+            },
+        ) { service, mic ->
+            fun action(label: Int) = service.bubbleAction(label)
+            val expected = context.getString(R.string.cloud_cleanup_rate_limit_offer)
+            val generic = context.getString(R.string.dictation_cleanup_original_offer)
+            assertTrue(mic.performClick())
+            awaitMain { ShadowToast.getTextOfLatestToast() in listOf(expected, generic) }
+            val reason = ShadowToast.getTextOfLatestToast()
+            assertEquals("Keep this", field.text.toString())
+            assertTrue(requireNotNull(action(R.string.use_raw_transcript)).performClick())
+            awaitMain { action(R.string.undo_last_insertion) != null }
+            assertEquals("Keep this spoken words", field.text.toString())
+            assertTrue(requireNotNull(action(R.string.undo_last_insertion)).performClick())
+            awaitMain { field.text.toString() == "Keep this" }
+            assertEquals("Keep this".length, field.selectionStart)
+            assertEquals(field.selectionStart, field.selectionEnd)
+            assertEquals(listOf("/v1/audio/transcriptions", "/v1/chat/completions"), paths)
+            assertEquals(expected, reason)
+        }
+    }
+
+    @Test
+    @Config(shadows = [FocusedNode::class, ClipboardFallbackTest.RestrictedClipboard::class])
+    fun aRefusedOriginalCopyDoesNotConsumeTheOnlyRecoveryOrUndo() {
+        val field = EditText(context).apply {
+            setText("Keep this")
+            setSelection(length())
+        }
+        withPendingCloudRecording(
+            interruptFirst = true,
+            expectedRequests = 2,
+            field = field,
+            maxTextLength = 18,
+            cleanupResponse = { request ->
+                val body = if (request.url.encodedPath.endsWith("/transcriptions")) """{"text":"spoken words"}"""
+                    else """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Edited."}}]}"""
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("Offline fixture").body(body.toResponseBody()).build()
+            },
+        ) { service, mic ->
+            val clipboard = requireNotNull(service.getSystemService(ClipboardManager::class.java))
+            val restrictions = Shadow.extract<ClipboardFallbackTest.RestrictedClipboard>(clipboard)
+            assertTrue(mic.performClick())
+            awaitMain { service.bubbleAction(R.string.undo_last_insertion) != null }
+            assertEquals("Keep this Edited.", field.text.toString())
+            restrictions.deny = true
+            assertTrue(requireNotNull(service.bubbleAction(R.string.copy_original_transcript)).performClick())
+            assertEquals(context.getString(R.string.copy_failed), ShadowToast.getTextOfLatestToast())
+            restrictions.deny = false
+            assertTrue(requireNotNull(service.bubbleAction(R.string.copy_original_transcript)).performClick())
+            assertEquals("spoken words", clipboard.primaryClip?.getItemAt(0)?.text)
+            assertNull(service.bubbleAction(R.string.copy_original_transcript))
+            assertTrue(requireNotNull(service.bubbleAction(R.string.undo_last_insertion)).performClick())
+            awaitMain { field.text.toString() == "Keep this" }
+        }
+    }
+
+    private fun VoiceAccessibilityService.bubbleAction(label: Int): ImageButton? {
+        val manager = Shadow.extract<ShadowWindowManagerImpl>(getSystemService(Context.WINDOW_SERVICE))
+        return manager.views.filterIsInstance<ImageButton>().singleOrNull {
+            it.contentDescription == getString(label)
+        }
+    }
+
     private fun withPendingCloudRecording(
         interruptFirst: Boolean,
         task: CloudTask = CloudTask.TRANSCRIPTION,
         expectedRequests: Int = 0,
+        field: EditText? = null,
+        maxTextLength: Int = -1,
+        cleanupResponse: ((okhttp3.Request) -> Response)? = null,
         inspect: (VoiceAccessibilityService, View) -> Unit,
     ) {
         enableDictation()
@@ -443,6 +533,20 @@ class ServiceSettingsRefreshTest {
         val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
         val service = controller.get()
         val editor = appWindow("Keep this")
+        if (field != null) {
+            val node = requireNotNull(editor.root)
+            node.maxTextLength = maxTextLength
+            node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+            node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION)
+            shadowOf(node).setRefreshReturnValue(true)
+            shadowOf(node).setOnPerformActionListener { action, arguments ->
+                val applied = field.performAccessibilityAction(action, arguments)
+                node.text = field.text.toString()
+                node.setTextSelection(field.selectionStart, field.selectionEnd)
+                applied
+            }
+            shadowOf(editor).setRoot(node)
+        }
         val keyboard = keyboardWindow()
         shadowOf(service).setWindows(listOf(keyboard, editor))
         // The JVM has no Android Keystore. Seed only the public status of an opted-in profile.
@@ -451,10 +555,11 @@ class ServiceSettingsRefreshTest {
         val cache = ReflectionHelpers.getField<MutableMap<CloudTask, CloudSettings.Metadata>>(settings, "cache")
         val profile = CloudProfile("custom", "https://dictation.invalid/v1", "fixture", true, askBeforeSending = false)
         cache[task] = CloudSettings.Metadata(profile, hasKey = true)
+        if (cleanupResponse != null) cache[CloudTask.CLEANUP] = CloudSettings.Metadata(profile, hasKey = true)
         val attempts = AtomicInteger()
         val http = OkHttpClient.Builder().addInterceptor {
             attempts.incrementAndGet()
-            throw IOException("Offline fixture")
+            cleanupResponse?.invoke(it.request()) ?: throw IOException("Offline fixture")
         }.build()
         val transport = CloudDictation({ _, _, _ -> "offline-fixture" }, { _, _ -> }, http)
         check(VoiceAccessibilityService.nextCloudTransportForTest.compareAndSet(null, transport))

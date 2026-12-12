@@ -16,6 +16,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
@@ -109,7 +110,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStarted
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -135,13 +135,12 @@ class MainActivity : ComponentActivity() {
             packageManager.getInstallSourceInfo(packageName).installingPackageName != "com.android.vending"
     }
     private var settingsBusy by mutableStateOf(true)
-    private var cloudProfiles by mutableStateOf<Map<CloudTask, CloudProfile>>(emptyMap())
+    private var cloudEntries by mutableStateOf<Map<CloudTask, CloudSettings.Metadata>>(emptyMap())
     private var cloudRevision by mutableIntStateOf(0)
     private var cloudRead: Job? = null
     private val cloudListener: (CloudTask) -> Unit = { runOnUiThread { refreshCloudProfiles() } }
     private var message by mutableStateOf<String?>(null)
-    private var downloads by mutableStateOf<Map<String, DownloadProgress>>(emptyMap())
-    private val downloadJobs = mutableMapOf<String, Job>()
+    private val downloads by viewModels<ModelDownloads>()
     private var preparingCleanupIds by mutableStateOf<Set<String>>(emptySet())
     private var libraryJob: Job? = null
     private var browserRole by mutableStateOf(ModelRole.ASR)
@@ -169,7 +168,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        repository = ModelRepository(this)
+        repository = ModelRepository(applicationContext)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 ModelRepository.libraryChanges.collect { refreshLibrary() }
@@ -190,6 +189,14 @@ class MainActivity : ComponentActivity() {
         getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         totalRamBytes = memory.totalMem
         setContent {
+            if (!settingsBusy && downloads.pendingCleanupModels.isNotEmpty()) {
+                LaunchedEffect(downloads.pendingCleanupModels) {
+                    lifecycle.withStarted {
+                        downloads.takeCleanupModels().firstOrNull { it.id == config.semanticModelId }
+                            ?.let(::prepareCleanupModel)
+                    }
+                }
+            }
             var appearance by remember { mutableStateOf(UserSettings.appearance(this@MainActivity)) }
             val dark = appearance.theme.isDark(isSystemInDarkTheme())
             SideEffect {
@@ -204,9 +211,8 @@ class MainActivity : ComponentActivity() {
                     appearance = UserSettings.appearance(this@MainActivity)
                     screen = Screen.APPEARANCE
                 }
-                BackHandler(enabled = screen != Screen.DASHBOARD && screen != Screen.WELCOME && screen != Screen.PLACEMENT) {
-                    screen = Screen.DASHBOARD
-                }
+                BackHandler(enabled = screen != Screen.DASHBOARD && screen != Screen.WELCOME && screen != Screen.PLACEMENT,
+                    onBack = ::returnToDashboard)
                 when (screen) {
                     Screen.WELCOME -> Introduction()
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
@@ -293,13 +299,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun returnToDashboard() {
+        if (screen == Screen.CLOUD) refreshCloudProfiles()
+        screen = Screen.DASHBOARD
+    }
+
     private fun refreshCloudProfiles() {
         cloudRevision++
         cloudRead?.cancel()
         cloudRead = lifecycleScope.launch {
-            cloudProfiles = withContext(Dispatchers.IO) {
+            cloudEntries = withContext(Dispatchers.IO) {
                 val store = CloudSettings(this@MainActivity)
-                CloudTask.entries.mapNotNull { task -> store.active(task)?.let { task to it } }.toMap()
+                CloudTask.entries.associateWith(store::metadata)
             }
         }
     }
@@ -481,32 +492,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun download(model: ModelSpec) {
-        if (model.id in downloadJobs) return
         modelErrors = modelErrors - model.id
-        downloads = downloads + (model.id to DownloadProgress(partialDownloads[model.id] ?: 0L, model.totalBytes))
-        lateinit var downloadJob: Job
-        downloadJob = lifecycleScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                repository.download(model) { complete, total ->
-                    runOnUiThread {
-                        if (!isDestroyed && downloadJob.isActive && downloadJobs[model.id] === downloadJob) {
-                            downloads = downloads + (model.id to DownloadProgress(complete, total))
-                        }
-                    }
-                }
-                if (model.role == ModelRole.SEMANTIC && model.id == config.semanticModelId) prepareCleanupModel(model)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                modelErrors = modelErrors + (model.id to getString(R.string.download_error, model.name))
-            } finally {
-                downloads = downloads - model.id
-                downloadJobs.remove(model.id)
-                refreshLibrary()
-            }
-        }
-        downloadJobs[model.id] = downloadJob
-        downloadJob.start()
+        downloads.start(repository, model, partialDownloads[model.id] ?: 0L)
     }
 
     // The first GPU initialization compiles kernels into the model cache. Gemma 4 E2B took about 60 s on
@@ -561,6 +548,7 @@ class MainActivity : ComponentActivity() {
     private fun remove(model: ModelSpec) {
         if (settingsBusy) return
         settingsBusy = true
+        downloads.clearFailure(model.id)
         modelErrors = modelErrors - model.id
         lifecycleScope.launch {
             try {
@@ -650,11 +638,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun dictationStep(): NextStep {
         val serviceConnected by ServiceConnection.connected.collectAsState()
-        val localSpeech = CloudTask.TRANSCRIPTION !in cloudProfiles
+        val localSpeech = cloudEntries[CloudTask.TRANSCRIPTION]?.active != true
         val missingRouteModel = if (localSpeech && config.routingEnabled) config.routes.values.firstOrNull { it !in installedIds }
             else null
         val permissions: () -> Unit = { screen = Screen.PERMISSIONS }
         return when {
+            cloudEntries.values.any { it.unreadable } ->
+                NextStep(R.string.status_cloud_unreadable, R.string.cloud_unreadable,
+                    R.string.cloud_settings, R.drawable.ic_cloud) { screen = Screen.CLOUD }
             localSpeech && !defaultModelReady ->
                 NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
                 R.string.choose_model, R.drawable.ic_models) { openModels() }
@@ -674,7 +665,7 @@ class MainActivity : ComponentActivity() {
                     R.string.choose_model, R.drawable.ic_models) {
                     openModels(speechQuery = ModelCatalog.byId(missingRouteModel)?.name.orEmpty())
                 }
-            CloudTask.CLEANUP !in cloudProfiles && config.semanticEnabled && config.semanticModelId !in installedIds ->
+            cloudEntries[CloudTask.CLEANUP]?.active != true && config.semanticEnabled && config.semanticModelId !in installedIds ->
                 NextStep(R.string.status_cleanup_missing, R.string.status_model_restore_detail,
                     R.string.install_semantic, R.drawable.ic_edit) {
                     openModels(ModelRole.SEMANTIC)
@@ -691,7 +682,7 @@ class MainActivity : ComponentActivity() {
         val active = ModelCatalog.byId(config.activeModelId)
         val step = dictationStep()
         val ready = step.title == R.string.status_ready
-        val cloudSpeech = cloudProfiles[CloudTask.TRANSCRIPTION]
+        val cloudSpeech = cloudEntries[CloudTask.TRANSCRIPTION]?.activeProfile
         val modelReady = cloudSpeech != null || defaultModelReady && (!config.routingEnabled ||
             config.detectorModelId in installedIds && config.routes.values.all { it in installedIds })
         val floatingReady = floatingReady()
@@ -763,13 +754,15 @@ class MainActivity : ComponentActivity() {
                     Secondary(getString(changeModel), R.drawable.ic_models) { openModels() }
                 }
             }
-            val cloudCleanup = cloudProfiles[CloudTask.CLEANUP]
+            val cloudCleanup = cloudEntries[CloudTask.CLEANUP]?.activeProfile
             if (cloudCleanup != null) Section {
                 Heading(getString(R.string.cloud_cleanup), icon = R.drawable.ic_edit)
                 Text(cloudCleanup.model, style = MaterialTheme.typography.titleLarge)
                 Text(cloudCleanup.baseUrl)
             } else Section { TextCleanup() }
-            Secondary(getString(R.string.cloud_settings), R.drawable.ic_cloud) { screen = Screen.CLOUD }
+            if (step.action != R.string.cloud_settings) {
+                Secondary(getString(R.string.cloud_settings), R.drawable.ic_cloud) { screen = Screen.CLOUD }
+            }
             Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
             Secondary(getString(R.string.appearance_title), R.drawable.ic_contrast) { screen = Screen.APPEARANCE }
             Column {
@@ -827,21 +820,32 @@ class MainActivity : ComponentActivity() {
         Secondary(getString(if (config.correctionCue == null) R.string.correction_cue_off else R.string.correction_cue),
             R.drawable.ic_edit, !settingsBusy) { cueInput = config.correctionCue.orEmpty() }
         cueInput?.let { input ->
+            var overLimit by rememberSaveable { mutableStateOf(false) }
             val cue = input.trim()
-            val valid = cue.isEmpty() || SpokenCorrectionCue.isValid(cue)
+            val valid = !overLimit && (cue.isEmpty() || SpokenCorrectionCue.isValid(cue))
             AlertDialog(
                 onDismissRequest = { cueInput = null },
                 modifier = Modifier.dialogEntrance(),
                 title = { Text(getString(R.string.correction_cue)) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(getString(R.string.correction_cue_help))
-                        OutlinedTextField(input, { cueInput = it.take(SpokenCorrectionCue.MAX_LENGTH + 1) },
+                        OutlinedTextField(input, { next ->
+                            // The IME can echo the unchanged text after we reject a long paste.
+                            if (next != input) {
+                                val candidate = if (next.length > SpokenCorrectionCue.MAX_LENGTH) next.trim() else next
+                                overLimit = candidate.length > SpokenCorrectionCue.MAX_LENGTH
+                                if (!overLimit) cueInput = candidate
+                            }
+                        },
                             Modifier.fillMaxWidth(), singleLine = true, isError = !valid,
                             label = { Text(getString(R.string.correction_cue_phrase)) },
                             placeholder = { Text(getString(R.string.correction_cue_example)) },
                             supportingText = if (valid) null else {
-                                { Text(getString(R.string.correction_cue_invalid, SpokenCorrectionCue.MAX_LENGTH)) }
+                                {
+                                    val error = if (overLimit) R.string.correction_cue_too_long else R.string.correction_cue_invalid
+                                    Text(getString(error, SpokenCorrectionCue.MAX_LENGTH))
+                                }
                             })
                     }
                 },
@@ -1298,21 +1302,21 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ModelBrowser() {
-        // Filters reset with the role, so a filter hidden for the new role cannot empty its list.
-        var query by remember(browserRole) {
+        // Keep the search on recreation, but clear hidden filters when switching roles.
+        var query by rememberSaveable(browserRole) {
             mutableStateOf(if (browserRole == ModelRole.ASR) speechModelQueryOnOpen else "")
         }
-        var languages by remember(browserRole) { mutableStateOf(emptySet<String>()) }
-        var showLanguageFilter by remember(browserRole) { mutableStateOf(false) }
+        var languages by rememberSaveable(browserRole) { mutableStateOf(emptySet<String>()) }
+        var showLanguageFilter by rememberSaveable(browserRole) { mutableStateOf(false) }
         val language = languages.singleOrNull()
-        var maxBytes by remember(browserRole) { mutableStateOf<Long?>(null) }
-        var automaticOnly by remember(browserRole) { mutableStateOf(false) }
-        var streamingOnly by remember(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
-        var compatibleOnly by remember(browserRole) { mutableStateOf(false) }
-        var measuredOnly by remember(browserRole) { mutableStateOf(false) }
-        var sort by remember(browserRole) { mutableStateOf(ModelSort.SIZE) }
-        var filtersExpanded by remember(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
-        var installedOnly by remember(browserRole) { mutableStateOf(false) }
+        var maxBytes by rememberSaveable(browserRole) { mutableStateOf<Long?>(null) }
+        var automaticOnly by rememberSaveable(browserRole) { mutableStateOf(false) }
+        var streamingOnly by rememberSaveable(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
+        var compatibleOnly by rememberSaveable(browserRole) { mutableStateOf(false) }
+        var measuredOnly by rememberSaveable(browserRole) { mutableStateOf(false) }
+        var sort by rememberSaveable(browserRole) { mutableStateOf(ModelSort.SIZE) }
+        var filtersExpanded by rememberSaveable(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
+        var installedOnly by rememberSaveable(browserRole) { mutableStateOf(false) }
         val search = query.trim().lowercase(Locale.ROOT)
         val preparingSearch = search.isNotEmpty() && catalogSearch.isEmpty()
         if (preparingSearch) LaunchedEffect(Unit) {
@@ -1556,7 +1560,12 @@ class MainActivity : ComponentActivity() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.id == "qwen3-06b-editing") Text(getString(R.string.semantic_small_limit),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            modelErrors[model.id]?.let {
+            val downloadError = if (installed) null else downloads.failure(model.id)?.let { failure ->
+                failure.missingBytes?.let {
+                    getString(R.string.download_storage_error, model.name, (it + 999_999L) / 1_000_000L)
+                } ?: getString(R.string.download_error, model.name)
+            }
+            (downloadError ?: modelErrors[model.id])?.let {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
             }
             if (!memoryFits) Text(getString(R.string.memory_incompatible), color = MaterialTheme.colorScheme.error)
@@ -1568,7 +1577,7 @@ class MainActivity : ComponentActivity() {
             if (progress != null) {
                 LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth())
                 Text(getString(R.string.download_progress, size(progress.complete), size(progress.total)), fontFamily = FontFamily.Monospace)
-                OutlinedButton(onClick = { downloadJobs[model.id]?.cancel() }) {
+                OutlinedButton(onClick = { downloads.cancel(model.id) }) {
                     ActionLabel(R.string.cancel_download, model.name, R.drawable.ic_close)
                 }
             } else if (installed) {
@@ -1607,7 +1616,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (model.role == ModelRole.ASR) {
-                    if (routedDefault && CloudTask.TRANSCRIPTION !in cloudProfiles) {
+                    if (routedDefault && cloudEntries[CloudTask.TRANSCRIPTION]?.active != true) {
                         OutlinedButton(onClick = { chooseModel(model, direct = true) },
                             enabled = memoryFits && !settingsBusy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -1732,8 +1741,8 @@ class MainActivity : ComponentActivity() {
     private fun CatalogLanguageDialog(
         available: Set<String>, current: Set<String>, onDismiss: () -> Unit, onApply: (Set<String>) -> Unit,
     ) {
-        var query by remember { mutableStateOf("") }
-        var selected by remember(current) { mutableStateOf(current) }
+        var query by rememberSaveable { mutableStateOf("") }
+        var selected by rememberSaveable(current) { mutableStateOf(current) }
         val options = remember(available) { available.map { it to languageName(it) }.sortedBy { it.second } }
         val matching = remember(options, query) {
             options.filter { (code, name) -> code.contains(query, true) || name.contains(query, true) }
@@ -1862,7 +1871,7 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).safeDrawingPadding()
                 .verticalScroll(rememberScrollState()).readableWidth().padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (back) TextButton(onClick = { screen = Screen.DASHBOARD }) { IconLabel(getString(R.string.back), R.drawable.ic_back) }
+                if (back) TextButton(onClick = ::returnToDashboard) { IconLabel(getString(R.string.back), R.drawable.ic_back) }
                 Heading(title, MaterialTheme.typography.titleLarge, icon)
                 content()
                 ErrorMessage()
@@ -1984,10 +1993,6 @@ class MainActivity : ComponentActivity() {
     private fun roughSize(bytes: Long): String = resources.configuration.locales[0].let { locale ->
         if (bytes >= 995_000_000) String.format(locale, "%.1f GB", bytes / 1e9)
         else String.format(locale, "%d MB", (bytes / 10_000_000.0).roundToLong() * 10)
-    }
-
-    private data class DownloadProgress(val complete: Long, val total: Long) {
-        val fraction: Float get() = if (total > 0) (complete.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
     }
 
     private data class LanguageRequest(

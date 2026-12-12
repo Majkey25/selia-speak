@@ -6,6 +6,9 @@
     <string name="cloud_help">Ve výchozím nastavení probíhá diktování v telefonu. Pro nahrávku a přepis můžete zvlášť zvolit, komu se po zastavení odešlou. Text, který už je v poli, se neposílá. Samotné uložení klíče API cloud nezapne.</string>
     <string name="cloud_enabled">Zapnuto</string>
     <string name="cloud_disabled">Vypnuto</string>
+    <string name="status_cloud_unreadable">Zkontrolujte nastavení cloudu</string>
+    <string name="cloud_unreadable">Selii se nepodařilo načíst uložené nastavení poskytovatele. Před diktováním to zkuste znovu. Pokud problém trvá, odeberte nastavení a zadejte klíč znovu.</string>
+    <string name="cloud_retry_read">Zkusit znovu</string>
     <string name="cloud_turn_off">Vypnout</string>
     <string name="cloud_audio_consent">Po zastavení odeslat mou nahrávku tomuto poskytovateli.</string>
     <string name="cloud_text_consent">Po zastavení odeslat můj přepis tomuto poskytovateli k úpravě.</string>

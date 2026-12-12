@@ -6,6 +6,9 @@
     <string name="cloud_help">Dictation runs on this phone by default. Choose separately who may receive your recording or transcript after you stop. The text already in the field is never included. Saving an API key alone leaves cloud processing off.</string>
     <string name="cloud_enabled">On</string>
     <string name="cloud_disabled">Off</string>
+    <string name="status_cloud_unreadable">Check cloud settings</string>
+    <string name="cloud_unreadable">Selia couldn’t read the saved provider settings. Try again before dictating. If the problem persists, remove the settings and enter your key again.</string>
+    <string name="cloud_retry_read">Try again</string>
     <string name="cloud_turn_off">Turn off</string>
     <string name="cloud_audio_consent">Send my recorded audio to this provider after I stop.</string>
     <string name="cloud_text_consent">Send my dictated transcript to this provider for editing after I stop.</string>

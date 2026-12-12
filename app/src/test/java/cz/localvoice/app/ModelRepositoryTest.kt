@@ -1,5 +1,6 @@
 package cz.localvoice.app
 
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -71,10 +72,16 @@ class ModelRepositoryTest {
                 assertFailsWith<IllegalStateException> { repository.delete(model) }
                 assertFailsWith<IllegalStateException> { repository.download(model) { _, _ -> } }
                 repository.file(model, "model.onnx").writeText("other")
+                val changes = ModelRepository.libraryChanges
+                val revision = changes.value
                 assertNull(repository.acquireVerified(model, invalidateOnMismatch = false))
                 assertTrue(repository.isInstalled(model))
+                assertEquals(revision, changes.value)
                 assertNull(repository.acquireVerified(model))
+                assertEquals(revision + 1, changes.value)
                 assertFalse(repository.isInstalled(model))
+                assertNull(repository.acquireVerified(model))
+                assertEquals(revision + 1, changes.value)
                 assertFailsWith<IllegalStateException> { repository.delete(model) }
             }
             repository.delete(model)
@@ -173,7 +180,10 @@ class ModelRepositoryTest {
         withServer(listOf(model), Response("model")) { repository, _ ->
             repository.download(model) { _, _ -> }
             repository.file(model, "model.onnx").writeText("other")
+            val changes = ModelRepository.libraryChanges
+            val revision = changes.value
             assertFalse(repository.verify(model))
+            assertEquals(revision + 1, changes.value)
             assertFalse(repository.isInstalled(model))
             assertFailsWith<IllegalStateException> { repository.acquire(model) }
         }
@@ -211,6 +221,36 @@ class ModelRepositoryTest {
     }
 
     @Test
+    fun interruptedFullResponseToARangeRequestDoesNotLoseSavedProgress() = runBlocking {
+        val model = fixtureModel()
+        withServer(
+            listOf(model),
+            Response("mod", contentLength = null),
+            Response("m", contentLength = null, requestedRange = "bytes=3-"),
+            Response("el", contentRange = "bytes 3-4/5", requestedRange = "bytes=3-"),
+        ) { repository, _ ->
+            assertFailsWith<IOException> { repository.download(model) { _, _ -> } }
+            val progress = mutableListOf<Long>()
+            assertFailsWith<IOException> { repository.download(model) { bytes, _ -> progress += bytes } }
+            assertEquals(3L, repository.partialDownloadBytes(model))
+            assertTrue(progress.all { it >= 3L })
+            assertFalse(repository.isInstalled(model))
+            repository.download(model) { _, _ -> }
+            assertTrue(repository.verify(model))
+        }
+    }
+
+    @Test
+    fun fullResponseToARangeRequestRepairsACorruptPrefix() = runBlocking {
+        val model = fixtureModel()
+        withServer(listOf(model), Response("model", requestedRange = "bytes=3-")) { repository, _ ->
+            repository.directory(model).apply { mkdirs() }.resolve("model.onnx.part").writeText("bad")
+            repository.download(model) { _, _ -> }
+            assertTrue(repository.verify(model))
+        }
+    }
+
+    @Test
     fun progressObserverFailureKeepsDownloadedBytes() = runBlocking {
         val model = fixtureModel()
         withServer(
@@ -225,6 +265,46 @@ class ModelRepositoryTest {
             assertEquals("mo", repository.directory(model).resolve("model.onnx.part").readText())
             repository.download(model) { _, _ -> }
             assertTrue(repository.isInstalled(model))
+        }
+    }
+
+    @Test
+    fun checksSpaceForAllRemainingComponentsBeforeSpendingData() = runBlocking {
+        val fixture = fixtureModel()
+        val model = fixture.copy(files = fixture.files + fixture.files.single().copy(name = "second.onnx"))
+        val block = 4096L
+        var space = block
+        withServer(
+            listOf(model),
+            Response("model"),
+            Response("del", contentRange = "bytes 2-4/5", requestedRange = "bytes=2-"),
+            usableSpace = { space },
+        ) { repository, calls ->
+            val saved = repository.directory(model).apply { mkdirs() }.resolve("second.onnx.part")
+            saved.writeText("mo")
+            val error = assertFailsWith<InsufficientModelStorage> { repository.download(model) { _, _ -> } }
+            assertEquals(block, error.missingBytes)
+            assertEquals(0, calls.get(), "The first file and install marker each need a block")
+            assertEquals("mo", saved.readText())
+            assertFalse(repository.isInstalled(model))
+            space = 2 * block
+            val progress = mutableListOf<Long>()
+            val midTransfer = assertFailsWith<InsufficientModelStorage> {
+                repository.download(model) { bytes, _ ->
+                    progress += bytes
+                    if (bytes == 7L) space = 0L
+                }
+            }
+            assertEquals(block, midTransfer.missingBytes)
+            assertEquals(1, calls.get())
+            assertEquals(7L, repository.partialDownloadBytes(model))
+            space = block
+            repository.download(model) { bytes, _ -> progress += bytes }
+            assertEquals(2, calls.get())
+            assertEquals(2L, progress.first())
+            assertEquals(10L, progress.last())
+            assertTrue(progress.zipWithNext().all { (previous, next) -> previous <= next })
+            assertTrue(repository.verify(model))
         }
     }
 
@@ -278,7 +358,10 @@ class ModelRepositoryTest {
                 }
             }
         }
-        val repository = ModelRepository(root, listOf(model), { SpeakConfig() }, fileVersion = { null }) { connection }
+        val repository = ModelRepository(root, listOf(model), { SpeakConfig() }, fileVersion = { null },
+            storageBlockSize = { 4096L }) { connection }
+        val saved = repository.directory(model).apply { mkdirs() }.resolve("model.onnx.part")
+        saved.writeText("mo")
         val job = launch(Dispatchers.Default) { repository.download(model) { _, _ -> } }
         try {
             assertTrue(reading.await(5, TimeUnit.SECONDS))
@@ -293,6 +376,7 @@ class ModelRepositoryTest {
             withTimeout(5_000) { job.join() }
             assertEquals(1, disconnectCalls.get())
             assertFalse(repository.isInstalled(model))
+            assertEquals("mo", saved.readText())
             repository.delete(model)
         } finally {
             releaseRead.countDown()
@@ -352,6 +436,7 @@ class ModelRepositoryTest {
     private suspend fun withServer(
         models: List<ModelSpec>,
         vararg responses: Response,
+        usableSpace: (File) -> Long = File::getUsableSpace,
         block: suspend (ModelRepository, AtomicInteger) -> Unit,
     ) {
         val root = Files.createTempDirectory("model-repository").toFile()
@@ -378,7 +463,8 @@ class ModelRepositoryTest {
             }
         }
         val calls = AtomicInteger()
-        val repository = ModelRepository(root, models, { SpeakConfig() }, fileVersion = { null }) {
+        val repository = ModelRepository(root, models, { SpeakConfig() }, fileVersion = { null },
+            usableSpace = usableSpace, storageBlockSize = { 4096L }) {
             check(calls.incrementAndGet() <= responses.size) { "Unexpected duplicate asset download" }
             URL("http://127.0.0.1:${server.localPort}/model").openConnection() as HttpURLConnection
         }

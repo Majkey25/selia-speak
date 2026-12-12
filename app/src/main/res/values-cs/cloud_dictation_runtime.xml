@@ -5,6 +5,7 @@
     <string name="cloud_recording_hidden">Nic se neodeslalo. Do minuty otevřete klávesnici a klepněte na Dokončit.</string>
     <string name="cloud_transcription_failed">Cloudový přepis selhal. Zkontrolujte připojení a nastavení poskytovatele.</string>
     <string name="cloud_cleanup_failed">Cloudová úprava textu selhala. Původní přepis můžete zkopírovat.</string>
+    <string name="cloud_cleanup_rate_limit_offer">Dosáhli jste limitu cloudové služby. Klepněte na Použít původní přepis a přepis se vloží.</string>
     <string name="cloud_rate_limited">Dosáhli jste limitu cloudové služby. Zkuste to později nebo diktujte v zařízení.</string>
     <string name="cloud_recover_title">Cloudový přepis není dostupný</string>
     <string name="cloud_recover_rate_limit_title">Dosažen limit cloudové služby</string>

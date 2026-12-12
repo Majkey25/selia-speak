@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +53,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import java.text.Collator
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,12 +72,12 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
     val context = LocalContext.current
     val store = remember(context) { CloudSettings(context) }
     val scope = rememberCoroutineScope()
-    var version by remember { mutableIntStateOf(0) }
+    var version by retain { mutableIntStateOf(0) }
     var rows by remember { mutableStateOf<Map<CloudTask, CloudSettings.Metadata>>(emptyMap()) }
-    var editing by remember { mutableStateOf<Pair<CloudTask, CloudSettings.Metadata>?>(null) }
+    var editing by retain { mutableStateOf<Pair<CloudTask, CloudSettings.Metadata>?>(null) }
     var removing by remember { mutableStateOf<Pair<CloudTask, String>?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
+    var busy by retain { mutableStateOf(false) }
+    var error by retain { mutableStateOf(false) }
     LaunchedEffect(store, version, cloudRevision) {
         try {
             rows = withContext(Dispatchers.IO) {
@@ -91,15 +93,21 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
         if (busy) return
         busy = true
         error = false
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var committed = false
             try {
-                withContext(Dispatchers.IO) { change() }
-                editing = null
+                withContext(Dispatchers.IO) {
+                    change()
+                    committed = true
+                }
             } catch (e: CancellationException) {
+                if (!committed) error = true
                 throw e
             } catch (_: Exception) {
                 error = true
             } finally {
+                // Recreation may cancel the return to Main after the atomic write succeeded.
+                if (committed) editing = null
                 removing = null
                 version++
                 busy = false
@@ -111,7 +119,14 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
         val entry = rows[task] ?: continue
         HorizontalDivider()
         Text(stringResource(task.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        Text(stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled))
+        if (entry.unreadable) {
+            CloudWarning(stringResource(R.string.cloud_unreadable))
+            OutlinedButton(onClick = { error = false; version++ }, enabled = !busy) {
+                CloudActionLabel(R.string.cloud_retry_read, task)
+            }
+        } else {
+            Text(stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled))
+        }
         entry.profile?.let { profile ->
             Text(profile.baseUrl)
             Text(profile.model)
@@ -127,16 +142,24 @@ internal fun CloudSettingsScreen(cloudRevision: Int, openUrl: (String) -> Unit) 
                 CloudActionLabel(R.string.cloud_turn_off, task)
             }
         }
-        OutlinedButton(onClick = { error = false; editing = task to entry }, enabled = !busy) {
+        if (!entry.unreadable) OutlinedButton(onClick = { error = false; editing = task to entry }, enabled = !busy) {
             CloudActionLabel(R.string.cloud_configure, task)
         }
-        if (entry.profile != null || entry.hasKey) TextButton(onClick = { error = false; removing = task to entry.profile?.revision.orEmpty() }, enabled = !busy) {
+        if (entry.profile != null || entry.hasKey || entry.unreadable) TextButton(onClick = { error = false; removing = task to entry.profile?.revision.orEmpty() }, enabled = !busy) {
             CloudActionLabel(R.string.cloud_remove, task)
         }
     }
     if (error && editing == null && removing == null) CloudWarning(stringResource(R.string.cloud_storage_error))
     editing?.let { (task, entry) ->
-        CloudProfileDialog(task, entry, busy, changed = !busy && rows[task] != entry, failed = error, openUrl,
+        val current = rows[task]
+        val changed = !busy && current?.unreadable == false && current != entry
+        val warning = when {
+            current?.unreadable == true -> stringResource(R.string.cloud_unreadable)
+            changed -> stringResource(R.string.cloud_settings_changed)
+            error -> stringResource(R.string.cloud_save_failed, stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled))
+            else -> null
+        }
+        CloudProfileDialog(task, entry, busy, canSave = current == entry, warning, openUrl,
             onDismiss = {
                 if (!busy) {
                     editing = null
@@ -171,23 +194,24 @@ private fun CloudActionLabel(@StringRes action: Int, task: CloudTask) {
 
 @Composable
 private fun CloudProfileDialog(
-    task: CloudTask, entry: CloudSettings.Metadata, busy: Boolean, changed: Boolean, failed: Boolean,
+    task: CloudTask, entry: CloudSettings.Metadata, busy: Boolean, canSave: Boolean, warning: String?,
     openUrl: (String) -> Unit, onDismiss: () -> Unit, onSave: (CloudProfile, String?) -> Unit,
 ) {
     val providers = remember(task) { cloudProviders.filter { if (task == CloudTask.TRANSCRIPTION) it.supportsTranscription else it.supportsCleanup } }
     val saved = entry.profile
     val locale = LocalConfiguration.current.locales[0]
-    var provider by remember { mutableStateOf(providers.firstOrNull { it.id == saved?.providerId } ?: providers.first()) }
-    var url by remember { mutableStateOf(saved?.baseUrl ?: provider.baseUrl) }
-    var model by remember { mutableStateOf(saved?.model.orEmpty()) }
-    var key by remember { mutableStateOf("") }
-    var enabled by remember { mutableStateOf(entry.active) }
-    var askBeforeSending by remember { mutableStateOf(saved?.askBeforeSending ?: true) }
-    var shareLanguage by remember { mutableStateOf(saved?.shareLanguage ?: false) }
-    var targetLanguage by remember { mutableStateOf(saved?.targetLanguage) }
+    // Keep the draft in memory during recreation. It must never enter saved instance state.
+    var provider by retain { mutableStateOf(providers.firstOrNull { it.id == saved?.providerId } ?: providers.first()) }
+    var url by retain { mutableStateOf(saved?.baseUrl ?: provider.baseUrl) }
+    var model by retain { mutableStateOf(saved?.model.orEmpty()) }
+    var key by retain { mutableStateOf("") }
+    var enabled by retain { mutableStateOf(entry.active) }
+    var askBeforeSending by retain { mutableStateOf(saved?.askBeforeSending ?: true) }
+    var shareLanguage by retain { mutableStateOf(saved?.shareLanguage ?: false) }
+    var targetLanguage by retain { mutableStateOf(saved?.targetLanguage) }
     var menu by remember { mutableStateOf(false) }
-    var urlEdited by remember(provider) { mutableStateOf(false) }
-    var modelEdited by remember(provider) { mutableStateOf(false) }
+    var urlEdited by retain(provider) { mutableStateOf(false) }
+    var modelEdited by retain(provider) { mutableStateOf(false) }
     val urlError = if (urlEdited && !remember(url) { validCloudEndpoint(url.trim()) })
         stringResource(R.string.cloud_invalid_url) else null
     val modelError = if (modelEdited && !validCloudModel(model.trim()))
@@ -212,10 +236,9 @@ private fun CloudProfileDialog(
             val scroll = rememberScrollState()
             val focus = LocalFocusManager.current
             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (changed || failed) {
-                    CloudWarning(if (changed) stringResource(R.string.cloud_settings_changed) else
-                        stringResource(R.string.cloud_save_failed, stringResource(if (entry.active) R.string.cloud_enabled else R.string.cloud_disabled)))
-                    LaunchedEffect(changed) {
+                if (warning != null) {
+                    CloudWarning(warning)
+                    LaunchedEffect(warning) {
                         focus.clearFocus()
                         scroll.scrollTo(0)
                     }
@@ -308,7 +331,7 @@ private fun CloudProfileDialog(
             }
         },
         confirmButton = { TextButton(onClick = { profile?.let { onSave(it, key.takeIf(String::isNotEmpty)) } },
-            enabled = !busy && !changed && keyError == null && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
+            enabled = !busy && canSave && keyError == null && profile != null && (!enabled || canEnable)) { Text(stringResource(R.string.cloud_save)) } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel)) } })
 }
 

@@ -112,6 +112,7 @@
     <string name="correction_cue_example">Oprava diktátu</string>
     <string name="correction_cue_help">Povel vyslovte jako samostatnou větu a pak zopakujte celou opravenou větu. Po zastavení klepněte na Použít zkrácenou úpravu. Tím nahradíte větu před povelem. Prázdná fráze povel vypne.</string>
     <string name="correction_cue_invalid">Zadejte slova nebo čísla oddělená mezerami, nejvýše %1$d znaků.</string>
+    <string name="correction_cue_too_long">Změna byla příliš dlouhá. Upravte frázi tak, aby měla nejvýše %1$d znaků.</string>
     <string name="correction_cue_save">Uložit</string>
     <string name="semantic_large_stream_after_stop">Na tomto zařízení proběhne úprava modelem %1$s u nahrávek pořízených s modelem Orukeet, Nemotron nebo Parakeet Unified až po zastavení. Průběžný náhled zobrazuje původní přepis.</string>
     <string name="semantic_small_limit">Tento menší model může ponechat text, který chcete zahodit. Pro hlasové opravy použijte Gemma 4 E2B.</string>
@@ -211,6 +212,7 @@
     <string name="download_model">Stáhnout</string>
     <string name="model_source">Zdroj modelu a licence</string>
     <string name="download_error">Model %1$s se nepodařilo stáhnout. Zkontrolujte připojení a volné místo a zkuste to znovu.</string>
+    <string name="download_storage_error">Pro stažení modelu %1$s uvolněte alespoň %2$d MB a zkuste to znovu.</string>
     <string name="remove_error">Model nelze odstranit. Přestaňte ho používat a po dokončení diktování to zkuste znovu.</string>
     <string name="choose_language">Vybrat jazyk</string>
     <string name="search_languages">Hledat jazyk</string>
@@ -261,6 +263,7 @@
     <string name="copy_result_message">Výsledek nebyl vložen. Kopírování ho předá systémové schránce. Tento náhled se za minutu zavře.</string>
     <string name="copy_partial_result_message">Konečný přepis není k dispozici. Zobrazenou část můžete zkopírovat do systémové schránky. Tento náhled se za minutu zavře.</string>
     <string name="copy_result">Kopírovat</string>
+    <string name="copy_failed">Text se nepodařilo zkopírovat. Zkuste to znovu.</string>
     <string name="copy_edited_result">Kopírovat úpravu</string>
     <string name="copy_original_transcript">Kopírovat původní</string>
     <string name="dictation_processing">Diktát se ještě zpracovává.</string>

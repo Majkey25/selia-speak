@@ -120,8 +120,9 @@ internal class CloudSettings(context: Context) {
     private val directory = context.applicationContext.noBackupFilesDir
     private class Entry(val profile: CloudProfile, val key: String)
 
-    data class Metadata(val profile: CloudProfile?, val hasKey: Boolean) {
+    data class Metadata(val profile: CloudProfile?, val hasKey: Boolean, val unreadable: Boolean = false) {
         val active get() = profile?.enabled == true && hasKey
+        val activeProfile get() = profile?.takeIf { active }
     }
     private val cache = mutableMapOf<CloudTask, Metadata>()
     private var observedGeneration = -1L
@@ -132,14 +133,19 @@ internal class CloudSettings(context: Context) {
             observedGeneration = generation
         }
         cache.getOrPut(task) {
-            val entry = readAvailable(task)
+            val entry = try {
+                read(task)
+            } catch (_: Exception) {
+                // A temporary storage failure must not disable a task for the service lifetime.
+                return@synchronized Metadata(null, hasKey = false, unreadable = true)
+            }
             Metadata(entry?.profile, !entry?.key.isNullOrEmpty())
         }
     }
 
     fun profile(task: CloudTask): CloudProfile? = metadata(task).profile
 
-    fun active(task: CloudTask): CloudProfile? = metadata(task).run { if (active) profile else null }
+    fun active(task: CloudTask): CloudProfile? = metadata(task).activeProfile
 
     fun hasKey(task: CloudTask): Boolean = metadata(task).hasKey
 
@@ -156,7 +162,12 @@ internal class CloudSettings(context: Context) {
 
     fun save(task: CloudTask, profile: CloudProfile, replacementKey: String?, expectedRevision: String? = null) {
         synchronized(lock) {
-            val prior = readAvailable(task)
+            val prior = try {
+                read(task)
+            } catch (_: Exception) {
+                generation++
+                throw CloudRequestException()
+            }
             verifyRevision(prior, expectedRevision)
             write(task, profile, replacementKey, prior)
             activeRequests.remove(task)?.forEach { cancel -> cancel() }
@@ -165,7 +176,10 @@ internal class CloudSettings(context: Context) {
     }
 
     private fun verifyRevision(entry: Entry?, expected: String?) {
-        if (expected != null && expected != entry?.profile?.revision.orEmpty()) throw CloudRequestException()
+        if (expected != null && expected != entry?.profile?.revision.orEmpty()) {
+            generation++
+            throw CloudRequestException()
+        }
     }
 
     private fun write(task: CloudTask, profile: CloudProfile, replacementKey: String?, prior: Entry?) {
@@ -228,7 +242,13 @@ internal class CloudSettings(context: Context) {
     private fun readAvailable(task: CloudTask): Entry? = try { read(task) } catch (_: Exception) { null }
 
     private fun read(task: CloudTask): Entry? {
-        val input = try { file(task).openRead() } catch (_: FileNotFoundException) { return null }
+        val file = file(task)
+        val input = try {
+            file.openRead()
+        } catch (error: FileNotFoundException) {
+            if (file.baseFile.exists()) throw error
+            return null
+        }
         val data = DataInputStream(input).use {
             val iv = ByteArray(12).also(it::readFully)
             val size = it.readInt()

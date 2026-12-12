@@ -64,9 +64,21 @@ class CloudSettingsInstrumentedTest {
             val optedIn = requireNotNull(CloudSettings(context).active(text))
             assertFalse(optedIn.askBeforeSending)
             assertTrue(optedIn.shareLanguage)
-            File(directory, "cloud-CLEANUP.bin").writeBytes(encrypted)
+            val savedText = File(directory, "cloud-CLEANUP.bin")
+            val originalText = savedText.readBytes()
+            savedText.writeBytes(encrypted)
             assertThrows(CloudRequestException::class.java) { reader.authorizedKey(text, optedIn) }
-            assertNull(CloudSettings(context).profile(text))
+            val recovery = CloudSettings(context)
+            assertNull(recovery.profile(text))
+            assertTrue(recovery.metadata(text).unreadable)
+            assertThrows(CloudRequestException::class.java) {
+                store.save(text, profile, "replacement", expectedRevision = "")
+            }
+            assertArrayEquals(encrypted, savedText.readBytes())
+            assertNull(recovery.active(text))
+            savedText.writeBytes(originalText)
+            assertThrows(CloudRequestException::class.java) { store.remove(text, expectedRevision = "") }
+            assertEquals(optedIn, recovery.active(text))
             store.save(audio, changed.copy(enabled = false), null)
             assertNull(reader.active(audio))
             assertFalse(reader.hasKey(audio))

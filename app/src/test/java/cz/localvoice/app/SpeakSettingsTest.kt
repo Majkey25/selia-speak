@@ -148,12 +148,27 @@ class SpeakSettingsTest {
             "Oprava diktátu. Pošli jednu kopii.",
             "Pošli dvě kopie. Oprava diktátu.",
             "Pošli dvě kopie. Oprava diktátu. Pošli jednu kopii. Oprava diktátu. Pošli tři kopie.",
+            "Pošli dvě kopie. Oprava diktátu. Oprava diktátu, pošli jednu kopii.",
+            "Pošli dvě kopie. Oprava diktátu, prosím. Oprava diktátu. Pošli jednu kopii.",
         )
         inputs.forEach { assertNull(SpokenCorrectionCue.proposal(it, cue), it) }
         assertNull(SpokenCorrectionCue.proposal("Pošli dvě kopie. Oprava diktátu. Pošli jednu kopii.", null))
         assertTrue(SpokenCorrectionCue.occursIn("Citoval jsem „OPRAVA DIKTÁTU“.", cue))
         assertFalse(SpokenCorrectionCue.occursIn("This is incorrect.", "correct"))
         assertFalse(SpokenCorrectionCue.occursIn("Je to cafe\u0301.", "cafe"))
+    }
+
+    @Test fun correctionCueMatchesEquivalentAccentsWithoutRewritingTheRestOfTheTranscript() {
+        val cue = "Oprava diktátu"
+        val decomposed = "OPRAVA DIKTA\u0301TU"
+        val opening = "Oprava diktátů počká.\nC\u030Císlo je 17. "
+        val restatement = "Termín je ve str\u030Cedu."
+        for ((configured, spoken) in listOf(cue to decomposed, decomposed to cue)) {
+            val text = opening + "Termín je v úterý. " + spoken + ". " + restatement
+            assertTrue(SpokenCorrectionCue.occursIn(text, configured))
+            assertEquals(opening + restatement, SpokenCorrectionCue.proposal(text, configured))
+        }
+        assertFalse(SpokenCorrectionCue.occursIn("Oprava diktatu.", cue))
     }
 
     @Test fun recoveredPreviewDoesNotBypassTheFinalLanguageCheckOnShortSpeech() = runBlocking<Unit> {

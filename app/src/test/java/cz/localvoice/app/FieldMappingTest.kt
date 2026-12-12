@@ -155,6 +155,39 @@ class FieldMappingTest {
         assertEquals("Before Hello", node.text.toString())
     }
 
+    @Test fun anEmptySnapshotWithACaretInUnreportedTextCannotReplaceTheDocument() {
+        val service = VoiceAccessibilityService()
+        val node = editableNode()
+        shadowOf(node).setRefreshReturnValue(true)
+        var actions = 0
+        shadowOf(node).setOnPerformActionListener { _, _ -> actions++; false }
+        for (missing in listOf(null, "")) {
+            node.text = missing
+            for ((start, end) in listOf(4 to 4, 0 to 4, 4 to -1)) {
+                node.setTextSelection(start, end)
+                assertFalse(service.setField(node, "Hello", 5, 5, emptySet()))
+            }
+        }
+        assertEquals(0, actions, "An inaccessible document must not be overwritten as an empty editor")
+        node.setTextSelection(-1, -1)
+        assertEquals(0, with(service) { node.toFacts(emptySet())?.selectionStart })
+    }
+
+    @Test fun dictationDoesNotSplitEmojiAtEitherEndOfASelection() {
+        val service = VoiceAccessibilityService()
+        val node = editableNode().apply { text = "A🙂B" }
+        fun replacement(start: Int, end: Int): TextEditResult? {
+            node.setTextSelection(start, end)
+            val facts = with(service) { assertNotNull(node.toFacts(emptySet())) }
+            return FieldDraft(FieldSnapshot.from(facts)).replacement("x", facts, final = true)
+        }
+        assertNull(replacement(2, 2))
+        assertNull(replacement(1, 2))
+        assertNull(replacement(3, 2))
+        assertEquals("AxB", replacement(1, 3)?.text)
+        assertEquals("A🙂xB", replacement(3, 3)?.text)
+    }
+
     @Test fun delayedEditorWritesWaitForTheOriginalOrRequestedStateAndSetTheCursorOnce() {
         val service = VoiceAccessibilityService()
         val node = editableNode().apply {

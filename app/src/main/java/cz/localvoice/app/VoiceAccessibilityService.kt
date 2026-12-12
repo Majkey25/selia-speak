@@ -851,7 +851,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                 if (measure) Log.i("SeliaSpeakQA", "routed_cleanup stage=edit_failed error=${error.javaClass.simpleName} " +
                     "can_insert_original=$canOffer")
                 if (!canOffer) throw error
-                toast(getString(R.string.dictation_cleanup_original_offer))
+                val offer = if (error is CloudRequestException && error.rateLimited) {
+                    R.string.cloud_cleanup_rate_limit_offer
+                } else R.string.dictation_cleanup_original_offer
+                toast(getString(offer))
                 if (withTimeoutOrNull(dictationActionTimeoutMillis()) { keepOriginal.await() } == null) throw error
             }
             return originalTranscript()
@@ -2219,7 +2222,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
         val replacement = when (raw) {
             is OriginalTranscriptRecovery.Copy -> {
-                copy(raw.transcript)
+                if (!copy(raw.transcript)) return
                 undo = saved.copy(raw = null)
                 hideRawBubble()
                 return
@@ -2276,8 +2279,11 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     internal fun AccessibilityNodeInfo.toFacts(excluded: Set<String>): FieldFacts? {
         val metadata = fieldMetadata(excluded) ?: return null
-        val value = if (isShowingHintText) "" else text ?: ""
+        val hint = isShowingHintText
+        val value = if (hint) "" else text ?: ""
         if (value.length > MAX_ACCESSIBILITY_TEXT_CHARS) return null
+        // A nonzero caret in an apparently empty field means the full text is unavailable.
+        if (!hint && value.isEmpty() && (textSelectionStart > 0 || textSelectionEnd > 0)) return null
         val mayBeClipped = value.length > MAX_FIELD_CHARS
         // Compose text fields can report no caret at all, even after a write. Dictation appends to their end.
         // An unknown caret in any other non-empty field still blocks dictation.
@@ -2292,12 +2298,16 @@ class VoiceAccessibilityService : AccessibilityService() {
             text = value.toString(),
             selectionStart = minOf(anchor, focus),
             selectionEnd = maxOf(anchor, focus),
-            copyOnly = metadata.copyOnly || mayBeClipped || value is Spanned && value.hasDocumentSpans(
-                metadata.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
-                    extras.containsKey("AccessibilityNodeInfo.chromeRole"),
-            ),
+            copyOnly = metadata.copyOnly || mayBeClipped || value.splitsSurrogatePair(anchor) ||
+                value.splitsSurrogatePair(focus) || value is Spanned && value.hasDocumentSpans(
+                    metadata.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+                        extras.containsKey("AccessibilityNodeInfo.chromeRole"),
+                ),
         )
     }
+
+    private fun CharSequence.splitsSurrogatePair(index: Int): Boolean =
+        index in 1 until length && Character.isSurrogatePair(this[index - 1], this[index])
 
     private fun Spanned.hasDocumentSpans(typedChromiumInput: Boolean): Boolean = getSpans(0, length, Any::class.java).any { span ->
         val start = getSpanStart(span)
@@ -2736,11 +2746,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             .setTitle(R.string.copy_result_title)
             .setMessage(getString(message) + "\n\n" + text)
             .setIcon(R.drawable.ic_copy)
-            .setPositiveButton(if (original == null) R.string.copy_result else R.string.copy_edited_result) { _, _ -> copy(text) }
+            .setPositiveButton(if (original == null) R.string.copy_result else R.string.copy_edited_result, null)
             .setNegativeButton(android.R.string.cancel, null)
             .apply {
                 if (original != null) {
-                    setNeutralButton(R.string.copy_original_transcript) { _, _ -> copy(original) }
+                    setNeutralButton(R.string.copy_original_transcript, null)
                 }
             }
             .create()
@@ -2757,6 +2767,14 @@ class VoiceAccessibilityService : AccessibilityService() {
             addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         dialog.show()
+        // A refused clipboard write must leave the result available until the original timeout.
+        fun bindCopy(button: Int, value: String) {
+            dialog.getButton(button).setOnClickListener {
+                if (copyDialog === dialog && dialog.isShowing && copy(value)) dialog.dismiss()
+            }
+        }
+        bindCopy(AlertDialog.BUTTON_POSITIVE, text)
+        if (original != null) bindCopy(AlertDialog.BUTTON_NEUTRAL, original)
         copyHideJob = scope.launch {
             delay(COPY_PREVIEW_TIMEOUT_MS)
             dialog.dismiss()
@@ -2770,14 +2788,19 @@ class VoiceAccessibilityService : AccessibilityService() {
         copyDialog = null
     }
 
-    private fun copy(text: String) {
-        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+    private fun copy(text: String): Boolean {
         val clip = ClipData.newPlainText(getString(R.string.app_name), text).apply {
             description.extras = PersistableBundle().apply {
                 putBoolean("android.content.extra.IS_SENSITIVE", true)
             }
         }
-        clipboard.setPrimaryClip(clip)
+        return try {
+            checkNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+            true
+        } catch (_: RuntimeException) {
+            toast(getString(R.string.copy_failed))
+            false
+        }
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

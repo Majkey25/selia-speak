@@ -19,6 +19,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import okio.Buffer
 import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
 import org.junit.After
@@ -148,6 +149,27 @@ class CloudDictationTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test(timeout = 10000) fun geminiRejectsDamagedBinaryFramesAndKeepsSplitUnicode() = runBlocking {
+        liveReply { socket, input ->
+            if (input.has("activityEnd")) {
+                socket.send("""{"serverContent":{"turnComplete":true}}""")
+                socket.send(Buffer().writeUtf8("""{"serverContent":{"inputTranscription":{"text":"A""")
+                    .writeByte(0xc3).writeUtf8(""" B","finished":true}}}""").readByteString())
+            }
+        }
+        val target = liveProfile(GeminiLiveModel.TRANSCRIPTION)
+        assertThrows(CloudRequestException::class.java) {
+            runBlocking { client.transcribe(target, floatArrayOf(.3f), 0..0) }
+        }
+        liveReply { socket, input ->
+            if (input.has("activityEnd")) {
+                socket.send("""{"serverContent":{"turnComplete":true,"inputTranscription":{"text":"A\ud83d"}}}""")
+                socket.send("""{"serverContent":{"inputTranscription":{"text":"\ude00 B","finished":true}}}""")
+            }
+        }
+        assertEquals("A😀 B", client.transcribe(target, floatArrayOf(.3f), 0..0))
+    }
+
     @Test(timeout = 10000) fun geminiReportsAnHttpRateLimitWithoutResendingTheRecording() {
         for ((index, model) in GeminiLiveModel.entries.withIndex()) {
             server.enqueue(MockResponse.Builder().code(429).setHeader("Retry-After", "0")
@@ -164,6 +186,40 @@ class CloudDictationTest {
             assertEquals(index + 1, server.requestCount)
             assertEquals(0L, requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).bodySize)
         }
+    }
+
+    @Test fun httpRateLimitsKeepTheSafeRecoveryReasonForBothTasks() {
+        for ((index, task) in CloudTask.entries.withIndex()) {
+            server.enqueue(MockResponse.Builder().code(429).setHeader("Retry-After", "0")
+                .body("private-quota-detail").build())
+            val error = assertThrows(CloudRequestException::class.java) {
+                runBlocking {
+                    when (task) {
+                        CloudTask.TRANSCRIPTION -> client.transcribe(profile, floatArrayOf(.3f), 0..0)
+                        CloudTask.CLEANUP -> client.clean(profile, "hello", null)
+                    }
+                }
+            }
+            assertTrue(error.rateLimited)
+            assertNull(error.cause)
+            assertFalse(error.message.orEmpty().contains("private-quota-detail"))
+            assertEquals(index + 1, server.requestCount)
+        }
+    }
+
+    @Test fun malformedAudioResponsesDoNotBecomeEditorText() {
+        val broken = Buffer().writeUtf8("{\"text\":\"A").writeByte(0xc3).writeUtf8(" B\"}")
+        server.enqueue(MockResponse.Builder().body(broken).build())
+        val error = assertThrows(CloudRequestException::class.java) {
+            runBlocking { client.transcribe(profile, floatArrayOf(.3f), 0..0) }
+        }
+        assertNull(error.cause)
+        reply("""{"text":"Partial transcript","error":{"message":"private-error"}}""")
+        assertThrows(CloudRequestException::class.java) {
+            runBlocking { client.transcribe(profile, floatArrayOf(.3f), 0..0) }
+        }
+        reply("""{"text":"Příliš \ud83d\ude00","error":null}""")
+        assertEquals("Příliš 😀", runBlocking { client.transcribe(profile, floatArrayOf(.3f), 0..0) })
     }
 
     @Test(timeout = 10000) fun revokingGeminiBeforeSetupCompletesSendsNoAudio() = runBlocking {
@@ -219,7 +275,12 @@ class CloudDictationTest {
         assertEquals(messages.getJSONObject(0).getString("content") + " Expected language code: cs.",
             shared.getJSONObject(0).getString("content"))
         assertEquals(transcript, shared.getJSONObject(1).getString("content"))
-        for (invalid in listOf(response.replace("stop", "length"), response + " trailing")) {
+        for (invalid in listOf(
+            response.replace("stop", "length"),
+            response + " trailing",
+            response.replace("Ahoj!", "Broken \\ud83d"),
+            response.replace("{\"choices\"", "{\"error\":{\"message\":\"private-error\"},\"choices\""),
+        )) {
             reply(invalid)
             assertThrows(CloudRequestException::class.java) { runBlocking { client.clean(profile, transcript, null) } }
         }

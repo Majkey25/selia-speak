@@ -112,14 +112,16 @@ internal class CloudDictation(
                 try {
                     authorizedKey(task, profile, cancel)
                     val result = call.execute().use { response ->
-                        check(response.isSuccessful)
+                        if (!response.isSuccessful) throw CloudRequestException(rateLimited = response.code == 429)
                         val source = response.body.source()
                         check(!source.request(MAX_RESPONSE_BYTES + 1))
-                        val envelope = parseCloudResponse(source.readUtf8())
-                        extract(envelope)?.trim()
-                            ?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT } ?: throw CloudRequestException()
+                        val envelope = parseCloudResponse(source.readByteArray().decodeToString(throwOnInvalidSequence = true))
+                        check(envelope["error"]?.isJsonNull != false)
+                        extract(envelope)?.validatedCloudText() ?: throw CloudRequestException()
                     }
                     continuation.resume(result)
+                } catch (error: CloudRequestException) {
+                    continuation.resumeWithException(error)
                 } catch (_: Exception) {
                     continuation.resumeWithException(CloudRequestException())
                 } finally {
@@ -128,6 +130,8 @@ internal class CloudDictation(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: CloudRequestException) {
+            throw error
         } catch (_: Exception) {
             throw CloudRequestException()
         }
@@ -160,6 +164,11 @@ internal class CloudDictation(
 }
 
 internal fun Float.cloudPcm16(): Int = (coerceIn(-1f, 1f) * 32768f).toInt().coerceIn(-32768, 32767)
+
+internal fun String.validatedCloudText(): String = trim().also {
+    // Even valid UTF-8 JSON can contain a lone escaped surrogate.
+    check(it.isNotEmpty() && it.length <= LocalRecognizer.MAX_TRANSCRIPT_CHARS && Charsets.UTF_8.newEncoder().canEncode(it))
+}
 
 internal fun parseCloudResponse(json: String): JsonObject = JsonReader(StringReader(json)).use { reader ->
     reader.strictness = Strictness.STRICT
