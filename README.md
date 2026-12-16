@@ -71,6 +71,23 @@ Copy requires an explicit action and shares text with the system clipboard.
 
 [Privacy, terms, and deletion](https://majkey25.github.io/selia-speak/).
 
+## When a preview stops changing
+
+With a streaming model, start dictation in an ordinary text field. Each update belongs to the text inserted during that recording. Moving the cursor or switching fields can end the update sequence.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Listening
+    Listening --> Preview : Streaming result
+    Preview --> Preview : Replace the same span
+    Preview --> Stopped : Field or cursor changes
+    Preview --> Final : Finish with a valid target
+    Stopped --> [*]
+    Final --> [*]
+```
+
+Return to the intended field and check the existing text before dictating again. [FieldDraft](app/src/main/java/cz/localvoice/app/FieldDraft.kt) tracks the draft and [FieldTarget](app/src/main/java/cz/localvoice/app/FieldTarget.kt) defines the target checks. See [QA](docs/QA.md) for the limits of device verification.
+
 ## Build and verify
 
 Use JDK 17, Android SDK 37, and the repository's Gradle wrapper:
