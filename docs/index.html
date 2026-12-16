@@ -3,58 +3,174 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Selia Speak privacy, local processing, deletion and software terms.">
-  <title>Selia Speak | Privacy and terms</title>
+  <meta name="description" content="How Selia Speak handles dictation, reading aloud, model downloads, optional providers and data deletion.">
+  <title>Selia Speak | Privacy policy and terms</title>
   <style>
     :root { color-scheme: light; --ink: #16243c; --canvas: #f4f7fb; --blue: #245bdb; }
     body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem; font: 1.05rem/1.65 system-ui, sans-serif; color: var(--ink); background: var(--canvas); overflow-wrap: anywhere; }
     a { color: var(--blue); } a:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
-    h1, h2 { line-height: 1.25; } nav { display: flex; flex-wrap: wrap; gap: 1rem; } li { margin-bottom: .6rem; }
+    h1, h2, h3 { line-height: 1.25; } nav { display: flex; flex-wrap: wrap; gap: .5rem 1rem; } li { margin-bottom: .6rem; }
     header { border-bottom: 3px solid var(--blue); padding-bottom: 1rem; } section { margin-top: 2rem; }
   </style>
 </head>
 <body>
-<header><h1>Selia Speak</h1><p>Privacy policy and terms | Updated 12 November 2026</p>
-<nav aria-label="Legal sections"><a href="#privacy">Privacy</a><a href="#delete">Delete data</a><a href="#terms">Terms</a><a href="#licenses">Licenses</a></nav></header>
+<header>
+  <h1>Selia Speak</h1>
+  <p>Privacy policy and terms | Updated <time datetime="2026-12-16">16 December 2026</time></p>
+  <nav aria-label="Legal sections">
+    <a href="#privacy">Privacy</a>
+    <a href="#reader">Read aloud</a>
+    <a href="#cloud">Cloud providers</a>
+    <a href="#delete">Delete data</a>
+    <a href="#terms">Terms</a>
+    <a href="#licenses">Licenses</a>
+  </nav>
+</header>
 <main>
-<section id="privacy"><h2>Privacy policy</h2>
-<p>Selia Speak, Android package <code>com.majkeylab.seliaspeak</code>, is published by Matěj Teplý, developer name Majkey. Contact: <a href="mailto:majkeylab@gmail.com">majkeylab@gmail.com</a>.</p>
-<p>The app has no account, advertising, analytics SDK or developer-operated cloud service. Speech recognition, optional language detection and optional text editing run on your phone using downloaded models. The app records only after you start dictation.</p>
-<ul>
-<li><strong>Accessibility:</strong> after your in-app agreement and Android permission, the app detects the keyboard and reads the active editable field, selection and window information. It uses these to show the microphone and insert or update your dictation. Fields reported as passwords, numeric or phone inputs are excluded. Some text editors omit their input type; these are supported when they expose an editable text control and text replacement. The app cannot infer an unreported numeric type. Password flags still block access. Field text stays on the phone. Changes made outside the current dictation stop further automatic insertion.</li>
-<li><strong>Audio and text:</strong> recording and recognition results are held in memory for processing, with a maximum recording duration of 15 minutes. The app does not save a dictation history or audio recordings. A short-lived Undo keeps the preceding field text in memory. Optional local editing processes the current dictation, not arbitrary earlier text from other apps.</li>
-<li><strong>Stored data:</strong> downloaded models, model choices, language routes, microphone position, onboarding and accessibility-consent settings remain in private app storage until you remove them or clear app data. App data is excluded from Android backup.</li>
-<li><strong>Downloads:</strong> model files are downloaded from Hugging Face over HTTPS and checked against pinned sizes and SHA-256 hashes. Hugging Face and its delivery providers receive your IP address and normal download request information. Dictation and field text are not uploaded. See <a href="https://huggingface.co/privacy">Hugging Face privacy</a>.</li>
-<li><strong>Clipboard:</strong> the app copies a result only when you choose Copy. It marks copied text as sensitive where Android supports that flag. Your system and other apps control clipboard retention and access.</li>
-</ul>
-<p>Text inserted or copied into another app becomes subject to that app's handling. Only process recordings and text you are entitled to use.</p>
+<section id="privacy">
+  <h2>Privacy policy</h2>
+  <p>Matěj Teplý, developer name Majkey, publishes Selia Speak for Android
+    (<code>com.majkeylab.seliaspeak</code>). For questions about privacy,
+    email <a href="mailto:majkeylab@gmail.com">majkeylab@gmail.com</a>.</p>
+  <p>Speech recognition, optional language detection and optional text editing run on your phone by default.
+    Selia Speak has no account system, advertising, analytics SDK or developer-operated cloud service.
+    You choose whether to enable any external provider.</p>
+
+  <h3>Dictation and accessibility access</h3>
+  <p>After you agree in the app and enable the Android accessibility service,
+    Selia Speak uses keyboard and window information to show the floating microphone.
+    It reads the active editable field and selection to insert or update your dictation in the same place.
+    Changes outside the current dictation stop further automatic insertion.
+    Selia Speak does not submit forms or send messages.</p>
+  <p>Dictation skips fields reported as passwords, numbers or phone numbers.
+    Some editors omit the input type but expose an editable field with a text replacement action.
+    Selia Speak supports those fields and cannot reliably identify unmarked numeric input.
+    Password flags still block dictation.</p>
+  <p>The microphone records only when you start dictation or a model benchmark.
+    A dictation can last up to 15 minutes. Selia Speak holds audio and transcripts in memory
+    for processing and briefly keeps the preceding field text for Undo.
+    It saves no recordings or dictation history. Local text cleanup edits the current dictation.
+    The benchmark runs on your phone.</p>
+  <p>Inserted text is subject to the receiving app's data practices.
+    Selia Speak copies a result only when you choose a copy action and marks it as sensitive
+    where Android supports that flag. Android and other apps control clipboard access and retention.</p>
+
+  <h3 id="reader">Optional Read aloud</h3>
+  <p>In versions that include Read aloud, the feature is off by default and requires separate agreement.
+    Enabling dictation alone does not enable reading. When you choose to read the screen or start at a
+    text block, the reader uses the same Android accessibility service to obtain text, labels and
+    positions from visible controls in the current app. If the app groups lines into one block
+    without character positions, that block can include text beyond the visible lines.
+    Text can include private messages or other sensitive information.
+    The reader skips marked passwords. It does not take screenshots, automatically monitor screen text
+    or start reading in the background.</p>
+  <ul>
+    <li><strong>Downloaded voice packs</strong> generate speech inside Selia Speak on your phone.</li>
+    <li><strong>Android offline voices</strong> use the phone's separate text-to-speech engine.
+      Selia Speak lists voices the engine reports as installed and usable offline.
+      The engine receives the text to speak. Its provider controls how it handles that text.</li>
+  </ul>
+  <p>Selia Speak processes passages in memory and saves no reading history.
+    It does not send the text to its dictation, cleanup or cloud services.
+    Reading does not record audio. People nearby may hear the spoken text.
+    On Android 15 and later, Selia Speak starts a foreground playback service while reading.
+    Its notification contains playback controls and does not display the passage.</p>
+
+  <h3 id="cloud">Optional cloud providers</h3>
+  <p>Cloud transcription and cloud text cleanup are independent. Both start off.
+    Saving a provider key alone does not enable sending. Each task asks before each send by default.
+    The prompt shows the destination and the recording duration or full transcript.
+    You can enable automatic sending after Stop separately for each task.</p>
+  <ul>
+    <li><strong>Cloud transcription</strong> can send the recording trimmed to speech, up to 10 minutes,
+      and the target language if you chose translation.</li>
+    <li><strong>Cloud text cleanup</strong> can send the current dictation transcript and editing instructions.
+      If you allow sharing the recognized language, each confirmation lets you decide whether to include its code.</li>
+  </ul>
+  <p>Requests use encrypted connections, include the selected model ID and authenticate with your API key.
+    They exclude existing field text, the selection and text collected by Read aloud.
+    Providers receive connection information such as your IP address and may process or store submissions
+    under their own terms. Selia Speak protects saved API keys with Android Keystore.</p>
+
+  <h3>Downloads and local storage</h3>
+  <p>Selia Speak downloads dictation models over HTTPS from Hugging Face and GitHub
+    and downloads reading voices from Hugging Face. It checks file sizes and SHA-256 hashes.
+    Download hosts and delivery services receive your IP address and
+    ordinary request information, including which file you request. Downloads do not contain
+    your recordings, transcripts, field contents or reading text.
+    See the privacy policies for <a href="https://huggingface.co/privacy">Hugging Face</a> and
+    <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub</a>.
+    Your Android speech engine manages its own voice downloads.</p>
+  <p>Selia Speak stores downloaded models and voice packs, selections, language routes, microphone
+    placement, reading speed, provider settings, setup choices and consent settings in private app storage
+    until you change or remove them or clear the app's data. App data is excluded from Android backup.</p>
 </section>
-<section id="delete"><h2>Withdrawal, retention and deletion</h2>
-<p>Stop a recording with the floating control. Stop the app from its dashboard, revoke microphone permission, or disable Selia Speak in Android Accessibility settings to stop that access.</p>
-<p>Remove downloaded models in the model browser. A selected model must first be deselected. To erase all models, settings and consent records, use Android Settings, Apps, Selia Speak, Storage, Clear storage, or uninstall the app. Text already inserted into another app and clipboard copies remain under that app's or Android's control. There is no Selia Speak account to delete.</p>
-<p>The developer cannot remotely read or erase your phone. For support or a privacy request, email <a href="mailto:majkeylab@gmail.com?subject=Selia%20Speak%20privacy%20request">majkeylab@gmail.com</a>. Do not include private recordings or text unless you choose to share them for support.</p>
-<p>Your email address and message are received by the developer and email provider to handle your request. Correspondence is retained only while needed to resolve that request, a related dispute or a legal duty. You can contact the developer about access, correction or deletion, or contact a data protection authority such as the <a href="https://uoou.gov.cz/">Czech Office for Personal Data Protection</a>.</p>
+<section id="delete">
+  <h2>Withdrawal, retention and deletion</h2>
+  <ul>
+    <li>Stop a recording with the floating control. Use <strong>Pause dictation</strong> on the dashboard
+      to hide the floating microphone. You can revoke microphone permission in Android app settings.</li>
+    <li>Choose <strong>Stop reading</strong> to end playback. In <strong>Read aloud</strong>, turn off
+      <strong>Show read aloud button</strong> to disable reading. You can remove a downloaded voice pack
+      there. Manage Android voices through your phone's speech engine.</li>
+    <li>Disable Selia Speak in Android Accessibility settings to revoke access for both floating controls.</li>
+    <li>Turn off either cloud task to stop future requests, or remove its profile to erase the stored key.
+      Use the provider's account settings or support to revoke the key or request deletion of data already submitted.</li>
+    <li>Remove downloaded dictation models in the model browser after deselecting them and removing any assignments.
+      To erase all Selia Speak models, packs, settings, keys and consent records, open
+      <strong>Android Settings → Apps → Selia Speak → Storage → Clear storage</strong> or uninstall the app.</li>
+  </ul>
+  <p>Clearing Selia Speak data leaves other apps' data, clipboard copies and Android speech engine
+    data under their respective controls. There is no Selia Speak account to delete.
+    The developer cannot remotely read or erase your phone.</p>
+  <h3>Contact and privacy requests</h3>
+  <p>For support or a request to access, correct or delete personal information, email
+    <a href="mailto:majkeylab@gmail.com?subject=Selia%20Speak%20privacy%20request">majkeylab@gmail.com</a>.
+    Avoid including private recordings or text. The developer and email provider receive your email address
+    and message to handle your request. Correspondence is retained only while needed to resolve the request,
+    a related dispute or a legal duty. You can also contact a data protection authority such as the
+    <a href="https://uoou.gov.cz/">Czech Office for Personal Data Protection</a>.</p>
 </section>
-<section id="terms"><h2>Terms and costs</h2>
-<p>Official Selia Speak builds are free to use. The app requires no API key, subscription or inference payment. Model downloads may use your network allowance. Processing consumes phone memory, battery and storage.</p>
-<p>Review dictated and edited text before sending it. Speech recognition and AI editing can make mistakes. Supported languages, automatic detection and streaming depend on the selected model; catalog support does not guarantee accuracy or speed on every phone.</p>
-<p>Original Selia Speak source and artwork are proprietary. Redistribution, modification and commercial use require the written permission specified in the repository license. Inherited MIT code and other third-party components retain their own licenses. Nothing here excludes rights or liability that applicable law does not allow to be excluded.</p>
+<section id="terms">
+  <h2>Terms and costs</h2>
+  <p>Official Selia Speak builds and on-device processing are free to use.
+    Optional cloud providers may charge for requests made with your API key.
+    Downloads and cloud requests may use your network allowance. Local processing consumes memory,
+    battery and storage.</p>
+  <p>Only process recordings and text you are entitled to use. Check dictated and edited text before sending it.
+    Recognition and editing can make mistakes. Available languages, speed and accuracy depend on the selected
+    models, voices and device. Apps control what text is available for reading.</p>
+  <p>Original Selia Speak source and artwork are proprietary. You may use unmodified official releases
+    for any lawful purpose without charge on devices you own or control. The repository license sets out
+    which uses require prior written permission, including copying, building, modifying or redistributing
+    the covered source. Inherited MIT material and third-party components retain their own licenses.
+    Nothing here excludes rights or liability that applicable law does not allow to be excluded.</p>
 </section>
-<section><h2>This website</h2>
-<p>This static page uses no cookies, tracking, forms, advertising scripts or external fonts. GitHub Pages may process request information to deliver and secure this page under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
+<section>
+  <h2>This website</h2>
+  <p>This static page uses no cookies, tracking, forms, advertising scripts or external fonts.
+    GitHub Pages may process request information to deliver and secure this page under
+    <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
 </section>
-<section id="licenses"><h2>Software and model credits</h2>
-<p>See the <a href="https://github.com/Majkey25/selia-speak/blob/main/LICENSE">proprietary terms and inherited MIT notice</a> and <a href="https://github.com/Majkey25/selia-speak/blob/main/THIRD_PARTY_NOTICES.md">third-party notices</a>. Model licenses and sources are also shown in the app catalog.</p>
-<ul>
-<li><a href="https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/LICENSE">sherpa-onnx</a>, Apache 2.0 speech runtime and compatible speech models.</li>
-<li><a href="https://github.com/openai/whisper/blob/main/LICENSE">OpenAI Whisper</a>, MIT speech models.</li>
-<li><a href="https://github.com/facebookresearch/omnilingual-asr">Meta Omnilingual ASR</a>, Apache 2.0 model.</li>
-<li><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a>, Apache 2.0 model, using a <a href="https://huggingface.co/litert-community/Qwen3-0.6B">LiteRT conversion</a>.</li>
-<li><a href="https://github.com/google-ai-edge/LiteRT-LM/blob/main/LICENSE">Google LiteRT-LM</a>, Apache 2.0 runtime.</li>
-<li>Android and AndroidX retain their applicable component licenses.</li>
-</ul>
+<section id="licenses">
+  <h2>Software and model credits</h2>
+  <p>See the <a href="https://github.com/Majkey25/selia-speak/blob/main/LICENSE">proprietary terms and inherited MIT notice</a>
+    and <a href="https://github.com/Majkey25/selia-speak/blob/main/THIRD_PARTY_NOTICES.md">third-party notices</a>.
+    For preview builds, consult the notices in the <a href="https://github.com/Majkey25/selia-speak/releases">corresponding release source</a>.
+    Model and voice pack sources and licenses are also shown in the app.</p>
+  <ul>
+    <li><a href="https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.6/LICENSE">sherpa-onnx</a>, Apache 2.0 speech runtime.</li>
+    <li><a href="https://github.com/openai/whisper/blob/main/LICENSE">OpenAI Whisper</a>, MIT speech models.</li>
+    <li><a href="https://github.com/facebookresearch/omnilingual-asr">Meta Omnilingual ASR</a>, Apache 2.0 model.</li>
+    <li><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a>, Apache 2.0 model, using a <a href="https://huggingface.co/litert-community/Qwen3-0.6B">LiteRT conversion</a>.</li>
+    <li><a href="https://github.com/google-ai-edge/LiteRT-LM/blob/main/LICENSE">Google LiteRT-LM</a>, Apache 2.0 runtime.</li>
+    <li>Android and AndroidX retain their applicable component licenses.</li>
+  </ul>
 </section>
 </main>
-<footer><p><a href="https://github.com/Majkey25/selia-speak">Source and releases</a> | <a href="mailto:majkeylab@gmail.com">Contact the developer</a></p></footer>
+<footer>
+  <p><a href="https://github.com/Majkey25/selia-speak">Source and releases</a> |
+    <a href="mailto:majkeylab@gmail.com">Contact the developer</a></p>
+</footer>
 </body>
 </html>
