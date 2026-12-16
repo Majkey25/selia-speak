@@ -1,357 +1,399 @@
 # Selia Speak
 
-Private Android dictation. Keep your keyboard and choose your local speech model.
+**Dictate offline on Android with the keyboard you already use.** Selia Speak
+is a free alternative to cloud transcription. Pick a speech model for your
+language, download it once, and tap the floating microphone in a text field.
+Your phone transcribes the recording without an account, API key, or
+per-minute fee.
 
-Development preview. On a Huawei YAL-L21 with Android 10 and no network, a
-recording replayed through the floating microphone was dictated into fields of
-installed apps, including YouTube, Chrome, Play Store, Settings and Google Drive
-search, and Undo restored them.
-Speech recognition also passed on an Android 9 emulator. With TalkBack active
-on Huawei, accessibility actions started, finished and undid a dictation.
-TalkBack speech and gestures, physical microphone input on Android 11 and
-later, OEM keyboards and unplugged battery use remain unverified.
-[QA results](docs/QA.md)
+[Download a preview](https://github.com/Majkey25/selia-speak/releases) ·
+[Choose a model](#choose-a-speech-model) ·
+[Read aloud](docs/READ_ALOUD.md) ·
+[Privacy and deletion](https://majkey25.github.io/selia-speak/) ·
+[Test results](docs/QA.md)
 
-Android 9 or later on an arm64 phone. Release APKs contain only arm64 libraries;
-debug builds also run on x86_64 emulators. Application ID:
-`com.majkeylab.seliaspeak`. English and Czech UI follows the device language.
-Speech languages are independent of interface language.
+**Android 9+ · 64-bit ARM · English and Czech interface.** You can dictate in
+any language supported by your installed model, regardless of the interface
+language. Optional cloud transcription and cleanup are both off by default.
 
-## Use
+> [Version 142](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.142)
+> adds **Read aloud**, **Dictate line breaks** and combined model searches.
+> Both speech features are optional and off by default.
 
-1. Finish the short introduction and grant microphone access.
-2. Read the separate accessibility explanation and enable Selia Speak's service.
-   Android 13 and later block this for an APK installed from a file. If Android
-   denies access, open Selia Speak's App info, tap ⋮, choose **Allow restricted
-   settings**, and enable the service again. The setup screen shows this hint
-   unless Google Play installed the app.
-3. Search the model catalog by language. Download and select a speech model.
-4. Open an editable field with your usual keyboard. Drag the floating microphone
-   to a comfortable position, tap to start, and tap again to finish.
+<p align="center">
+  <img src="store/screenshots/en/1-microphone.png" width="30%" alt="Positioning the floating microphone above Gboard">
+  <img src="store/screenshots/en/2-dashboard.png" width="30%" alt="Dashboard showing Ready to dictate and the default speech model">
+  <img src="store/screenshots/en/3-speech-models.png" width="30%" alt="Speech model catalog with a language filter, error rate and download size">
+</p>
 
-The dashboard shows permissions, the selected model, and whether dictation is
-enabled. Several models can be installed; one recognizer runs at a time.
-Selected, configured, or in-use models cannot be deleted.
-Open **Appearance** to choose a system, light, or dark theme and adjust the
-floating microphone's opacity and icon. **Place and resize microphone** opens
-your system keyboard and the real floating button. Drag the microphone over
-the keyboard to move it and drag its handle to resize it. Portrait and
-landscape save their positions independently and share the same button size.
-Dictation is paused while you position the microphone.
+*Microphone placement, dashboard, and model browser in Preview 133.
+[More screenshots in English and Czech](store/screenshots/).*
 
-**Test mode** is off by default. To enable it, open **Advanced settings** and
-choose **Developer options**. **Try dictation** then opens a temporary practice
-field on the dashboard. Android activity recreation and turning off Test mode
-discard that draft.
+## Your first dictation
 
-## Models and language modes
+1. Install the APK from [GitHub Releases](https://github.com/Majkey25/selia-speak/releases).
+   Allow microphone access during setup.
+2. Review how Selia Speak uses Android Accessibility to locate the active
+   field and insert your words. If you agree, enable its service in Android.
+3. Tap **Choose speech model**, filter by language, then **Download** and
+   **Select** a model. Check that the dashboard says **Ready to dictate**.
+4. Open a note, tap an editable field to show your keyboard, then tap the
+   floating microphone. Speak and tap **Stop**. Review the text before sending
+   it. **Undo** restores the previous text and selection while the field
+   still matches.
 
-The catalog includes multilingual Whisper Tiny/Base/Small INT8, Parakeet TDT
-0.6B v2 and v3 INT8, Orukeet v0.1.0 INT8, Omnilingual CTC 300M, English
-streaming Zipformer and Parakeet Unified, lightweight English Moonshine Tiny,
-multilingual Nemotron 3.5 ASR Streaming INT8, and FastConformer Czech INT8.
-FastConformer is a 21 MB Czech-only option. It can handle Czech directly or
-through a Czech language route and shows the transcript after Stop.
-Whisper Tiny/Base/Small and VoxLingua107 INT8 are separate language detector
-downloads. Gemma 4 E2B is the recommended text editing model. Qwen3 1.7B and 0.6B
-are smaller alternatives. Exact revisions, sizes, hashes,
-languages, and licenses live in [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt).
-The catalog is a checked set of compatible exports, not every model on the internet.
+To try this offline, turn off Wi-Fi and mobile data after the download and
+repeat step 4. To practice inside Selia Speak, enable **Advanced settings →
+Developer options → Test mode** and open **Try dictation** on the dashboard.
+The practice field is temporary.
 
-Choose **Installed** to see downloaded models for the current role, or **All models**
-to browse downloads. The count follows the active filters. Search and filter by
-language, download size, automatic language support, and live recognition.
-Select Czech and English together to show models that support both languages.
-The speech model with the lowest comparable error for your filtered language,
-dictation language or phone language is listed first and marked
-**Recommended**. Models without a comparable measurement are never recommended.
-Rows show a grade from A to F when there is a measured word or character error
-rate. The catalog names the tested language and links its source. Android
-measurements also show decode time per 30 seconds of audio and the reference
-phone. Choose one language to sort comparable results by error rate or decode
-speed. The speed comparison also requires the same reference phone.
-Model-declared language support does not establish equal quality in every language.
-Select **Benchmark model** on an installed speech model to record up to 30
-seconds. The dialog shows the transcript, the recording length, and how long
-the installed model took from Stop to result. It runs the model directly,
-without applying your usual routing or text cleanup.
-Choose **Compare with another model** to run two installed models on the
-same recording. The dialog shows both transcripts and each model's time
-for verification, loading, and transcription. Select a dictation model
-separately from the Models screen.
+<details>
+<summary>Microphone missing, in the way, or unavailable in one app?</summary>
 
-Advanced settings are collapsed by default:
+- Check **Review permissions** and resume paused dictation. If Android
+  reports a disconnected service, turn Selia Speak off and on in Accessibility.
+- On Android 13 and later, Android may restrict accessibility for APKs
+  installed from a file. If you trust the APK and Android denied access,
+  open Selia Speak's **App info → ⋮ → Allow restricted settings**, then
+  return to Accessibility.
+- Use **Appearance → Place and resize microphone** to drag the button over
+  your keyboard and adjust its size. Portrait and landscape remember their
+  own positions. You can also change the icon, opacity, and theme.
+- Try a plain text field. Selia Speak skips inputs marked as passwords,
+  numbers, or phone numbers. Some apps omit input types or limit text editing.
+  When it cannot safely insert a result, Selia Speak can offer **Copy**.
 
-* Choose a manual language when the model accepts a hint, or automatic transcription.
-* Install a language detector and map its supported
-  languages to installed recognizers. The app can check the language again at Stop
-  when more speech is available. With VoxLingua, if the first ten seconds match
-  no route and the recording contains more speech, the app checks the last four
-  seconds, then the last eight seconds if needed. If neither matches, it can
-  check an ending of at least two seconds after a pause beyond the opening.
-  An enabled automatic fallback can handle an unmatched language. With local
-  dictation and automatic fallback off, Selia can offer **Transcribe this
-  recording** using the selected, installed automatic model. The retry stays on
-  the device, including when cloud cleanup is enabled, and applies to that recording.
-  You can enable **Use automatic transcription if no route
-  matches** to apply the fallback automatically.
-  The fallback also tries short recordings when the detector returns no language.
-  With live preview available and VoxLingua, an enabled Orukeet fallback can
-  show phrases when both opening checks find no route. Stop still checks the
-  final recording and uses the configured model when its route matches.
-  **Use fallback when language checks disagree** is a separate option. With a
-  streaming route, the fallback can transcribe the whole recording when the
-  check during recording and the check at Stop pick different assigned
-  languages it supports. Selia can check the language early while preparing a
-  model with live preview off. Longer recordings can also check for a switch
-  near the end.
-  With VoxLingua and a compatible fallback installed, Selia can hold new
-  preview text after a pause while it verifies the resumed language. When
-  the streaming model cannot handle the new language, the complete transcript
-  appears after Stop.
-  With English Zipformer, VoxLingua and Orukeet or Parakeet v3 selected as the
-  language-change fallback, Selia also checks recent audio between pauses
-  before showing new words. After it confirms a change, it keeps the
-  verified English text visible and uses the full recording at Stop.
-  With Orukeet as the fallback and cleanup off, Selia can prepare Orukeet
-  during recording to shorten the wait after Stop.
-  With either fallback, FastConformer assigned to Czech and cleanup off,
-  live preview can add the first Czech phrase after detecting a language
-  change across a pause.
-  When VoxLingua routes the opening to Parakeet v3 and it is also the fallback
-  for language changes, live preview can show both languages as phrases end.
-  This preview requires text cleanup to be off. Stop checks the full recording.
-* **Add Czech + English** shows which installed models will handle Czech and
-  English and which detector will choose the language. It keeps existing
-  assignments and fills missing routes. If you have selected FastConformer
-  Czech as your speech model, the preset can carry it into a missing Czech
-  route. Otherwise it prefers installed Orukeet, then Parakeet v3 for Czech.
-  For English it prefers installed Parakeet TDT v2, which made far fewer
-  errors through the test phone's microphone but shows its text after Stop,
-  then Zipformer, which shows text live. It keeps your compatible
-  detector or selects installed VoxLingua. Turn on language routing to use
-  the assignments per recording.
-* With routing on, **Set default** changes the default model while your
-  language routes still handle dictation. **Use without language routing**
-  selects an installed model for direct dictation. Turn routing back on in
-  Advanced settings to use the saved detector and routes. If the previous
-  default served as the fallback, Selia keeps that model as the fallback.
-* **Czech and English in one recording** selects Orukeet in automatic language
-  mode after you confirm. It turns off language routing. Turn routing back on
-  to use your saved assignments again. If Orukeet is missing, the action searches
-  **Models** for it.
-* Enable live previews with Zipformer or Parakeet Unified for English, or with
-  Nemotron for Czech, English and other supported languages. On the 5.5 GiB
-  Huawei test phone Parakeet Unified decoded about 6.9 times slower than real
-  time and could not show live text, so choose Zipformer on similar phones. Orukeet previews
-  phrases during recording, including after the detector selects an Orukeet
-  route. The final audio determines which model commits the transcript.
-  Orukeet and Parakeet v3 can each recognize Czech and English directly.
+</details>
 
-English Zipformer restores casing and punctuation as text appears. For a faster
-preview in English, choose it directly. Language routing has to listen to the
-first few seconds of speech and run the selected detector before opening a
-streaming recognizer. The dashboard links directly to models with live text
-when the current model produces text after Stop.
+## Choose a speech model
 
-To add punctuation and capitalization to Czech and English dictation,
-open **Advanced settings → Punctuation and capitalization** and install the
-optional model. Live preview shows formatting when the recognizer supplies
-interim text. When the draft grows, the formatter revises the end and reuses
-earlier formatting while its source words and context stay the same.
-Contextual cleanup supplies the final text when selected.
-The app preserves the recognized text if the formatting model is unavailable.
+You only need one speech-to-text (STT) model to start. Install several if
+you want to switch between languages, compare accuracy, or trade download
+size for live text. These are examples from the
+[model catalog](app/src/main/java/cz/localvoice/app/ModelCatalog.kt).
 
-Choose optional experimental text cleanup on the dashboard. It uses sentence
-context to fix clear recognition errors and respects spoken corrections,
-including an explicit request to replace the current dictation. It cannot
-rewrite unseen older text outside its bounded context. Review important output.
+| When you want | Try | Download | When text appears |
+| --- | --- | ---: | --- |
+| A small Czech model | FastConformer Czech | 21 MB | After Stop |
+| A small English model | Moonshine Tiny English | 44 MB | After Stop |
+| Live English dictation | Zipformer English | 73 MB | While speaking |
+| English transcription after recording | Parakeet TDT 0.6B v2 | 661 MB | After Stop |
+| Czech and English with one model | Orukeet v0.1.0 | 671 MB | In phrases, then a final pass |
+| Live multilingual dictation | Nemotron 3.5 Streaming | 682 MB | While speaking, if the phone keeps up |
 
-With a native streaming recognizer and live previews enabled, speech appears as
-soon as the recognizer produces text. Local cleanup can polish an unchanged part
-of the draft while new words keep appearing. Pending previews coalesce so slow
-inference cannot create an unbounded queue.
-On devices where Android reports less than 6 GiB of total RAM, Orukeet,
-Nemotron and Parakeet Unified can show raw text while recording. When paired
-with Gemma 4 E2B or Qwen3 1.7B, these models start cleanup after Stop.
-Stop finishes the full Orukeet transcript and runs its optional text cleanup.
-With live preview on and no text selected, you can see the transcript while
-cleanup runs after Stop. The result replaces that draft when cleanup finishes.
-If you select text to replace, the replacement appears after processing finishes.
-After Stop, tap **Use original transcript** to finish with the recognized text,
-even while recognition is still running.
-If cleanup fails and the original text fits the same field, this action
-stays available for eight seconds by default. Android 10 and later can extend
-it through **Time to take action** in Accessibility settings. When the window
-expires, the app offers the original text to copy.
-Cleanup edits only this dictation, including when
-you discard a thought and dictate a replacement. It does not rewrite older field text.
-Choose the active cleanup model separately from the speech model. Several can be
-installed; only the selected cleanup model runs. The browser marks Gemma 4 E2B
-as recommended. On the test Huawei it kept a 963-character Czech passage intact
-and answered short edits in about 8 seconds, where Qwen3 1.7B dropped most of
-that passage and took about 14 seconds. It is a 2.6 GB download. After a cleanup
-model downloads, the app prepares it once on the GPU, so the first dictation does
-not wait for that one-time step.
-[Measurements](docs/QA.md#gemma-4-e2b-as-the-default-cleanup-model). This feature
-remains experimental and off by default. Review the result.
+Sizes are rounded. The catalog also includes Whisper Tiny, Base and Small,
+Parakeet v3, Parakeet Unified English, and Omnilingual ASR. Combine a name
+and languages in any order, such as `parakeet cestina` or `whisper en cs`.
+Accents are optional. Clearing the search keeps your other filters.
+Select **More filters** for download size, automatic language
+selection, or live recognition. Selecting two languages shows models that
+support both. Use **Installed** to manage downloads. Switch away from a
+model and remove its assignments before deleting it. If a download stops,
+try again. Files that pass verification are reused. If the server refuses
+to resume, the app requests the affected file once from the beginning.
 
-**Spoken correction cue** is a separate setting in Text cleanup. Enter a
-phrase such as `Dictation correction`. Dictate a sentence, pause, say the
-cue as a sentence of its own, and repeat the complete corrected sentence.
-After Stop the full transcript appears. Tap **Use shorter edit** to replace
-the sentence before the cue while preserving the rest. **Undo** restores the
-field and selection from before dictation. The cue applies to the current
-recording and uses the recognizer's sentence boundaries. When the recognizer
-hears the exact phrase, automatic cleanup keeps the recognized text intact.
-A quoted, repeated, or incomplete cue offers no replacement. This option
-works with contextual cleanup off and uses no editing model. Clear the phrase
-to turn it off.
+**An example trade-off.** Zipformer shows English as you speak and takes
+about a ninth of the storage of Parakeet v2. On the same
+[12 English clips on a Huawei YAL-L21](docs/QA.md#library-comparison-behavior),
+Parakeet v2 had a 4.62% word error rate and Zipformer had 31.92%. Your
+voice, microphone, and surroundings can change the results.
 
-Recording is bounded to 15 minutes and the transcript to 50,000 UTF-16 code units.
-If recording is interrupted, Selia can transcribe speech captured before
-the interruption. On Android 10 and later, if Android reports that it muted
-the microphone, Selia stops recording and tells you. If no speech was captured,
-your draft stays intact.
-Hardware memory, latency, battery use, and language accuracy require device checks.
+**Compare two models on your phone.** Open **Benchmark model** on an
+installed recognizer, choose **Compare with another model**, and record
+up to 30 seconds. Both models receive the same audio. Compare their words
+and elapsed times, including verification and loading. This test runs
+locally and bypasses language routing and cleanup. Select your preferred
+model separately.
+
+<details>
+<summary>How to read recommendations, speed, and memory</summary>
+
+**Recommended** marks the lowest comparable measured error among the
+filtered speech models for a language. The card identifies the test, language,
+and word or character error rate. A lower rate means fewer errors on that
+test. Models without a comparable measurement cannot earn the recommendation.
+
+Choose one language to sort by error rate or decode speed. Speed comparisons
+need the same reference phone. Catalog timings measure decoding with the
+model loaded. Your wait after Stop can also include loading and editing.
+[Memory measurements](docs/QA.md#memory-each-speech-model-adds-on-huawei)
+come from short recordings on one Huawei YAL-L21. Longer recordings can use
+more RAM. A model that supports streaming can still be too slow to keep up.
+
+</details>
+
+## Read aloud
+
+<img src="store/screenshots/en/6-read-aloud.png" width="30%" align="right" alt="Offline Android voices and downloadable Supertonic 3 and Kokoro voices, filtered by language">
+
+Use **Read aloud** on the dashboard to listen
+to text in another app. Choose a language and a text-to-speech (TTS) voice,
+play a sample, then opt in to show a separate movable button. Your dictation
+model and reading voice are independent. For Czech, choose **Supertonic 3**
+or an installed Czech Android voice. For English, you can also compare
+**Kokoro 82M**. Try the same sample at your preferred speed before turning
+on the floating button.
+
+- **Read screen** speaks visible text the app makes available through Android
+  Accessibility.
+- **Start here** lets you tap a text block to begin there. Use **Stop reading**
+  to end playback. Some apps expose an entire paragraph as one block, which
+  can include lines beyond the screen.
+
+A downloaded voice pack runs in Selia Speak. With an installed Android
+offline voice, the phone's separate speech engine receives the text. Selia
+Speak keeps no reading history and sends none of this text to its dictation
+or cloud providers. [Voice setup, privacy, and limits](docs/READ_ALOUD.md)
+
+<br clear="right">
+
+## More control over dictation
+
+### Live text and languages
+
+Turn on **Live text preview** with a compatible model. Leave the cursor
+where you want the words to appear. If you select text to replace, Selia
+Speak waits until you finish. The final transcript can differ from a preview.
+
+For one language, choose it manually when the model allows, or use a
+model with automatic language selection. If you often switch languages,
+there are two different use cases.
+
+| How you speak | What to set up |
+| --- | --- |
+| One language per recording | In **Advanced settings**, install a language detector and assign an installed recognizer to each language. **Add Czech + English** can fill missing assignments. Enable language routing to use them. |
+| Czech and English in the same recording | **Czech and English in one recording** selects Orukeet in automatic mode and turns off routing. Your saved routes remain available. Mixed-language accuracy is [still limited](docs/QA.md#frozen-czech-and-english-comparison-on-huawei). |
+
+<details>
+<summary>Routing, fallback, and language changes</summary>
+
+A separate VoxLingua107 or Whisper detector can pick a recognizer for each
+recording. Listening for the language delays the first live words. Selia
+Speak can check again at Stop using more of the recording. The detector
+can miss a short phrase or a change of language.
+
+- **Set default** keeps your routes active. **Use without language routing**
+  selects a model directly and preserves assignments for later.
+- Enable **Use automatic transcription if no route matches** to let an
+  installed automatic model handle unmatched speech. With this off, local
+  dictation can offer **Transcribe this recording** as a one-time local retry
+  that also skips cloud cleanup.
+- **Use fallback when language checks disagree** can send the full recording
+  to a compatible local model when two assigned languages are detected at
+  different stages. Preview text may pause or change while Selia Speak checks
+  the resumed speech.
+
+</details>
+
+### Punctuation and corrections
+
+- **Punctuation and capitalization** adds optional on-device formatting for
+  Czech and English. Zipformer English also includes a punctuation model.
+- **Dictate line breaks** lets you say “Milk new line Bread” to put the
+  two items on separate lines. “New paragraph” leaves a blank line. The
+  Czech commands are “nový řádek” and “nový odstavec”. Turn this on under
+  **Text cleanup** for local dictation with AI cleanup off. It only changes
+  words between phrases in a multiline field after Stop. If you meant the
+  words literally, choose **Use original transcript**.
+- **Spoken correction cue** lets you define a phrase such as “Dictation
+  correction”. Say “Meet me at five. Dictation correction. Meet me at six.”
+  After Stop, **Use shorter edit** can replace the earlier sentence with
+  “Meet me at six.” This relies on recognized sentence boundaries and works
+  without an editing model.
+- **Text cleanup** is experimental and off by default. A separate local model
+  can correct recognition mistakes and follow spoken revisions in this
+  dictation. Gemma 4 E2B is the recommended model. Qwen3 1.7B and 0.6B are
+  smaller downloads. Editing can add substantial
+  [memory use and delay](docs/QA.md#memory-each-cleanup-model-adds-on-huawei),
+  especially on phones that defer cleanup until Stop.
+
+Review changes before sending. **Use original transcript** keeps the
+recognizer's wording. **Undo** restores the field as it was before you
+dictated. If the editor changes, use the offered copy action instead.
+
+## How it works
+
+The two features share Android accessibility access. They have separate
+controls and process different inputs.
+
+### Dictation
+
+```mermaid
+flowchart TD
+    Audio["Microphone audio in memory"] --> Local["Local speech model"]
+    Local --> Text["Transcript"]
+    Audio -.->|After Stop if enabled| CloudSTT["Cloud transcription"]
+    CloudSTT --> Text
+    Text --> Field{"Safe to insert?"}
+    Text --> Edit["Optional local editing"]
+    Edit --> Field
+    Text -.->|Separate opt-in| CloudEdit["Cloud cleanup"]
+    CloudEdit --> Field
+    Field -->|Yes| Insert["Insert and offer Undo"]
+    Field -->|No| Copy["Offer Copy if possible"]
+```
+
+[VoiceAccessibilityService](app/src/main/java/cz/localvoice/app/VoiceAccessibilityService.kt)
+checks the active field, selection, and keyboard. It manages the floating
+microphone and verifies the target before each write.
+[DictationRecognition](app/src/main/java/cz/localvoice/app/DictationRecognition.kt)
+handles language and model selection.
+[RecognitionEngine](app/src/main/java/cz/localvoice/app/RecognitionEngine.kt)
+uses sherpa-onnx for recognition, and
+[VoicePipeline](app/src/main/java/cz/localvoice/app/VoicePipeline.kt)
+handles capture and local editing with LiteRT-LM.
+
+### Read aloud
+
+```mermaid
+flowchart TD
+    Screen["Read screen"] --> Visible["Accessible text blocks"]
+    Here["Start here"] -->|Tap a block| Visible
+    Visible -->|Skip marked passwords| Choice{"Selected voice"}
+    Choice --> Pack["Pack in Selia Speak"]
+    Choice --> Android["Android TTS engine"]
+    Pack --> Play["Audio playback"]
+    Android --> Play
+```
+
+[ScreenReader](app/src/main/java/cz/localvoice/app/ScreenReader.kt) requests
+text only when you start reading. [ScreenText](app/src/main/java/cz/localvoice/app/ScreenText.kt)
+uses the current app's accessible blocks and word positions where available.
+[ReaderPlayback](app/src/main/java/cz/localvoice/app/ReaderPlayback.kt)
+speaks the result in chunks. The reader takes no screenshots, runs no OCR,
+and never invokes the speech recognizer or text cleanup.
 
 ## Privacy and safe insertion
 
-Selia Speak requires no account and includes no advertising or analytics. By
-default, speech recognition and optional text editing run on your phone.
-Downloads contact Hugging Face and GitHub and verify pinned byte counts and
-SHA-256 hashes. Recording starts only when you request it. Audio and temporary
-transcripts are processed in memory.
+No Selia Speak account, ads, or analytics. To keep dictation offline, install
+the models you need and leave both options in **Cloud providers** off.
 
-In **Cloud providers**, choose separately whether to share audio for
-transcription or the dictated text for cleanup. Both options start off.
-After Stop, transcription can send the trimmed recording, up to ten minutes,
-and cleanup can send the current transcript and editing instructions.
-The cleanup profile can also share the recognized language code when available.
-Existing editor text and selection stay on the phone.
+| What you do | What happens to your data |
+| --- | --- |
+| Download a model | [ModelRepository](app/src/main/java/cz/localvoice/app/ModelRepository.kt) checks file sizes and SHA-256 hashes. Hugging Face, GitHub, and their delivery services receive ordinary download requests. Voice downloads may use a different host. |
+| Dictate locally | Audio and transcripts stay in memory during processing. Selia Speak saves no recording or dictation history. The recording limit is 15 minutes and the transcript limit is 50,000 UTF-16 code units. |
+| Write to another app | The receiving app controls inserted text. Selia Speak temporarily retains the previous field for Undo. Changing the field, its contents, or the cursor can interrupt insertion. Selia Speak never sends a message or submits a form. |
+| Choose Copy | Only an explicit copy action puts the result on the system clipboard. Android and other apps control access from there. |
+| Read text aloud | A voice pack processes the text inside Selia Speak. An Android voice passes it to the phone's speech engine, which has its own privacy practices. |
 
-**Ask before each send** is on by default for each task. The prompt shows the
-destination and the audio duration or the exact transcript. With a local
-speech model ready, **Keep on device** transcribes the recording on the phone
-and skips any configured cloud cleanup for that dictation. Canceling the audio
-prompt discards the recording. Declining cleanup keeps the original transcript.
-The same applies when the corresponding prompt expires after one minute.
-If the cleanup profile allows sharing the language, each prompt offers a choice
-between sending just the transcript and sending it with the language code.
-Turn off the prompt for a task to send automatically when you finish dictation.
+### Optional cloud providers
 
-If recording stops on its own while either cloud option is on, nothing is sent.
-Return to the same field, reopen the keyboard if needed, and tap the checkmark
-to finish or **Cancel** to discard the recording. Selia discards it after one
-minute or if you change the field, its text or the cursor position.
+Transcription and cleanup have independent settings and use your own API
+key. Saving a key leaves sending off. Each task defaults to **Ask before
+each send**. You can enable automatic sending after Stop for either task.
+The provider can bill you and retain submissions under its own terms.
 
-Choose a preset or an HTTPS endpoint with the OpenAI-compatible API for that
-task. The experimental **Gemini 4 Live** and **Gemini 4 Live Translate**
-presets send audio to Google's Gemini Live API after Stop. Select a target
-language in the Translate preset to insert the translation as text.
-Google lists free-tier limits of 65,000 tokens per minute for
-[Gemini 4 Live](https://aistudio.google.com/docs/rate-limits#gemini-4-live)
-and 20,000 for [Gemini 4 Live Translate](https://aistudio.google.com/docs/rate-limits#gemini-4-live-translate).
-Check your project's active quota in [Google AI Studio](https://aistudio.google.com/rate-limit).
-If cloud transcription fails and a local speech model is ready, Selia offers
-to transcribe the same recording on the device in the spoken language. This
-option skips cloud cleanup and makes no further upload. A Gemini Live HTTP 429
-shows the provider limit.
-Google may use audio submitted to free services to improve its products. Its
-terms require Paid Services when making API clients available to users in the
-EEA, Switzerland, or the UK. See the [Gemini API terms](https://aistudio.google.com/docs/terms).
+| Task | What the provider can receive after Stop |
+| --- | --- |
+| Cloud transcription | Trimmed recording, up to 10 minutes, plus the target language if translating |
+| Cloud text cleanup | Current transcript, editing instructions, and optionally the recognized language code |
 
-Each request includes the selected model ID and uses your API key to
-authenticate. Saving a key leaves sending off until you enable the task.
-Selia protects API keys with Android Keystore and excludes them from backup.
-If saving fails, the form keeps your changes open for another attempt. Check
-the saved sending status before dictating. If the profile changed elsewhere,
-close the form and reopen it to see the current settings.
-The provider handles submitted data under its own terms and may bill you.
-Disable a task to stop future requests or remove its profile and key.
-Data already received stays subject to the provider's retention policy.
+Both requests include a model ID and authenticate with your key. They
+exclude existing editor contents, the selection, and text collected by the
+reader. Android Keystore protects stored keys. App data is excluded from
+Android backup.
 
-Accessibility identifies the active field and inserts requested text. Fields
-reported as passwords, numeric or phone inputs are blocked. Compose editors that
-omit their input type are supported only as editable text controls with a text
-replacement action. Their numeric intent cannot be inferred reliably; password
-flags still block access. When such an editor reports no caret, dictation is
-added at the end of its text. In Chromium web editors that omit their input type
-and native editors that report formatting, Stop offers the transcript to
-copy so existing formatting stays intact. The same Copy option is available
-when Android reports a field at its text snapshot limit. When cleanup produces
-different text and the app cannot insert it, choose **Copy edited** or **Copy original**.
-Interim updates in supported fields replace only this dictation's span.
-Field, cursor, and application changes block further updates.
-Cancel and Undo restore text only while the field still matches.
-If final recognition fails or returns no words, Selia can offer the last
-preview that the editor accepted. It restores the original field first and
-labels the preview as partial. Only the dictated words are offered for copying.
-When formatting or cleanup changes the insertion, the original is available
-beside **Undo** for the same accessibility timeout. **Use original transcript** restores
-the recognized wording if it fits the same unchanged field. Otherwise,
-**Copy original** copies the recognized speech and leaves the field intact.
-**Undo** can still restore the field as it was before dictation.
-Selia keeps the full recognized transcript when cleanup returns an empty
-edit for dictated words, removes most of a long passage, or proposes replacing
-earlier dictation using only words from the new passage. When a shorter
-proposal contains text, **Use shorter edit** applies it while the field still
-matches. An explicit request to discard the entire dictation can still clear it.
-Copy requires an explicit action and shares text with the system clipboard.
+<details>
+<summary>Confirmation, recovery, and provider settings</summary>
 
-[Privacy, terms, and deletion](https://majkey25.github.io/selia-speak/).
+- The confirmation shows the destination and audio duration or full
+  transcript. With a local recognizer ready, **Keep on device** transcribes
+  locally and skips cloud cleanup for this recording. Declining transcription
+  discards the recording. Declining cleanup keeps the transcript.
+  Unanswered prompts expire after a minute.
+- If recording ends automatically with cloud processing enabled, nothing
+  goes out until you confirm completion in the same field. Cancel to
+  discard it. The recording expires after a minute.
+- A failed cloud transcription can offer an on-device retry using the
+  spoken language. This makes no further upload.
+- Choose a preset or a compatible HTTPS endpoint. Experimental Gemini Live
+  presets send audio after Stop. The translation preset inserts translated
+  text. Check the provider's [terms](https://aistudio.google.com/docs/terms)
+  and [project quota](https://aistudio.google.com/rate-limit) before use.
+- Disable a task to stop future requests, or remove the provider profile
+  and stored key. The provider handles deletion of past submissions.
+
+</details>
+
+[Privacy policy, terms, and deletion instructions](https://majkey25.github.io/selia-speak/) ·
+[Policy source for this branch](docs/index.html) ·
+[Contact the developer](mailto:majkeylab@gmail.com)
+
+## Evidence and limits
+
+On a Huawei YAL-L21 running Android 10 without network access, a
+[17-word English replay](docs/QA.md#dictation-into-fields-of-installed-apps)
+through the floating microphone reached fields in Chrome, YouTube, Settings,
+Google Play, and Google Drive. Undo restored the fields. Recognition also
+passed on an Android 9 emulator.
+[TalkBack actions](docs/QA.md#talkback-on-huawei) started, finished, and
+undid dictation on the Huawei.
+
+These checks cover specific builds and inputs. Physical microphone input
+on Android 11+, manufacturer keyboards, spoken TalkBack feedback and
+gestures, and unplugged battery use still need verification. Dictation
+results do not establish reader compatibility. See [QA](docs/QA.md)
+for test conditions and [the specification](docs/SPEC.md) for behavior.
 
 ## Build and verify
 
-Use JDK 17, Android SDK 36, Android NDK 28.2.13676358, CMake 3.22.1, and
-the repository's Gradle wrapper:
+For maintainers with build permission under the [license](LICENSE).
+The Android application ID is `com.majkeylab.seliaspeak`. Release builds
+target `arm64-v8a`. Debug builds also include `x86_64` for emulators.
+
+Use JDK 17, Android SDK 36, NDK 28.2.13676358, and CMake 3.22.1.
+Run the [CI checks](.github/workflows/android.yml) from the repository root
+on Windows with the Gradle wrapper and uv.
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
-```
-
-APK: `app/build/outputs/apk/debug/app-debug.apk`. Debug signing is for local
-testing; it is not a Google Play production signing configuration.
-
-Run the same Astral ty check as CI from the repository root:
-
-```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain
 uvx --python 3.12 --with tokenizers==0.23.3 ty@1.0.0 check
 ```
 
-For a Google Play upload on Windows, build a release bundle and sign it:
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. CI runs
+additional model-free device tests on Android API 28 and 36.
+
+<details>
+<summary>Native tests, power measurements, and release signing</summary>
+
+`SemanticModelInstrumentedTest` needs an installed editing model. Tests
+that accept `-e semanticModel` take `gemma-4-e2b-editing`, `qwen3-17b-editing`,
+or `qwen3-06b-editing`. `LiveDictationInstrumentedTest` needs Zipformer,
+Qwen3 1.7B, and the pinned audio fixture. It covers recognition and cleanup
+with a supplied final correction. Microphone capture and accessibility
+insertion need separate checks.
+
+Add `-e powerOverlayCompareIdle true` to the
+[floating microphone power benchmark](docs/QA.md#measuring-the-floating-microphone-through-the-keyboard)
+to compare paused and ready dictation with the same keyboard and editor.
+This adds a 20-second stage per round. See
+`cache/floating-dictation-idle-control-power.txt` or
+`cache/floating-dictation-idle-control-discharge.txt` in battery-only mode.
+
+To prepare a Google Play bundle, choose a new destination for this version.
 
 ```powershell
 .\gradlew.bat :app:bundleRelease :app:lintRelease --console=plain
-pwsh -NoProfile -File scripts/sign-bundle.ps1 -Bundle app/build/outputs/bundle/release/app-release.aab -Destination release/selia-speak-0.1.0-1.aab
+pwsh -NoProfile -File scripts/sign-bundle.ps1 -Bundle app/build/outputs/bundle/release/app-release.aab -Destination release/selia-speak-upload.aab
 ```
 
-The signing command creates or reuses a dedicated upload key under
-`%USERPROFILE%/.android/selia-speak`, restricted to the current Windows user.
-Its password is encrypted with Windows DPAPI. Preserve this directory and the
-Windows profile needed to decrypt it; export the password securely before moving
-machines. It is separate from Google's Play App Signing key. The command verifies
-the signed bundle and refuses to overwrite an existing destination.
+The [signing script](scripts/sign-bundle.ps1) creates or reuses the upload
+key under `%USERPROFILE%/.android/selia-speak`. Windows DPAPI protects its
+password. Preserve that directory and the Windows profile needed to decrypt
+it. Export the password securely before changing machines. Google Play App
+Signing uses a separate key. The script verifies the signed bundle and
+refuses to overwrite an existing destination.
 
-The explicit `SemanticModelInstrumentedTest` requires the installed catalog editing
-model. Set `-e semanticModel` to `gemma-4-e2b-editing`, `qwen3-17b-editing` or
-`qwen3-06b-editing` where a test accepts it. The test exercises real inference and fails when the model is missing.
-`LiveDictationInstrumentedTest` requires Zipformer, Qwen3 1.7B and the pinned public
-audio fixture. It combines native recognition and cleanup with a supplied final
-correction, without testing microphone capture or accessibility insertion.
-Add `-e powerOverlayCompareIdle true` to the [floating microphone power benchmark](docs/QA.md#measuring-the-floating-microphone-through-the-keyboard)
-to measure paused and ready dictation with the same keyboard and editor.
-The comparison adds one 20-second stage per round. The report is
-`cache/floating-dictation-idle-control-power.txt`, or
-`cache/floating-dictation-idle-control-discharge.txt` in battery-only mode.
-See [QA](docs/QA.md) for evidence and gaps.
+</details>
 
 ## License and origin
 
-Original Selia Speak material is source-visible proprietary. Official binaries
-may be used without charge under [LICENSE](LICENSE); additional source or
-commercial rights require written permission. This is not an open-source license.
+Original Selia Speak material is **source-visible and proprietary**. You may
+inspect the source and use unmodified official releases free of charge on
+devices you own or control. The [license](LICENSE) specifies which additional
+rights require prior written permission, including building, modifying, or
+redistributing the covered material.
 
-Based on [Local Voice at 51181a9](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2).
-That previously published material retains its MIT grant. Dependencies, models,
-and contributors retain their rights. See [third-party notices](THIRD_PARTY_NOTICES.md).
+The inherited [Local Voice revision](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2)
+retains its MIT grant. Dependencies, voices, and models retain their own
+licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).

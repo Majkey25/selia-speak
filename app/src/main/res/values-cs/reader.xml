@@ -1,0 +1,14 @@
+<resources>
+    <string name="reader_disclosure">Předčítání zapnete zvlášť. Na váš pokyn Selia přečte viditelný text v aktuální aplikaci, vynechá označená hesla a text neuloží. U hlasu Androidu obdrží text jeho řečový modul.</string>
+    <string name="reader_button">Předčítání. Klepnutím zobrazíte možnosti, tažením přesunete tlačítko.</string>
+    <string name="reader_all">Přečíst obrazovku</string>
+    <string name="reader_from">Číst od místa</string>
+    <string name="reader_pick">Klepněte na text, kde má čtení začít</string>
+    <string name="reader_cancel">Zrušit</string>
+    <string name="reader_move_up">Posunout nahoru</string>
+    <string name="reader_move_down">Posunout dolů</string>
+    <string name="reader_stop">Zastavit čtení</string>
+    <string name="reader_playing">Probíhá předčítání</string>
+    <string name="reader_unavailable">Tady není dostupný text ke čtení. Zkuste jiný odstavec.</string>
+    <string name="reader_failed">Hlas nelze přehrát. Zkontrolujte hlas a jazyk v nastavení předčítání.</string>
+</resources>

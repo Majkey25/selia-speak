@@ -68,7 +68,6 @@ class FieldDraftTest {
             "Ab" to "AOKb",
             "[]" to "[OK]",
             "A 界" to "A OK界",
-            "A B" to "AOK B",
         )) {
             val caret = if (original == "A 界") 2 else 1
             val current = field.copy(text = original, selectionStart = caret, selectionEnd = caret)
@@ -76,6 +75,26 @@ class FieldDraftTest {
             assertEquals(expected, draft.replacement("OK", current, final = true)?.text)
             assertEquals(original, draft.replacement("", current, final = true)?.text)
         }
+    }
+
+    @Test fun dictatingJustBeforeWhitespaceSeparatesThePreviousWordAndPreservesTheSuffix() {
+        val prefix = "Zítra v útery\u0301"
+        for (suffix in listOf(" bude teplo", "\nDalší věta", "  dvě mezery")) {
+            val current = field.copy(text = prefix + suffix, selectionStart = prefix.length, selectionEnd = prefix.length)
+            val draft = FieldDraft(FieldSnapshot.from(current))
+            val partial = assertNotNull(draft.replacement("ráno", current))
+            assertEquals("$prefix ráno$suffix", partial.text)
+            assertEquals(prefix.length + 5, partial.cursor)
+            assertTrue(draft.previewExceedsLengthLimit("ráno", partial.text.length - 1))
+            draft.acknowledge(partial)
+            val revised = assertNotNull(draft.replacement("večer", draft.expected.facts, final = true))
+            assertEquals("$prefix večer$suffix", revised.text)
+            assertEquals(prefix.length + 6, revised.cursor)
+        }
+        val literal = field.copy(text = "A B", selectionStart = 1, selectionEnd = 1)
+        assertEquals("A OK B", FieldDraft(FieldSnapshot.from(literal)).replacement("OK", literal)?.text)
+        val uri = literal.copy(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        assertEquals("AOK B", FieldDraft(FieldSnapshot.from(uri)).replacement("OK", uri)?.text)
     }
 
     @Test fun previewLengthIncludesTheSeparatorBeforeAnExistingWord() {

@@ -2,9 +2,14 @@
 
 ## Selia Speak 0.1.0 previews
 
-Each preview since 30 November 2026 is a GitHub pre-release with its signed
-APK, checksum and notes: [releases](https://github.com/Majkey25/selia-speak/releases).
+[GitHub releases](https://github.com/Majkey25/selia-speak/releases)
+include a signed APK, checksum and release notes.
 From Preview 133 the Android version code equals the preview number.
+
+- **Preview 142 - 2026-12-16:** read visible text aloud or start at a tap
+  with an offline voice. Dictate line and paragraph breaks in English or
+  Czech. Search by model and language together. Fix spacing before existing
+  spaces and resume interrupted model downloads when a server rejects a range.
 
 - **Preview 136 - 2026-12-10:** the APK is 46% smaller (27.9 MB) and the app
   opens about 30% faster on the test phone because R8 now removes unused

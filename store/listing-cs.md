@@ -1,36 +1,42 @@
 # Název
 
-Selia Speak: Soukromý diktát
+Selia Speak: Diktuj a čti
 
 # Krátký popis
 
-Diktujte do aplikací se svou klávesnicí. Řeč zůstává v telefonu.
+Převádějte řeč na text a nechte si číst zprávy. Offline, s vlastní klávesnicí.
 
 # Úplný popis
 
-Selia Speak přidá plovoucí mikrofon nad klávesnici, kterou už používáte. Klepněte na něj v textovém poli, mluvte a dalším klepnutím diktování dokončete. Slova se zapíšou přímo do pole a tlačítko Zpět vrátí pole do původního stavu. Některé webové a formátované editory nejde bezpečně změnit; tam aplikace zobrazí text s tlačítkem Kopírovat.
+Klepněte do poznámky, zprávy nebo vyhledávacího pole. Nad vaší klávesnicí se objeví plovoucí mikrofon. Klepněte na něj, nadiktujte text a dalším klepnutím nahrávání ukončete. Před odesláním si přepis zkontrolujte. Dokud se obsah pole nezmění, můžete poslední vložení vrátit.
 
-Rozpoznávání řeči probíhá v telefonu. Model pro přepis si jednou stáhnete v aplikaci a pak diktování funguje i offline, bez účtu, bez API klíče a bez poplatků za minutu.
+Selia Speak převádí řeč na text přímo v telefonu. Stačí si jednou stáhnout model a můžete diktovat i v režimu letadlo. Diktování v telefonu je zdarma, bez účtu, klíče API a poplatků za minutu.
 
-Vyberte si model
-• Hledejte v katalogu podle jazyka.
-• Porovnejte velikost stažení, přepis během mluvení nebo po nahrávání a chybovost, kterou jsme změřili na testovacím telefonu.
-• Aplikace doporučí model s nejnižší srovnatelnou chybovostí pro váš jazyk. Model bez srovnatelného měření nikdy nedoporučí.
-• Nainstalujte více modelů a vyberte výchozí. Volitelné nastavení čeština + angličtina vybírá model podle jazyka, kterým mluvíte.
+Vyberte si model pro svůj hlas
+• Hledejte podle názvu a jazyka zároveň, třeba „Whisper čeština“. Funguje to i bez diakritiky.
+• Výběr můžete zúžit podle velikosti souborů nebo podpory průběžného přepisu.
+• U modelů s dostupným měřením uvidíte chybovost, rychlost nebo spotřebu paměti.
+• Nainstalujte si více modelů. Na stejné krátké nahrávce můžete porovnat dva z nich a vybrat si, který vám víc vyhovuje.
+• Nastavte výchozí model nebo zapněte automatický výběr modelu podle jazyka nahrávky.
 
-Text během mluvení
-Streamovací modely zobrazují slova už během mluvení. Ostatní modely zapíšou text po dokončení.
+Diktujte vlastním tempem
+• Některé modely zobrazují slova už během diktování. Jiné ukážou přepis po zastavení.
+• Přesuňte si mikrofon na vhodné místo a upravte jeho velikost.
+• Zapněte diktování řádků a ve víceřádkovém poli řekněte třeba „mléko nový řádek chléb“. Po zastavení bude každá položka na vlastním řádku. Funguje při místním přepisu bez úprav pomocí AI.
+• Pro češtinu a angličtinu můžete zapnout doplňování interpunkce a velkých písmen. Experimentální úprava textu umí zohlednit i opravy vyslovené během diktování. Výsledek si zkontrolujte nebo ponechte původní přepis.
+• Některé editory omezují změny textu. Pokud nelze přepis bezpečně vložit, Selia Speak ho může nabídnout ke zkopírování.
 
-Volitelná úprava textu (experimentální)
-Místní jazykový model opraví zjevné chyby přepisu a řídí se slovními opravami. Řeknete-li „Napiš mu, že přijdu pozdě. Vlastně nic, napiš jen OK“, zapíše se jen „OK“. Úprava je ve výchozím stavu vypnutá. S většími modely přepisu v telefonech s méně než 6 GB paměti probíhá až po zastavení a může trvat kolem 20 sekund. Původní přepis si můžete vždy ponechat.
+Poslechněte si text na obrazovce
+Poslechněte si zprávu bez kopírování. V Předčítání vyhledejte jazyk a přehrajte si ukázku. Pro češtinu i angličtinu můžete zvolit Supertonic 3, pro angličtinu také Kokoro. Využít můžete i offline hlas, který už máte v telefonu. Nastavte si rychlost a zapněte samostatné plovoucí tlačítko. Klepněte na něj a zvolte „Přečíst obrazovku“. Chcete začít u konkrétního odstavce? Zvolte „Číst od místa“ a klepněte na text. Předčítání můžete kdykoli zastavit.
 
-Soukromí jako výchozí stav
-• Nahrávky i přepisy zůstávají v telefonu, dokud nezapnete cloudového poskytovatele.
-• Cloudový přepis a cloudová úprava jsou samostatné, ve výchozím stavu vypnuté, používají vašeho poskytovatele a váš klíč a ve výchozím nastavení se před každým odesláním zeptají.
-• Pole, která se hlásí jako heslo, číslo nebo telefonní číslo, jsou blokována.
-• Mikrofon poslouchá až po klepnutí na plovoucí tlačítko.
+Jak funguje služba usnadnění
+S vaším souhlasem Selia Speak pomocí služby usnadnění Androidu rozpozná otevřenou klávesnici, přečte aktivní pole a označený text a vloží nebo upraví váš diktát. Vynechá pole označená jako heslo, číslo nebo telefonní číslo. Zprávy ani formuláře neodesílá.
 
-Oprávnění usnadnění
-Selia Speak používá službu usnadnění Androidu, aby zobrazila mikrofon nad klávesnicí, četla aktivní textové pole a vložila nadiktovaný text. Neodesílá zprávy ani formuláře. Aplikace to vysvětlí, než službu povolíte.
+Předčítání přes stejnou službu získá na váš pokyn text z viditelné části aplikace. Některé aplikace zpřístupní celý odstavec včetně řádků mimo obrazovku. Předčítání vynechá označená hesla, nepořizuje snímky obrazovky a neukládá historii čtení. U hlasu Androidu obdrží text řečový modul telefonu. Stažený hlasový balíček pracuje přímo v aplikaci Selia Speak.
 
-Vyžaduje Android 9 nebo novější na 64bitovém telefonu ARM. Rozhraní je v angličtině a češtině; jazyky přepisu závisí na nainstalovaném modelu.
+Soukromí podle vašich potřeb
+• Nahrávání spouštíte vy. Aplikace neukládá nahrávky ani historii diktování.
+• Cloudový přepis a cloudová úprava textu se zapínají zvlášť. Obě funkce jsou zpočátku vypnuté a standardně se před každým odesláním zeptají. Používáte vlastního poskytovatele a klíč API. Poskytovatel může účtovat poplatky.
+• Pro přepis se může odeslat nahrávka, pro úpravu nadiktovaný text. Původní obsah pole ani text z Předčítání se těmto službám neposílají.
+
+Vyžaduje Android 9 nebo novější na telefonu s 64bitovým procesorem ARM. Rozhraní je v češtině a angličtině. Jazyky přepisu a předčítání závisejí na zvolených modelech a hlasech.

@@ -56,6 +56,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -148,7 +149,7 @@ class MainActivity : ComponentActivity() {
     private var speechModelQueryOnOpen = ""
     private var showDisclosure by mutableStateOf(false)
     private var languageRequest by mutableStateOf<LanguageRequest?>(null)
-    private var catalogSearch by mutableStateOf<Map<String, String>>(emptyMap())
+    private var catalogSearch by mutableStateOf<ModelSearch?>(null)
     private var totalRamBytes = 0L
     private var testMode by mutableStateOf(false)
     private var testModeObserver: AutoCloseable? = null
@@ -217,6 +218,9 @@ class MainActivity : ComponentActivity() {
                     Screen.WELCOME -> Introduction()
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
+                    Screen.READER -> Page(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud, back = true) {
+                        ReaderSettingsScreen(onAccess = ::reviewAccessibility, accessReady = floatingReady())
+                    }
                     Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_cloud, back = true) {
                         CloudSettingsScreen(cloudRevision, ::openUrl)
                     }
@@ -229,9 +233,8 @@ class MainActivity : ComponentActivity() {
                             appearance = next
                         }
                     }
-                    Screen.PLACEMENT -> MicrophonePlacement(this@MainActivity, floatingReady(), onReviewAccess = {
-                        if (disclosureAccepted) openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else showDisclosure = true
-                    }, onClose = closePlacement)
+                    Screen.PLACEMENT -> MicrophonePlacement(this@MainActivity, floatingReady(),
+                        onReviewAccess = ::reviewAccessibility, onClose = closePlacement)
                 }
                 if (showDisclosure) AccessibilityDisclosure()
                 trialChoice?.let { choice -> ModelTrialDialog(choice) }
@@ -242,6 +245,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        ServiceConnection.updateAppVisible(true)
         testModeObserver = UserSettings.observeTestMode(this, ::updateTestMode)
         CloudSettings.registerListener(cloudListener)
         refreshCloudProfiles()
@@ -258,6 +262,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        ServiceConnection.updateAppVisible(false)
         testModeObserver?.close()
         testModeObserver = null
         CloudSettings.unregisterListener(cloudListener)
@@ -765,6 +770,7 @@ class MainActivity : ComponentActivity() {
             }
             Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
             Secondary(getString(R.string.appearance_title), R.drawable.ic_contrast) { screen = Screen.APPEARANCE }
+            Secondary(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud) { screen = Screen.READER }
             Column {
                 TextButton(onClick = { advanced = !advanced }, modifier = Modifier.heightIn(min = 48.dp)) {
                     IconLabel(getString(if (advanced) R.string.hide_advanced else R.string.advanced_settings),
@@ -815,6 +821,10 @@ class MainActivity : ComponentActivity() {
             }
             Text(if (defersCleanup) getString(R.string.semantic_large_stream_after_stop, installed.name) else getString(R.string.semantic_mode),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        SettingSwitch(R.string.spoken_breaks, R.string.spoken_breaks_help, R.drawable.ic_edit,
+            config.spokenLineBreaks) {
+            persist { SpeakSettings.setSpokenLineBreaks(this, it) }
         }
         Secondary(getString(R.string.install_semantic), R.drawable.ic_models) { openModels(ModelRole.SEMANTIC) }
         Secondary(getString(if (config.correctionCue == null) R.string.correction_cue_off else R.string.correction_cue),
@@ -1040,14 +1050,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun reviewAccessibility() {
+        if (disclosureAccepted) openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else showDisclosure = true
+    }
+
     @Composable
     private fun Permissions() {
         val floatingReady = floatingReady()
         // Enabled in Android settings with the disclosure accepted, but not bound yet.
         val notRunning = accessibilityEnabled && disclosureAccepted && !floatingReady
-        val reviewAccess: () -> Unit = {
-            if (disclosureAccepted) openIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else showDisclosure = true
-        }
+        val reviewAccess: () -> Unit = ::reviewAccessibility
         Text(getString(R.string.permission_explanation))
         Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted)
         if (!microphoneGranted) Primary(getString(R.string.allow_microphone), R.drawable.ic_mic) {
@@ -1083,6 +1095,7 @@ class MainActivity : ComponentActivity() {
                     Text(getString(R.string.accessibility_disclosure_recording))
                     Text(getString(R.string.accessibility_disclosure_insertion))
                     Text(getString(R.string.accessibility_disclosure_secure_fields))
+                    Text(getString(R.string.reader_disclosure))
                     Text(getString(R.string.accessibility_disclosure_network))
                     // The whole row toggles, so the label is announced once and is part of the touch target.
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -1317,19 +1330,15 @@ class MainActivity : ComponentActivity() {
         var sort by rememberSaveable(browserRole) { mutableStateOf(ModelSort.SIZE) }
         var filtersExpanded by rememberSaveable(browserRole) { mutableStateOf(browseLiveModels && browserRole == ModelRole.ASR) }
         var installedOnly by rememberSaveable(browserRole) { mutableStateOf(false) }
-        val search = query.trim().lowercase(Locale.ROOT)
-        val preparingSearch = search.isNotEmpty() && catalogSearch.isEmpty()
+        val search = query.trim()
+        val preparingSearch = search.isNotEmpty() && catalogSearch == null
         if (preparingSearch) LaunchedEffect(Unit) {
             catalogSearch = withContext(Dispatchers.Default) {
-                val locale = resources.configuration.locales[0]
-                val names = ModelCatalog.models.flatMap(ModelSpec::languages).distinct()
-                    .associateWith { Locale.forLanguageTag(it).getDisplayName(locale) }
-                ModelCatalog.models.associate { model ->
-                    model.id to (listOf(model.name, model.id, model.family.name) +
-                        model.languages.map { "$it ${names.getValue(it)}" } + model.languageVariants)
-                        .joinToString("\n").lowercase(Locale.ROOT)
-                }
+                ModelSearch(ModelCatalog.models, resources.configuration.locales[0])
             }
+        }
+        val searchResults = remember(catalogSearch, search) {
+            if (search.isEmpty()) null else catalogSearch?.matchingIds(search).orEmpty()
         }
         val matching = ModelCatalog.models.filter { model ->
             model.role == browserRole && languages.all { it in model.languages || it in model.languageVariants } &&
@@ -1339,7 +1348,7 @@ class MainActivity : ComponentActivity() {
                 (!streamingOnly || model.directLivePreview) &&
                 (!measuredOnly || model.benchmarks.any { languages.isEmpty() || it.language in languages }) &&
                 (!compatibleOnly || model.minRamBytes == null || model.minRamBytes <= totalRamBytes) &&
-                (search.isEmpty() || catalogSearch[model.id]?.contains(search) == true)
+                (searchResults == null || model.id in searchResults)
         }
         val errorComparison = language?.let { comparableBenchmarks(matching, it) }.orEmpty()
         val speedComparison = language?.let { comparableDecodeBenchmarks(matching, it) }.orEmpty()
@@ -1407,7 +1416,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     OutlinedTextField(query, { query = it.take(100) }, Modifier.fillMaxWidth(), singleLine = true,
-                        leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_models)) })
+                        leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_models)) },
+                        trailingIcon = if (query.isEmpty()) null else {{
+                            IconButton(onClick = { query = "" }) {
+                                Icon(painterResource(R.drawable.ic_close), getString(R.string.model_search_clear))
+                            }
+                        }})
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CatalogChip(getString(R.string.all_models), R.drawable.ic_models, !installedOnly) { installedOnly = false }
                         CatalogChip(getString(R.string.installed_filter), R.drawable.ic_check, installedOnly) { installedOnly = true }
@@ -1743,9 +1757,10 @@ class MainActivity : ComponentActivity() {
     ) {
         var query by rememberSaveable { mutableStateOf("") }
         var selected by rememberSaveable(current) { mutableStateOf(current) }
-        val options = remember(available) { available.map { it to languageName(it) }.sortedBy { it.second } }
+        val options = remember(available) { languageOptions(available, resources.configuration.locales[0]) }
         val matching = remember(options, query) {
-            options.filter { (code, name) -> code.contains(query, true) || name.contains(query, true) }
+            val key = query.searchKey()
+            options.filter { key in it.aliases }
         }
         val resultsState = key(query) { rememberLazyListState() }
         AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.safeDrawingPadding().dialogEntrance(),
@@ -1762,7 +1777,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.all_languages)) }
                         }
-                        items(matching, key = { it.first }) { (code, name) ->
+                        items(matching, key = { it.code }) { (code, name) ->
                             val checked = code in selected
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox,
                                 onValueChange = { selected = if (it) selected + code else selected - code }),
@@ -1784,10 +1799,11 @@ class MainActivity : ComponentActivity() {
     private fun LanguageDialog(request: LanguageRequest) {
         var query by remember(request) { mutableStateOf("") }
         val languageNames = remember(request) {
-            request.languages.map { it to languageName(it) }.sortedBy { it.second }
+            languageOptions(request.languages, resources.configuration.locales[0])
         }
         val languages = remember(languageNames, query) {
-            languageNames.filter { (code, name) -> code.contains(query, true) || name.contains(query, true) }
+            val key = query.searchKey()
+            languageNames.filter { key in it.aliases }
         }
         val pick: (String?) -> Unit = { language ->
             if (languageRequest === request) {
@@ -1802,7 +1818,7 @@ class MainActivity : ComponentActivity() {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(query, { query = it.take(80) }, singleLine = true,
                         leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_languages)) })
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 360.dp), state = key(query) { rememberLazyListState() }) {
                         if (request.allowAutomatic) item {
                             TextButton(onClick = { pick(null) },
                                 modifier = Modifier.fillMaxWidth().semantics { selected = request.selected == null }) {
@@ -1810,7 +1826,7 @@ class MainActivity : ComponentActivity() {
                                     if (request.selected == null) R.drawable.ic_check else R.drawable.ic_language)
                             }
                         }
-                        items(languages, key = { it.first }) { (code, name) ->
+                        items(languages, key = { it.code }) { (code, name) ->
                             TextButton(onClick = { pick(code) },
                                 modifier = Modifier.fillMaxWidth().semantics { selected = code == request.selected }) {
                                 if (code == request.selected) IconLabel(name, R.drawable.ic_check, fontWeight = FontWeight.Bold)
@@ -2000,7 +2016,7 @@ class MainActivity : ComponentActivity() {
         val fromModelTrial: Boolean = false, val onPick: (String?) -> Unit,
     )
     private class NextStep(val title: Int, val detail: Int, val action: Int, @param:DrawableRes val icon: Int, val run: () -> Unit)
-    private enum class Screen { WELCOME, DASHBOARD, MODELS, CLOUD, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
+    private enum class Screen { WELCOME, DASHBOARD, MODELS, CLOUD, READER, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
     private enum class ModelSort { SIZE, ERROR, SPEED }
 
     private sealed interface ModelTrialState {

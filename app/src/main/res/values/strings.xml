@@ -107,6 +107,8 @@
     <string name="semantic_help">The local editing model fixes clear recognition errors using the sentence context, adds punctuation, and applies spoken corrections. Edits can appear while you speak when the speech model, editing model and device support it. Otherwise you see the edited text after Stop.</string>
     <string name="semantic_mode">Cleaned text is final only after you finish recording.</string>
     <string name="correction_cue">Spoken correction cue</string>
+    <string name="spoken_breaks">Dictate line breaks</string>
+    <string name="spoken_breaks_help">Say “new line” or “new paragraph” between phrases. Works after Stop in multiline fields with local dictation and AI cleanup off. Also understands Czech.</string>
     <string name="correction_cue_off">Spoken correction cue (off)</string>
     <string name="correction_cue_phrase">Cue phrase</string>
     <string name="correction_cue_example">Dictation correction</string>
@@ -218,13 +220,13 @@
     <string name="search_languages">Search languages</string>
     <string name="privacy_terms">Privacy, terms and data deletion</string>
     <string name="accessibility_name">Selia Speak floating microphone</string>
-    <string name="accessibility_description">Dictate into the active text field with your usual keyboard.</string>
-    <string name="accessibility_disclosure_title">Before enabling the floating microphone</string>
+    <string name="accessibility_description">Dictate into the active field with your usual keyboard. Optionally read visible text aloud on request.</string>
+    <string name="accessibility_disclosure_title">Before enabling accessibility access</string>
     <string name="accessibility_disclosure_field_access">Selia Speak reads the active text field and its selection to return your dictated text to the same place safely.</string>
     <string name="accessibility_disclosure_recording">The microphone listens only after you tap or hold the floating button.</string>
     <string name="accessibility_disclosure_insertion">Selia Speak inserts or updates the text you dictate in the verified field. It does not send messages or submit forms.</string>
-    <string name="accessibility_disclosure_secure_fields">Fields marked by the app as passwords, numbers or phone input are blocked. Some apps do not report an input type.</string>
-    <string name="accessibility_disclosure_network">Dictation runs on this phone by default. You can choose to share a recording or its transcript with separate cloud providers after Stop. Selia asks before each send by default. Existing text in the field stays on this phone. The app also uses the internet to download models.</string>
+    <string name="accessibility_disclosure_secure_fields">Dictation skips fields marked as passwords, numbers or phone input. Some apps do not report an input type.</string>
+    <string name="accessibility_disclosure_network">Dictation runs on this phone by default. You can choose to share a recording or its transcript with separate cloud providers after Stop. Selia asks before each send by default and does not send existing field text to these providers. The app also uses the internet to download models.</string>
     <string name="accessibility_disclosure_consent">I understand and agree to this use of accessibility access.</string>
     <string name="accessibility_disclosure_continue">Agree and open settings</string>
     <string name="accessibility_disclosure_open">Review floating microphone access</string>

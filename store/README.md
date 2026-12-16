@@ -13,11 +13,16 @@ The script checks the required 512 by 512 pixel dimensions.
 
 [listing-en.md](listing-en.md) and [listing-cs.md](listing-cs.md) hold the
 title, short description and full description. They fit Play's limits of
-30, 80 and 4,000 characters. Every claim matches the README and the measured
-results in [QA](../docs/QA.md).
+30, 80 and 4,000 characters. The copy featuring Read aloud is prepared for
+the first version with that feature. Publish it only with the matching build.
+Include a demonstration of the separate opt-in, reading from a selected
+paragraph and stopping playback in the accessibility declaration. Review
+the media playback foreground service declaration, the privacy policy and
+Data safety answers alongside the app bundle. Keep test text fictional.
 
-`screenshots/en` holds five English phone screenshots from a debug build of
-the Preview 133 source on a Huawei YAL-L21: the floating microphone over Gboard on the
+The first five English phone screenshots in `screenshots/en` come from
+a debug build of the Preview 133 source on a Huawei YAL-L21. They show
+the floating microphone over Gboard on the
 app's own placement screen, the dashboard, both model catalogs and
 Appearance. They show only Selia Speak screens and no personal data. The
 script below removes the status bar and widens each image with its own edge
@@ -30,6 +35,13 @@ pwsh -NoProfile -File scripts/crop-store-screenshot.ps1 -Source raw.png -Destina
 `screenshots/cs` holds the same five screens in Czech, taken on an Android 16
 emulator with a fresh install (one speech model, routing off) and the app
 language set to Czech. Crop those with `-Top 130`.
+
+The sixth screenshot in each language shows the new Read aloud screen.
+These 1440 × 2880 RGB captures use the app's Compose layout rendered by
+Robolectric's native graphics mode. English shows the available downloads.
+Czech shows an installed Supertonic 3 pack, the selected speaker and the
+sample button. The Android engine list is empty in this test environment.
+These screenshots accompany the reader build only.
 
 `feature-graphic-en.png` and `feature-graphic-cs.png` are the 1024 by 500
 feature graphics, 24-bit PNG without alpha. Both are rendered from

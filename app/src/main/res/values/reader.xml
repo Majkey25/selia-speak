@@ -1,0 +1,14 @@
+<resources>
+    <string name="reader_disclosure">Read aloud is off until you enable it separately. When you ask to listen, Selia reads visible text in the current app, skips marked passwords and keeps no copy. If you choose an Android voice, its speech engine receives that text.</string>
+    <string name="reader_button">Read aloud. Tap for options or drag to move.</string>
+    <string name="reader_all">Read screen</string>
+    <string name="reader_from">Start here</string>
+    <string name="reader_pick">Tap the text to start reading there</string>
+    <string name="reader_cancel">Cancel</string>
+    <string name="reader_move_up">Move up</string>
+    <string name="reader_move_down">Move down</string>
+    <string name="reader_stop">Stop reading</string>
+    <string name="reader_playing">Reading aloud</string>
+    <string name="reader_unavailable">No readable text here. Try a different text block.</string>
+    <string name="reader_failed">Can’t play this voice. Check the voice and language in Read aloud.</string>
+</resources>

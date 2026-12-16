@@ -28,6 +28,18 @@ class ExternalEditorActivity : Activity() {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (intent.getBooleanExtra(READ_ALOUD_FIXTURE, false)) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            setContentView(Button(this).apply {
+                text = READER_LABEL
+                textSize = 16f
+                isSingleLine = true
+                isAllCaps = false
+                gravity = android.view.Gravity.CENTER
+                setOnClickListener { text = "Activated" }
+            })
+            return
+        }
         intent.getStringExtra(WEB_EDITOR_KIND)?.let {
             showWebEditor(it)
             return
@@ -139,6 +151,8 @@ class ExternalEditorActivity : Activity() {
     }
 
     companion object {
+        const val READ_ALOUD_FIXTURE = "read_aloud_fixture"
+        const val READER_LABEL = "Příští vlak přijede za pět minut."
         const val WEB_EDITOR_KIND = "web_editor_kind"
         const val APPEND_TO_WORD = "append_to_word"
         const val CLOSE_FIXTURE = "close_fixture"

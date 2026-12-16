@@ -6,26 +6,19 @@ import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import java.io.EOFException
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
-import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 internal class InsufficientModelStorage(val missingBytes: Long) : IOException("Not enough space to install the model")
@@ -330,65 +323,40 @@ class ModelRepository internal constructor(
         return false
     }
 
-    private suspend fun downloadFile(model: ModelFile, destination: File, existing: Long, onProgress: (Long) -> Unit) =
-        supervisorScope {
-            val connection = AtomicReference<HttpURLConnection?>()
-            val worker = async {
-                val partial = partialFile(destination)
-                val request = openConnection(URL(model.url)).apply {
-                    connectTimeout = 30_000
-                    readTimeout = 30_000
-                    setRequestProperty("User-Agent", "SeliaSpeak/0.1")
-                    if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
-                }
-                connection.set(request)
-                try {
-                    ensureActive()
-                    receiveFile(request, partial, existing, model, onProgress)
-                } catch (error: InvalidModelBody) {
-                    discardInvalidPartial(partial)
-                    throw error
-                } finally {
-                    connection.getAndSet(null)?.disconnect()
-                }
-                ensureActive()
-                check(partial.renameTo(destination)) { "Could not finish model download" }
+    private suspend fun downloadFile(model: ModelFile, destination: File, existing: Long, onProgress: (Long) -> Unit) {
+        val partial = partialFile(destination)
+        downloadComponent(model.url, existing, openConnection) { request, status, requested ->
+            check(status == HttpURLConnection.HTTP_OK || status == HttpURLConnection.HTTP_PARTIAL) {
+                "Model download failed: HTTP $status"
             }
+            val offset = if (status == HttpURLConnection.HTTP_PARTIAL) requested else 0L
+            if (status == HttpURLConnection.HTTP_PARTIAL) require(
+                request.getHeaderField("Content-Range") == "bytes $offset-${model.size - 1}/${model.size}",
+            ) { "Invalid model download range" }
             try {
-                worker.await()
-            } catch (cancelled: CancellationException) {
-                // Disconnect on IO and keep the mutation guard until the blocking reader exits.
-                withContext(NonCancellable) { connection.getAndSet(null)?.disconnect() }
-                throw cancelled
+                receiveFile(request, partial, existing, offset, model, onProgress)
+            } catch (error: InvalidModelBody) {
+                discardInvalidPartial(partial)
+                throw error
             }
         }
+        coroutineContext.ensureActive()
+        check(partial.renameTo(destination)) { "Could not finish model download" }
+    }
 
     private suspend fun receiveFile(
         request: HttpURLConnection,
         partial: File,
         existing: Long,
+        offset: Long,
         model: ModelFile,
         onProgress: (Long) -> Unit,
     ) {
-        val status = request.responseCode
-        check(status == HttpURLConnection.HTTP_OK || status == HttpURLConnection.HTTP_PARTIAL) {
-            "Model download failed: HTTP $status"
-        }
-        val append = existing > 0 && status == HttpURLConnection.HTTP_PARTIAL
-        val offset = if (append) existing else 0L
-        if (status == HttpURLConnection.HTTP_PARTIAL) require(
-            request.getHeaderField("Content-Range") == "bytes $offset-${model.size - 1}/${model.size}",
-        ) { "Invalid model download range" }
         val contentLength = request.contentLengthLong
         require(contentLength == -1L || contentLength == model.size - offset) { "Unexpected model download size" }
         var written = offset
         request.inputStream.use { input ->
-            // A server can ignore Range. Rewrite from zero without truncating saved bytes
-            // in case this transfer stops earlier. Only a complete, verified file can be installed.
-            val stream = if (existing > 0 && !append) {
-                Files.newOutputStream(partial.toPath(), StandardOpenOption.WRITE)
-            } else FileOutputStream(partial, append)
-            stream.buffered().use { output ->
+            partial.componentOutput(existing, offset).buffered().use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 while (true) {
                     coroutineContext.ensureActive()

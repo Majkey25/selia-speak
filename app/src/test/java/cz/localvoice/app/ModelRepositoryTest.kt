@@ -251,6 +251,50 @@ class ModelRepositoryTest {
     }
 
     @Test
+    fun rejectedRangeRetriesOnlyThatComponentWithoutDiscardingSavedProgress() = runBlocking {
+        val fixture = fixtureModel()
+        val model = fixture.copy(files = fixture.files + fixture.files.single().copy(name = "second.onnx"))
+        val rejected = Response("", requestedRange = "bytes=3-", status = "416 Range Not Satisfiable")
+        withServer(
+            listOf(model),
+            Response("model"), Response("mod", contentLength = null),
+            rejected, Response("m", contentLength = null),
+            rejected, Response("model"),
+        ) { repository, calls ->
+            assertFailsWith<IOException> { repository.download(model) { _, _ -> } }
+            val progress = mutableListOf<Long>()
+            assertFailsWith<IOException> { repository.download(model) { bytes, _ -> progress += bytes } }
+            assertEquals(8L, repository.partialDownloadBytes(model))
+            assertTrue(progress.all { it >= 8L })
+            assertFalse(repository.isInstalled(model))
+            repository.download(model) { _, _ -> }
+            assertEquals(6, calls.get())
+            assertTrue(repository.verify(model))
+        }
+    }
+
+    @Test
+    fun rejectedRangeFallbackStopsOnRepeatedRejectionAndVerifiesTheFullBody() = runBlocking {
+        val model = fixtureModel()
+        val rejected = Response("", requestedRange = "bytes=2-", status = "416 Range Not Satisfiable")
+        withServer(
+            listOf(model),
+            rejected, rejected.copy(requestedRange = null),
+            rejected, Response("other"),
+        ) { repository, calls ->
+            val partial = repository.directory(model).apply { mkdirs() }.resolve("model.onnx.part")
+            partial.writeText("mo")
+            assertFailsWith<IllegalStateException> { repository.download(model) { _, _ -> } }
+            assertEquals(2, calls.get())
+            assertEquals("mo", partial.readText())
+            assertFailsWith<IllegalArgumentException> { repository.download(model) { _, _ -> } }
+            assertEquals(4, calls.get())
+            assertFalse(partial.exists())
+            assertFalse(repository.isInstalled(model))
+        }
+    }
+
+    @Test
     fun progressObserverFailureKeepsDownloadedBytes() = runBlocking {
         val model = fixtureModel()
         withServer(
@@ -431,6 +475,7 @@ class ModelRepositoryTest {
         val contentLength: Int? = body.length,
         val contentRange: String? = null,
         val requestedRange: String? = null,
+        val status: String = if (contentRange == null) "200 OK" else "206 Partial Content",
     )
 
     private suspend fun withServer(
@@ -452,8 +497,7 @@ class ModelRepositoryTest {
                         .toList()
                     assertEquals(listOfNotNull(reply.requestedRange), range)
                     val response = buildString {
-                        val status = if (reply.contentRange == null) "200 OK" else "206 Partial Content"
-                        append("HTTP/1.1 $status\r\nConnection: close\r\n")
+                        append("HTTP/1.1 ${reply.status}\r\nConnection: close\r\n")
                         reply.contentLength?.let { append("Content-Length: $it\r\n") }
                         reply.contentRange?.let { append("Content-Range: $it\r\n") }
                         append("\r\n${reply.body}")

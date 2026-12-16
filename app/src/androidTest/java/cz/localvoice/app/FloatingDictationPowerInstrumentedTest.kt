@@ -744,32 +744,6 @@ class FloatingDictationPowerInstrumentedTest {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun enableExternalEditorTestService(context: Context, automation: UiAutomation): AutoCloseable {
-        check(UserSettings.accessibilityDisclosureAccepted(context)) { "Accept the disclosure on the test device first" }
-        val resolver = context.contentResolver
-        val setting = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        val original = Settings.Secure.getString(resolver, setting)
-        val service = ComponentName(context, VoiceAccessibilityService::class.java)
-        val enabled = original.orEmpty().split(':').filter(String::isNotEmpty)
-        check(enabled.none { ComponentName.unflattenFromString(it) == service }) {
-            "Turn off the Selia Speak accessibility service before starting the test"
-        }
-        val temporary = (enabled + service.flattenToString()).joinToString(":")
-        fun writeServices(value: String?) {
-            automation.adoptShellPermissionIdentity(Manifest.permission.WRITE_SECURE_SETTINGS)
-            try {
-                check(Settings.Secure.putString(resolver, setting, value)) { "Could not update the test service setting" }
-            } finally {
-                automation.dropShellPermissionIdentity()
-            }
-        }
-        writeServices(temporary)
-        return AutoCloseable {
-            if (Settings.Secure.getString(resolver, setting) == temporary) writeServices(original)
-        }
-    }
-
     @Test
     fun pausedDictationUnsubscribesFromTextAndResumingRestoresTheMicrophone() = runBlocking<Unit>(Dispatchers.Default) {
         val arguments = InstrumentationRegistry.getArguments()
@@ -6476,6 +6450,32 @@ class FloatingDictationPowerInstrumentedTest {
 
     private fun AccessibilityNodeInfo.click() {
         check(performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "The floating control rejected the click" }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+internal fun enableExternalEditorTestService(context: Context, automation: UiAutomation): AutoCloseable {
+    check(UserSettings.accessibilityDisclosureAccepted(context)) { "Accept the disclosure on the test device first" }
+    val resolver = context.contentResolver
+    val setting = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    val original = Settings.Secure.getString(resolver, setting)
+    val service = ComponentName(context, VoiceAccessibilityService::class.java)
+    val enabled = original.orEmpty().split(':').filter(String::isNotEmpty)
+    check(enabled.none { ComponentName.unflattenFromString(it) == service }) {
+        "Turn off the Selia Speak accessibility service before starting the test"
+    }
+    val temporary = (enabled + service.flattenToString()).joinToString(":")
+    fun writeServices(value: String?) {
+        automation.adoptShellPermissionIdentity(Manifest.permission.WRITE_SECURE_SETTINGS)
+        try {
+            check(Settings.Secure.putString(resolver, setting, value)) { "Could not update the test service setting" }
+        } finally {
+            automation.dropShellPermissionIdentity()
+        }
+    }
+    writeServices(temporary)
+    return AutoCloseable {
+        if (Settings.Secure.getString(resolver, setting) == temporary) writeServices(original)
     }
 }
 

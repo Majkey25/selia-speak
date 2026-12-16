@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_settings_title">Předčítání</string>
+    <string name="reader_settings_license_restrictions">Licence OpenRAIL-M omezuje, jak tento balíček smíte používat. Před stažením nebo použitím si přečtěte licenci.</string>
+    <string name="reader_settings_switch">Zobrazit tlačítko předčítání</string>
+    <string name="reader_settings_select_first">Než tlačítko zapnete, vyberte si nainstalovaný hlas.</string>
+    <string name="reader_settings_usage">Klepnutím na plovoucí tlačítko otevřete nabídku předčítání. Pokud chcete začít u konkrétního odstavce, vyberte „Číst od místa“ a klepněte na text.</string>
+    <string name="reader_settings_missing">Uložený hlas není dostupný. Vyberte jiný nebo ho znovu nainstalujte.</string>
+    <string name="reader_settings_access">Zkontrolovat přístup pro usnadnění</string>
+    <string name="reader_settings_consent_title">Povolit předčítání viditelného textu?</string>
+    <string name="reader_settings_consent_access">Selia Speak získá viditelné bloky textu z aktuální aplikace přes službu usnadnění Androidu až na váš pokyn. V nabídce plovoucího tlačítka zvolte „Přečíst obrazovku“, nebo vyberte „Číst od místa“ a klepněte na text.</string>
+    <string name="reader_settings_consent_bounds">Pokud aplikace neuvádí polohu jednotlivých znaků, může blok obsahovat i text mimo obrazovku.</string>
+    <string name="reader_settings_consent_privacy">Selia vynechá pole označená jako hesla. Předčítaný text neukládá ani neodesílá do cloudu.</string>
+    <string name="reader_settings_consent_voice">Stažené hlasy běží v tomto zařízení. Pokud vyberete hlas, který Android označuje jako offline, text dostane jeho modul pro převod textu na řeč.</string>
+    <string name="reader_settings_agree">Souhlasím a zapínám</string>
+    <string name="reader_settings_language">Jazyk předčítání · %1$s</string>
+    <string name="reader_settings_no_languages">Žádný jazyk neodpovídá. Zkuste název nebo kód jazyka.</string>
+    <string name="reader_settings_android">Offline hlasy Androidu</string>
+    <string name="reader_settings_loading">Kontroluji nainstalované hlasy…</string>
+    <string name="reader_settings_no_android">Android pro tento jazyk nenabízí žádný nainstalovaný offline hlas.</string>
+    <string name="reader_settings_android_help">Při použití těchto hlasů dostane text řečový modul Androidu.</string>
+    <string name="reader_settings_choose_android">Vybrat hlas Androidu</string>
+    <string name="reader_settings_switch_android">Přejít na hlas Androidu?</string>
+    <string name="reader_settings_engine_consent">Předčítání je zapnuté. Když vyberete hlas %1$s, dostane předčítaný text řečový modul Androidu. Android tento hlas označuje jako offline.</string>
+    <string name="reader_settings_use_android">Použít hlas Androidu</string>
+    <string name="reader_settings_packs">Hlasy ke stažení</string>
+    <string name="reader_settings_keep_open">Do dokončení stahování nechte tuto obrazovku otevřenou.</string>
+    <string name="reader_settings_no_packs">Pro tento jazyk není dostupný žádný balíček hlasů.</string>
+    <string name="reader_settings_details">Jazyky (%1$d) · Hlasy (%2$d)</string>
+    <string name="reader_settings_hide_details">Skrýt podrobnosti</string>
+    <string name="reader_settings_source">Zdroj</string>
+    <string name="reader_settings_license">Licence</string>
+    <string name="reader_settings_speaker">Vybrat hlas</string>
+    <string name="reader_settings_current_speaker">Hlas · %1$s</string>
+    <string name="reader_settings_remove">Odstranit %1$s?</string>
+    <string name="reader_settings_remove_info">Balíček hlasů si můžete později znovu stáhnout.</string>
+    <string name="reader_settings_remove_current">Tím zrušíte výběr hlasu a vypnete předčítání. Balíček si můžete později znovu stáhnout.</string>
+    <string name="reader_settings_remove_error">Balíček hlasů se nepodařilo odstranit. Zastavte přehrávání a zkuste to znovu.</string>
+    <string name="reader_settings_storage_error">Soubory tohoto balíčku hlasů se nepodařilo ověřit.</string>
+    <string name="reader_settings_speed">Rychlost čtení</string>
+    <string name="reader_settings_rate">%1$s×</string>
+    <string name="reader_settings_selected">Vybraný hlas · %1$s · %2$s</string>
+    <string name="reader_settings_play">Přehrát ukázku</string>
+    <string name="reader_settings_stop">Zastavit ukázku</string>
+    <string name="reader_settings_play_error">Ukázku se nepodařilo přehrát. Zkuste to znovu nebo vyberte jiný hlas.</string>
+</resources>

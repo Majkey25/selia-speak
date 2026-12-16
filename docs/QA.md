@@ -1,5 +1,96 @@
 # Selia Speak verification
 
+## Dictation, model search and downloads, 16 December 2026
+
+The expanded debug suite passed all 414 JVM tests with no skips. Both debug
+APKs, the unsigned ARM64 release APK and the release bundle built. Lint
+reported zero errors, 20 debug warnings and 21 release warnings. The native
+voice callback was still present in both release outputs after shrinking.
+These checks cover the working tree, including the reader described below.
+
+* The editor tests cover word boundaries before existing spaces, combining
+  accents, literal insertion inside a word and unchanged URL input.
+* The spoken line and paragraph commands are opt-in. Tests cover Czech and
+  English, unsuitable fields, persistence and putting the original words
+  back after formatting.
+* Search tests cover native names, accents, regional tags and combinations
+  of languages with a model name. A language code in a combined query must
+  match a supported language.
+* Model and voice downloads simulate a server rejecting a range. The retry
+  starts at byte zero, preserves earlier progress on a short interruption
+  and checks the final file. A second rejection terminates the attempt.
+
+On Android 16 the new line-break setting survived activity recreation
+without an installed editing model. The catalog test verified that clearing
+the search preserves the installed filter and that `parakeet cestina` finds
+two models in the full catalog. The initial test timed out. The updated
+test scrolls to the filter and checks its selection before counting results.
+The four reader settings tests also passed.
+
+## Read aloud, 16 December 2026
+
+The optional [reader](READ_ALOUD.md) first ships in version 142. These
+checks cover its development builds. Preview 141 predates the reader.
+
+The debug APK and instrumentation APK built successfully. All 401 JVM
+tests passed, including 69 for the reader, voice packs and playback.
+Debug lint completed with 20 warnings and no errors. An Android 16
+emulator ran the six reader instrumentation tests together in 49.867 s.
+All six passed.
+
+The ARM64 release APK and app bundle also built. R8 warned about Kotlin
+metadata. Inspection of the DEX in both outputs confirmed the native
+callback `VoiceProgressCallback.invoke([F)Ljava/lang/Integer;` survived
+shrinking. Both packages contain the ARM64 sherpa JNI library. Voice packs
+remain separate downloads. These were local build checks only. The release
+variant still needs playback testing on a physical phone.
+
+On an Android 16 x86_64 emulator, the debug build verified the installed
+voice files before loading each model. `ReaderVoiceInstrumentedTest`
+generated the following mono PCM for a short public test sentence in each
+language using the first speaker at normal speed.
+
+| Model | Language | Sample rate | Samples |
+| --- | --- | ---: | ---: |
+| Supertonic 3 | Czech | 44,100 Hz | 142,270 |
+| Supertonic 3 | English | 44,100 Hz | 90,326 |
+| Kokoro 82M | English | 24,000 Hz | 40,941 |
+
+The test checks the duration, finite samples and a signal above 0.001. It
+also verifies that the installed Kokoro pack refuses Czech. This does not
+grade pronunciation, speaker preference or performance on an ARM phone.
+Both pinned packs were downloaded and verified on the host before staging
+them on the emulator. No personal text or speech was used.
+
+For a dedicated test device, pass `-e readerPacks installed` to the Android
+test runner with `ReaderVoiceInstrumentedTest`. Use `-e readerPacks download`
+only when the device should fetch the packs. The four settings tests in
+`ReaderSettingsScreenInstrumentedTest` run without model downloads. They
+cover language search, enabling the reader and choosing an Android voice.
+
+For the overlay test, use a fresh, disposable debug emulator with Supertonic
+installed and no enabled accessibility services. Run
+`ReaderOverlayInstrumentedTest` with `-e readerOverlayEmulator true`.
+The fixture places a clickable Czech sentence underneath the selection
+overlay. With Supertonic 3, both **Start here** and **Read screen** produced
+active Android playback. **Stop reading** ended each stream and the
+underlying button received no click. The fixture restores its test settings.
+This caught a playback failure missed by the synthesis test. Android
+requires complete float frames in the audio buffer, including at 44.1 kHz.
+
+In the debug app, the dashboard and the Czech F1 sample were accessible
+without microphone or accessibility permission. After the two opt-ins, the
+[floating button](reader/access.png) appeared above Android Settings.
+The first overlay check used a fixture in the app process. The follow-up
+used a button in a separate package and process (`com.majkeylab.seliaspeak.test`).
+Android system dialogs initially covered the fixture. The device controller
+and test runner also competed for the single UI automation connection.
+After dismissing those dialogs and releasing the controller, the test
+passed in 24.889 s. Both modes played and stopped with the external button
+intact. This checks a native Android button. Installed system voices on
+physical phones and individual third-party accessibility trees still need
+device checks.
+
 ## Optional cloud consent, 2 December 2026
 
 The JVM transport tests use a local HTTPS server and synthetic credentials.

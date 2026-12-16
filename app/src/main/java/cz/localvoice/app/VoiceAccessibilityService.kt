@@ -119,6 +119,8 @@ class VoiceAccessibilityService : AccessibilityService() {
     private var refreshAfterCancellation = false
     private var cleanupDrain: Job? = null
     private var placementObserver: Job? = null
+    private var reader: ScreenReader? = null
+    private var readerConfig: ReaderConfig? = null
     private var subscribedEditorEvents: Int? = null
     private var editorKeyboardVisible = false
     private val dictationRecognition = DictationRecognition(this)
@@ -152,7 +154,12 @@ class VoiceAccessibilityService : AccessibilityService() {
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { store, _ ->
         scope.launch {
             if (placementObserver == null) return@launch
+            if (store === getSharedPreferences(ReaderSettings.PREFERENCES, MODE_PRIVATE)) {
+                updateReader()
+                return@launch
+            }
             if (store === getSharedPreferences(PREFERENCES, MODE_PRIVATE)) {
+                updateReader()
                 val updated = UserSettings.appearance(this@VoiceAccessibilityService)
                 val iconChanged = appearance.microphoneIcon != updated.microphoneIcon
                 appearance = updated
@@ -166,8 +173,25 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Dictation settings and the disclosure, bubble and exclusion settings live in separate stores.
-    private fun settingsStores() = listOf(SpeakSettings.PREFERENCES, PREFERENCES).map { getSharedPreferences(it, MODE_PRIVATE) }
+    private fun settingsStores() = listOf(SpeakSettings.PREFERENCES, PREFERENCES, ReaderSettings.PREFERENCES)
+        .map { getSharedPreferences(it, MODE_PRIVATE) }
+
+    private fun updateReader() {
+        val next = ReaderSettings.load(this).takeIf { it.enabled && UserSettings.accessibilityDisclosureAccepted(this) }
+        if (next != readerConfig) {
+            reader?.close()
+            readerConfig = next
+            reader = next?.let {
+                ScreenReader(this, scope, it, canRead = {
+                    !ServiceConnection.appVisible.value && !ServiceConnection.placementOpen.value &&
+                        pendingStart == null && session == null && rollbackJob?.isActive != true &&
+                        cleanupDrain?.isCompleted != false && retiredServiceScope?.isCompleted != false &&
+                        (state == State.READY || state == State.HIDDEN)
+                }, excluded = ::excludedPackages)
+            }
+        }
+        reader?.refresh()
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -180,13 +204,17 @@ class VoiceAccessibilityService : AccessibilityService() {
         placementObserver?.cancel()
         // The first state arrives synchronously. Publish the binding before collecting it.
         placementObserver = scope.launch(start = CoroutineStart.LAZY) {
+            launch { ServiceConnection.appVisible.collect { reader?.refresh() } }
             ServiceConnection.placementOpen.collect { refreshTarget() }
         }
         placementObserver?.start()
+        updateReader()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) reader?.refresh()
         if (session == null && pendingStart == null && undoHideJob == null && !rawAttached &&
             event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
         refreshTarget()
@@ -195,6 +223,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!::bubble.isInitialized) return
+        reader?.resize()
         val next = BubbleOrientation.from(newConfig)
         if (next != orientation) {
             bubbleDrag.cancelGesture()
@@ -206,6 +235,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        reader?.cancel()
         // Android can interrupt feedback while the user is still dictating.
         dismissCopy()
         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "accessibility feedback interrupted")
@@ -217,6 +247,9 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        reader?.close()
+        reader = null
+        readerConfig = null
         placementObserver?.cancel()
         placementObserver = null
         settingsStores().forEach { it.unregisterOnSharedPreferenceChangeListener(settingsListener) }
@@ -327,12 +360,13 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun startRecording() {
+        reader?.cancel()
         if (pendingStart != null) {
             cancelPendingStart()
             return
         }
         if (ServiceConnection.placementOpen.value) return
-        if (rollbackJob?.isActive == true || cleanupDrain?.isCompleted == false ||
+        if (ReaderPlayback.busy || rollbackJob?.isActive == true || cleanupDrain?.isCompleted == false ||
             retiredServiceScope?.isCompleted == false) {
             toast(getString(R.string.dictation_processing))
             return
@@ -769,7 +803,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                     running.formatterPreparation?.cancel()
                     running.formatting?.close()
                     finishCleanup(running, transcript, language, measure)
-                } else formatTranscript(running, transcript, language, finished = true)
+                } else {
+                    val formatted = formatTranscript(running, transcript, language, finished = true)
+                    if (running.config.spokenLineBreaks && !running.usesCloud) {
+                        SpokenLineBreaks.apply(formatted, running.draft.original.facts)
+                    } else formatted
+                }
                 coroutineContext.ensureActive()
                 if (session !== running) return@launch
                 if (running.usesCloud) requireCurrentDictation(running)
@@ -2758,6 +2797,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun setState(value: State) {
         val previous = state
         state = value
+        if (previous != value) reader?.refresh()
         if (!::bubble.isInitialized) return
         // A release can only finish the action that was pressed. Hold to dictate spans Ready and Listening.
         if (value != previous && value != State.LISTENING) bubbleDrag.cancelGesture()

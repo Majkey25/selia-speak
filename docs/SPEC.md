@@ -61,6 +61,18 @@ Normal mode uses one installed recognizer and a supported manual hint or automat
 transcription. A model that accepts no language hint receives none. Multilingual
 recognition and explicit language identification are distinct.
 
+The model catalog matches all search terms across a model's name, ID and
+language aliases. The language pickers accept tags, English names, local
+names and native names with or without accents. Search treats underscores
+in tags as hyphens. The selected language keeps its original tag.
+
+Voice packs and dictation models share a download rule. If a server
+rejects a partial file's byte range with HTTP 416, retry that file once
+from the beginning. Keep verified files in the same pack. A second failure
+ends the attempt. A full response replaces the partial file. A partial
+response must start at the expected byte. Check size and SHA-256 before
+marking the installation ready.
+
 Advanced routing waits for speech before collecting about three seconds of
 context. It keeps a short lead-in while waiting, then closes the detector and
 selects an explicitly configured installed recognizer. A streaming recognizer
@@ -271,6 +283,20 @@ After a successful insertion, the original remains available until Undo
 expires or the field changes. If reinsertion exceeds the editor or app length
 limit, **Copy original** writes only the recognized speech to the clipboard.
 Copying leaves the field and the Undo deadline intact.
+
+In ordinary prose, inserting a word at the end of another word before
+existing whitespace leaves one separator on the left. The existing
+whitespace on the right stays intact. A caret inside a word still allows
+literal insertion.
+
+Spoken line breaks are off by default. In a multiline prose field, the
+optional command converts “new line” or “nový řádek” between dictated
+words to one newline and “new paragraph” or “nový odstavec” to two.
+This runs once at Stop. Single-line, password, URL, email and copy-only
+targets keep the literal words. Cloud processing, a correction cue or a
+text editing model takes precedence. The original transcript remains
+available through the same recovery controls.
+
 Operations append, replace that tail, replace the whole current draft, or report
 unsupported editing. Global replacement affects only the current dictation.
 Unseen older content stays outside tail replacements. Local cleanup checks

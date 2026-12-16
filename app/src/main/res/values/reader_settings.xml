@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_settings_title">Read aloud</string>
+    <string name="reader_settings_license_restrictions">OpenRAIL-M restricts how you may use this voice pack. Review the license before downloading or using it.</string>
+    <string name="reader_settings_switch">Show read aloud button</string>
+    <string name="reader_settings_select_first">Choose an installed voice below to enable the floating button.</string>
+    <string name="reader_settings_usage">Tap the floating button to read the screen. To start at a specific paragraph, choose “Start here” and tap the text.</string>
+    <string name="reader_settings_missing">The saved voice is unavailable. Choose another voice or reinstall it.</string>
+    <string name="reader_settings_access">Review accessibility access</string>
+    <string name="reader_settings_consent_title">Allow reading visible text?</string>
+    <string name="reader_settings_consent_access">Selia Speak uses Android Accessibility to read visible text blocks in the current app only when you ask. Tap the floating button and choose “Read screen”. To start at a specific paragraph, choose “Start here” and tap the text.</string>
+    <string name="reader_settings_consent_bounds">If the app doesn’t report the position of each character, a block may include text beyond the screen.</string>
+    <string name="reader_settings_consent_privacy">Selia skips fields marked as passwords. It does not save the text it reads or send it to cloud providers.</string>
+    <string name="reader_settings_consent_voice">Downloaded voices run on this device. If you choose an Android voice marked as offline, its text-to-speech engine receives the text.</string>
+    <string name="reader_settings_agree">Agree and enable</string>
+    <string name="reader_settings_language">Voice language · %1$s</string>
+    <string name="reader_settings_no_languages">No matching language. Try a name or language code.</string>
+    <string name="reader_settings_android">Android offline voices</string>
+    <string name="reader_settings_loading">Checking installed voices…</string>
+    <string name="reader_settings_no_android">Android reported no installed offline voice for this language.</string>
+    <string name="reader_settings_android_help">The Android speech engine receives the text when you use one of these voices.</string>
+    <string name="reader_settings_choose_android">Choose Android voice</string>
+    <string name="reader_settings_switch_android">Switch to an Android voice?</string>
+    <string name="reader_settings_engine_consent">Read aloud is on. If you choose %1$s, the Android text-to-speech engine will receive the text you ask Selia to read. Android marks this voice as offline.</string>
+    <string name="reader_settings_use_android">Use Android voice</string>
+    <string name="reader_settings_packs">Downloadable voices</string>
+    <string name="reader_settings_keep_open">Keep this screen open until the download finishes.</string>
+    <string name="reader_settings_no_packs">No voice packs for this language.</string>
+    <string name="reader_settings_details">Languages (%1$d) · Voices (%2$d)</string>
+    <string name="reader_settings_hide_details">Hide details</string>
+    <string name="reader_settings_source">Source</string>
+    <string name="reader_settings_license">License</string>
+    <string name="reader_settings_speaker">Choose speaker</string>
+    <string name="reader_settings_current_speaker">Speaker · %1$s</string>
+    <string name="reader_settings_remove">Remove %1$s?</string>
+    <string name="reader_settings_remove_info">You can download this voice pack again later.</string>
+    <string name="reader_settings_remove_current">This clears the selected voice and turns off Read aloud. You can download the pack again later.</string>
+    <string name="reader_settings_remove_error">Couldn’t remove the voice pack. Stop playback and try again.</string>
+    <string name="reader_settings_storage_error">Couldn’t check the files for this voice pack.</string>
+    <string name="reader_settings_speed">Reading speed</string>
+    <string name="reader_settings_rate">%1$s×</string>
+    <string name="reader_settings_selected">Selected voice · %1$s · %2$s</string>
+    <string name="reader_settings_play">Play sample</string>
+    <string name="reader_settings_stop">Stop sample</string>
+    <string name="reader_settings_play_error">Couldn’t play the sample. Try again or choose another voice.</string>
+</resources>

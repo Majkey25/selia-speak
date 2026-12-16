@@ -12,6 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +24,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28])
 class SpeakSettingsTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val fakeModelDirectories = mutableSetOf<File>()
+
+    @After
+    fun removeFakeModels() {
+        // Robolectric can retain each sandbox until JVM exit. These fixtures use real model sizes.
+        fakeModelDirectories.forEach { directory -> check(directory.deleteRecursively()) }
+    }
 
     @Before
     fun resetSettings() {
@@ -113,6 +121,16 @@ class SpeakSettingsTest {
             }
         }
         assertTrue(switchDetected, "A new spoken language can leave the English hypothesis unchanged")
+    }
+
+    @Test fun spokenLineBreaksAreOptInAndDoNotChangeCleanupOrTheCorrectionCue() {
+        val original = SpeakConfig(correctionCue = "opravit diktát")
+        SpeakSettings.save(context, original)
+        assertFalse(SpeakSettings.load(context).spokenLineBreaks)
+        SpeakSettings.setSpokenLineBreaks(context, true)
+        assertEquals(original.copy(spokenLineBreaks = true), SpeakSettings.load(context))
+        SpeakSettings.setSpokenLineBreaks(context, false)
+        assertEquals(original, SpeakSettings.load(context))
     }
 
     @Test fun correctionCuePersistsIndependentlyOfContextualCleanup() {
@@ -2271,6 +2289,7 @@ class SpeakSettingsTest {
         val model = requireNotNull(ModelCatalog.byId(id))
         val directory = repository.directory(model)
         check(directory.isDirectory || directory.mkdirs())
+        fakeModelDirectories += directory
         model.files.forEach { asset ->
             RandomAccessFile(repository.file(model, asset.name), "rw").use { it.setLength(asset.size) }
         }

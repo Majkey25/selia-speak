@@ -18,11 +18,16 @@ import org.robolectric.annotation.Config
 class ManifestPolicyTest {
     private val context = RuntimeEnvironment.getApplication()
 
-    @Test fun requestsOnlyTheMicrophoneAndNetwork() {
+    @Test fun requestsOnlyTheMicrophoneNetworkAndForegroundMediaPlayback() {
         val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         // AndroidX adds a signature permission in the app's own namespace for unexported receivers.
         val requested = info.requestedPermissions.orEmpty().filterNot { it.startsWith("${context.packageName}.") }.toSet()
-        assertEquals(setOf(Manifest.permission.INTERNET, Manifest.permission.RECORD_AUDIO), requested)
+        assertEquals(setOf(
+            Manifest.permission.INTERNET,
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.FOREGROUND_SERVICE,
+            Manifest.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK,
+        ), requested)
     }
 
     @Test fun keepsDataOutOfBackupsAndPlainHttp() {

@@ -224,6 +224,25 @@ class DashboardInstrumentedTest {
         }
     }
 
+    @Test fun dictatingLineBreaksCanBeEnabledWithoutAnEditingModelAndSurvivesRecreation() {
+        openDashboard()
+        val context = ui.activity.applicationContext
+        val original = SpeakSettings.load(context)
+        assumeTrue(!original.semanticEnabled && !original.spokenLineBreaks)
+        fun toggle() = ui.onNodeWithText(text(R.string.spoken_breaks)).performScrollTo()
+        try {
+            toggle().assertIsOff().performClick()
+            ui.waitUntil(5_000) { SpeakSettings.load(context).spokenLineBreaks }
+            ui.activityRule.scenario.recreate()
+            openDashboard()
+            toggle().assertIsOn().performClick()
+            ui.waitUntil(5_000) { !SpeakSettings.load(context).spokenLineBreaks }
+            assertEquals(original, SpeakSettings.load(context))
+        } finally {
+            if (SpeakSettings.load(context).spokenLineBreaks) SpeakSettings.setSpokenLineBreaks(context, false)
+        }
+    }
+
     @Test fun installedLibraryUsesStoredModelsAndResetsWhenChangingRoles() {
         openDashboard()
         val installed = ModelCatalog.asrModels.count(ModelRepository(ui.activity)::isInstalled)
@@ -240,6 +259,18 @@ class DashboardInstrumentedTest {
         ui.activityRule.scenario.recreate()
         ui.onNode(hasSetTextAction()).assertTextContains(query)
         ui.onNodeWithText(text(R.string.installed_filter)).assertIsSelected()
+        ui.onNodeWithContentDescription(text(R.string.model_search_clear)).performScrollTo().performClick()
+        ui.onNodeWithContentDescription(text(R.string.model_search_clear)).assertDoesNotExist()
+        ui.onNodeWithText(text(R.string.installed_filter)).assertIsSelected()
+        ui.onNodeWithText(text(R.string.all_models)).performScrollTo().performClick().assertIsSelected()
+        val bilingual = "parakeet cestina"
+        ui.onNode(hasSetTextAction()).performScrollTo().performTextReplacement(bilingual)
+        ui.onNode(hasSetTextAction()).assertTextContains(bilingual)
+        ui.waitUntil(30_000) {
+            ui.onAllNodesWithText(text(R.string.preparing_model_search)).fetchSemanticsNodes().isEmpty()
+        }
+        val count = ui.activity.getString(R.string.model_results_count, 2)
+        ui.onNodeWithText(count).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(text(R.string.role_semantic)).performScrollTo().performClick()
         ui.onNodeWithText(text(R.string.all_models)).assertIsSelected()
         ui.onNodeWithText(ui.activity.getString(R.string.model_results_count, ModelCatalog.semanticModels.size))

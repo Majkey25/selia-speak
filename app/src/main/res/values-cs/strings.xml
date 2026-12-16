@@ -107,6 +107,8 @@
     <string name="semantic_help">Lokální model podle kontextu věty opravuje zjevné chyby přepisu, doplňuje interpunkci a zpracovává vyslovené opravy. Pokud to model přepisu, model úprav a telefon zvládnou, úpravy uvidíte už během mluvení. Jinak se zobrazí po zastavení.</string>
     <string name="semantic_mode">Upravený text je konečný až po dokončení nahrávání.</string>
     <string name="correction_cue">Hlasový opravný povel</string>
+    <string name="spoken_breaks">Diktovat zalomení řádků</string>
+    <string name="spoken_breaks_help">Mezi větami řekněte „nový řádek“ nebo „nový odstavec“. Povel se provede po zastavení v poli pro více řádků při místním diktování bez úprav pomocí AI. Funguje i anglicky.</string>
     <string name="correction_cue_off">Hlasový opravný povel (vypnuto)</string>
     <string name="correction_cue_phrase">Opravná fráze</string>
     <string name="correction_cue_example">Oprava diktátu</string>
@@ -218,13 +220,13 @@
     <string name="search_languages">Hledat jazyk</string>
     <string name="privacy_terms">Soukromí, podmínky a odstranění dat</string>
     <string name="accessibility_name">Plovoucí mikrofon Selia Speak</string>
-    <string name="accessibility_description">Diktujte do aktivního textového pole s klávesnicí, na kterou jste zvyklí.</string>
-    <string name="accessibility_disclosure_title">Než povolíte plovoucí mikrofon</string>
+    <string name="accessibility_description">Diktujte do aktivního pole s vlastní klávesnicí. Volitelně si nechte na požádání předčítat viditelný text.</string>
+    <string name="accessibility_disclosure_title">Než povolíte přístup pro usnadnění</string>
     <string name="accessibility_disclosure_field_access">Selia Speak čte aktivní textové pole a jeho výběr, aby mohl diktovaný text bezpečně vrátit na stejné místo.</string>
     <string name="accessibility_disclosure_recording">Mikrofon poslouchá pouze po klepnutí nebo podržení plovoucího tlačítka.</string>
     <string name="accessibility_disclosure_insertion">Selia Speak vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
-    <string name="accessibility_disclosure_secure_fields">Pole označená aplikací jako hesla, čísla nebo telefonní čísla jsou blokována. Některé aplikace typ pole neuvádějí.</string>
-    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Můžete povolit, aby se po zastavení odeslala nahrávka nebo přepis vybranému poskytovateli. Selia se ve výchozím nastavení před každým odesláním zeptá. Text, který už je v poli, zůstává v telefonu. Aplikace využívá internet také ke stahování modelů.</string>
+    <string name="accessibility_disclosure_secure_fields">Diktování vynechá pole označená jako hesla, čísla nebo telefonní čísla. Některé aplikace typ pole neuvádějí.</string>
+    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Můžete povolit, aby se po zastavení odeslala nahrávka nebo přepis vybranému poskytovateli. Selia se ve výchozím nastavení před každým odesláním zeptá a původní text v poli poskytovateli neposílá. Internet využívá také ke stahování modelů.</string>
     <string name="accessibility_disclosure_consent">Rozumím tomuto použití přístupu pro usnadnění a souhlasím s ním.</string>
     <string name="accessibility_disclosure_continue">Souhlasit a otevřít nastavení</string>
     <string name="accessibility_disclosure_open">Zkontrolovat přístup plovoucího mikrofonu</string>
