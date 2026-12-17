@@ -1,6 +1,6 @@
 # Third-party notices
 
-Selia Speak uses or downloads the following components. Their original licences apply to them; the project proprietary licence does not replace those licences.
+Selia Speak uses or downloads the following components. These components retain their own licences.
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) Android runtime | Apache-2.0.
 - [OpenAI Whisper](https://github.com/openai/whisper/blob/main/LICENSE) models, including the selected INT8 exports | MIT.
