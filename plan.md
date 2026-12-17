@@ -65,8 +65,7 @@ Status as of 2026-12-11. Update a row whenever its status changes.
 | Live text while speaking, for models that stream | Done for streaming models. |
 | Rambler-style local cleanup, e.g. "nvm just say ok" gives "ok" | Works with Gemma 4 E2B in English and Czech. Experimental and off by default. On the 5.5 GiB Huawei, corrected text appeared about 18 s after Stop for the short retraction fixtures. Orukeet finishes in about 1 s, Gemma opens in about 6 s, and the edit takes about 10 s. Longer passages add generation time. |
 | Free and local by default, strong privacy and security | Done. Optional cloud providers exist; whether to hide them waits for the user. |
-| Proprietary license; GitHub repo and Google Play | The proprietary license was restored on 2026-12-10 after commit 955f6e6 had replaced it with MIT on this branch. Preview 137 is on GitHub and available to Google Play internal testers. The listing refresh is still pending. |
-| Proprietary license in the user's other repos | 9 of 10 done. [SeliaLists #31](https://github.com/Majkey25/selia-lists/pull/31) is still open and needs another maintainer's approval. |
+| License and distribution | As of 2026-12-17, original source is available under the [MIT License](LICENSE). Earlier builds retain their release-specific terms. Third-party components and models retain their own licenses. |
 | Windows, Linux and macOS apps with a shortcut | Later stage. Not started. |
 | Independent quality rating | Fable scored Preview 136 at 7.7 and Sol at 8.0. Language routing and cleanup scored lowest. The current target of 9.5 covers code quality, performance, accessibility and dictation quality. Battery life and distribution are outside this assessment. |
 

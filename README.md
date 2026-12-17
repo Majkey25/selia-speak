@@ -337,7 +337,6 @@ for test conditions and [the specification](docs/SPEC.md) for behavior.
 
 ## Build and verify
 
-For maintainers with build permission under the [license](LICENSE).
 The Android application ID is `com.majkeylab.seliaspeak`. Release builds
 target `arm64-v8a`. Debug builds also include `x86_64` for emulators.
 
@@ -388,11 +387,7 @@ refuses to overwrite an existing destination.
 
 ## License and origin
 
-Original Selia Speak material is **source-visible and proprietary**. You may
-inspect the source and use unmodified official releases free of charge on
-devices you own or control. The [license](LICENSE) specifies which additional
-rights require prior written permission, including building, modifying, or
-redistributing the covered material.
+The original Selia Speak source is available under the [MIT License](LICENSE).
 
 The inherited [Local Voice revision](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2)
 retains its MIT grant. Dependencies, voices, and models retain their own
