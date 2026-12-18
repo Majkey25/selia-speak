@@ -78,6 +78,9 @@ internal object PocketCatalog {
     }
 
     // The pinned JSON stores each 1024-value conditioning frame as little-endian binary16.
+    // Lint 31.13 follows the annotated Short through Half.toFloat itself and reports
+    // the converted Float as an implicit widening. The bit-pattern test checks this conversion.
+    @android.annotation.SuppressLint("HalfFloat")
     internal fun decodeSpeaker(data: ByteArray): FloatArray {
         require(data.size in 2048..252 * 2048 && data.size % 2048 == 0)
         val buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)

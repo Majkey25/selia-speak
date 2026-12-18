@@ -14,6 +14,17 @@ import org.junit.runner.RunWith
 /** Opt in with -e pocketVoice b32,b33,b34 and stage the corresponding files/probe.* privately. */
 @RunWith(AndroidJUnit4::class)
 class PocketVoiceInstrumentedTest {
+    @Test fun decodesLittleEndianHalfPrecisionSpeakerValues() {
+        val frame = ByteArray(2048)
+        // IEEE 754 binary16: 1.0, -0.5 and the smallest positive subnormal.
+        byteArrayOf(0, 0x3c, 0, 0xb8.toByte(), 1, 0).copyInto(frame)
+        val values = PocketCatalog.decodeSpeaker(frame)
+        assertEquals(1024, values.size)
+        assertArrayEquals(floatArrayOf(1f, -0.5f, 1f / 16_777_216f), values.copyOf(3), 0f)
+        frame[1] = 0x7c // Positive infinity.
+        assertThrows(IllegalArgumentException::class.java) { PocketCatalog.decodeSpeaker(frame) }
+    }
+
     /** Dedicated device only. Never remove a user's voice while exercising the download lease. */
     @Test fun catalogSpeakersAndLocalProfile() {
         val mode = InstrumentationRegistry.getArguments().getString("pocketCatalog")
