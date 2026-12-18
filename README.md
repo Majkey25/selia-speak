@@ -6,7 +6,7 @@ language, download it once, and tap the floating microphone in a text field.
 Your phone transcribes the recording without an account, API key, or
 per-minute fee.
 
-[Download a preview](https://github.com/Majkey25/selia-speak/releases) ·
+[Download the latest APK](https://github.com/Majkey25/selia-speak/releases/latest) ·
 [Choose a model](#choose-a-speech-model) ·
 [Read aloud](docs/READ_ALOUD.md) ·
 [Privacy and deletion](https://majkey25.github.io/selia-speak/) ·
@@ -16,9 +16,9 @@ per-minute fee.
 any language supported by your installed model, regardless of the interface
 language. Optional cloud transcription and cleanup are both off by default.
 
-> [Version 142](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.142)
-> adds **Read aloud**, **Dictate line breaks** and combined model searches.
-> Both speech features are optional and off by default.
+> **Version 1.0.0** adds Pocket TTS to [Read aloud](docs/READ_ALOUD.md).
+> Choose Czech or English and tap **Download and use voice**. You can also
+> import your own compatible profile. Screen reading stays off until you enable it.
 
 <p align="center">
   <img src="store/screenshots/en/1-microphone.png" width="30%" alt="Positioning the floating microphone above Gboard">
@@ -129,9 +129,9 @@ more RAM. A model that supports streaming can still be too slow to keep up.
 Use **Read aloud** on the dashboard to listen
 to text in another app. Choose a language and a text-to-speech (TTS) voice,
 play a sample, then opt in to show a separate movable button. Your dictation
-model and reading voice are independent. For Czech, choose **Supertonic 3**
-or an installed Czech Android voice. For English, you can also compare
-**Kokoro 82M**. Try the same sample at your preferred speed before turning
+model and reading voice are independent. For Czech and English, compare
+**Pocket TTS**, **Supertonic 3** and installed Android voices. For English,
+you can also try **Kokoro 82M**. Play the same sample at your preferred speed before turning
 on the floating button.
 
 - **Read screen** speaks visible text the app makes available through Android

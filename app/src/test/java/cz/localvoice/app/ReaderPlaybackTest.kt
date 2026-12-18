@@ -40,6 +40,9 @@ class ReaderPlaybackTest {
         assertEquals(5_513 * Float.SIZE_BYTES, readerBufferBytes(44_100, 4_096))
         assertEquals(3_000 * Float.SIZE_BYTES, readerBufferBytes(24_000, 4_096))
         assertEquals(32_772, readerBufferBytes(44_100, 32_769))
+        assertEquals(4_500 * Float.SIZE_BYTES, readerBufferBytes(24_000, 4_096, 1.5f))
+        assertEquals(3_000 * Float.SIZE_BYTES, readerBufferBytes(24_000, 4_096, .75f))
+        assertEquals(10_242 * Float.SIZE_BYTES, readerBufferBytes(24_000, 32_769, 1.25f))
     }
 
     private val context get() = RuntimeEnvironment.getApplication()

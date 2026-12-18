@@ -30,4 +30,15 @@ Selia Speak uses or downloads the following components. These components retain 
 - [Local Voice base](https://github.com/Majkey25/local-voice-android/tree/51181a9b9646afe4c3509a8f479a8cdacf0eabe2) | MIT. This previously published material keeps its MIT grant; its copyright and license text are retained in [LICENSE](LICENSE).
 - JUnit 4 — Eclipse Public License 1.0.
 
-The English punctuation model and quiet speech detector are bundled. [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt) owns the pinned URLs, licenses, sizes and hashes for downloadable models. [ModelRepository.kt](app/src/main/java/cz/localvoice/app/ModelRepository.kt) downloads and verifies those files in app-private storage. [LocalVoicesCatalog.kt](app/src/main/java/cz/localvoice/app/LocalVoicesCatalog.kt) does the same for offline voices.
+### Pocket TTS
+
+The optional voice downloads use [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) and the ONNX export by thewh1teagle. Selia Speak downloads the original step graph and voice assets from the pinned distributions below, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The app decodes the packaged speaker data locally for playback.
+
+- [Czech distribution by Failing9617](https://huggingface.co/Failing9617/pocket-tts-czech-onnx/tree/9342a9e1d5a3318ccfbdb5989089d52fabcb30b8). Czech weights by Václav Volhejn, trained with ParCzech4Speech from ÚFAL, Charles University.
+- [English distribution by thewh1teagle](https://huggingface.co/thewh1teagle/pocket-tts-onnx/tree/110f5251188e9407b4f724acdd8b0dfd0b20692a/en).
+
+Imported models and speaker profiles are supplied by the user. They are subject to their own terms.
+
+### Sources
+
+The English punctuation model and quiet speech detector are bundled. [ModelCatalog.kt](app/src/main/java/cz/localvoice/app/ModelCatalog.kt) owns the pinned URLs, licenses, sizes and hashes for downloadable models. [ModelRepository.kt](app/src/main/java/cz/localvoice/app/ModelRepository.kt) downloads and verifies those files in app-private storage. [LocalVoicesCatalog.kt](app/src/main/java/cz/localvoice/app/LocalVoicesCatalog.kt) and [PocketCatalog.kt](app/src/main/java/cz/localvoice/app/PocketCatalog.kt) define the downloadable voices.

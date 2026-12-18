@@ -69,6 +69,7 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     var config by remember(context) { mutableStateOf(ReaderSettings.load(context)) }
     var android by remember { mutableStateOf<List<ReaderVoice>?>(null) }
     var library by remember { mutableStateOf<Map<String, ReaderPackState>?>(null) }
+    var imports by remember { mutableStateOf<List<LocalVoicePack>?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var changing by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -79,8 +80,17 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         }
     }
     LaunchedEffect(revision) {
+        imports = withContext(Dispatchers.IO) {
+            try {
+                PocketStore(context).list()
+            } catch (_: java.io.IOException) {
+                null
+            } catch (_: IllegalStateException) {
+                null
+            }
+        }
         library = withContext(Dispatchers.IO) {
-            LocalVoices.all.associate { pack ->
+            LocalVoices.downloadable.associate { pack ->
                 pack.id to try {
                     when {
                         LocalVoices.installed(context, pack) -> ReaderPackState.INSTALLED
@@ -99,8 +109,8 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         ReaderSettings.save(context, next)
         config = next
     }
-    val pack = LocalVoices.all.firstOrNull {
-        it.id == config.packId && library?.get(it.id) == ReaderPackState.INSTALLED &&
+    val pack = (LocalVoices.downloadable + imports.orEmpty()).firstOrNull {
+        it.id == config.packId && (it.isImported || library?.get(it.id) == ReaderPackState.INSTALLED) &&
             config.language in it.languages && config.speaker in it.speakers.indices
     }
     val voice = android?.firstOrNull { it.id == config.nativeVoice && it.language == config.language }
@@ -111,7 +121,7 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     }
 
     val languages = remember(android, locale) {
-        readerLanguages(LocalVoices.all.flatMap { it.languages } + android.orEmpty().map { it.language } +
+        readerLanguages(LocalVoices.downloadable.flatMap { it.languages } + android.orEmpty().map { it.language } +
             locale.language, locale)
     }
     val selectedLanguage = Locale.forLanguageTag(config.language).language
@@ -119,6 +129,39 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         ?: languages.firstOrNull { it.code == locale.language } ?: languages.firstOrNull() ?: return
     ReaderLanguageFilter(languages, current, enabled = !changing) { filter = it }
 
+    @Composable
+    fun download(option: LocalVoicePack, tags: List<String>) = key(option.id) {
+        ReaderPackCard(
+            option, library?.get(option.id), !changing, tags, config,
+            requiredByProfile = imports.orEmpty().any { it.requiredPackId == option.id },
+            onSelect = { tag, speaker -> save(config.copy(language = tag, packId = option.id, speaker = speaker, nativeVoice = null)) },
+            onStart = { removing ->
+                // Removing the current voice must not switch filters and dispose its operation.
+                filter = current.code
+                changing = true
+                if (removing && config.packId == option.id) save(ReaderConfig(speed = config.speed))
+            },
+            onFinish = { changing = false; library = null; revision++ },
+        )
+    }
+
+    val pocket = PocketCatalog.forLanguage(current.code)
+    if (pocket != null) {
+        download(pocket, pocket.languages)
+        if (pack == pocket) ReaderPreview(config, activeName, pack) { save(config.copy(speed = it)) }
+    }
+    ReaderHeading(R.string.pocket_title)
+    if (imports == null && library != null) ReaderWarning(stringResource(R.string.pocket_inaccessible))
+    ReaderPocketSettings(imports.orEmpty(), current.code, config, !changing && imports != null,
+        onChange = { changing = it },
+        onUpdate = { revision++ },
+        onSelect = { option ->
+            val language = current.code.takeIf { it in option.languages } ?: option.languages.first()
+            filter = language
+            save(config.copy(language = language, nativeVoice = null, packId = option.id, speaker = 0))
+        },
+        onClear = { save(ReaderConfig(speed = config.speed)) })
+    HorizontalDivider()
     ReaderHeading(R.string.reader_settings_android)
     val matching = remember(android, current) {
         android?.filter { Locale.forLanguageTag(it.language).language == current.code }
@@ -135,21 +178,11 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         }
     }
     if (packs.isEmpty()) ReaderDetail(stringResource(R.string.reader_settings_no_packs))
-    for ((option, tags) in packs) key(option.id) {
-        ReaderPackCard(
-            option, library?.get(option.id), !changing, tags, config,
-            onSelect = { tag, speaker -> save(config.copy(language = tag, packId = option.id, speaker = speaker, nativeVoice = null)) },
-            onStart = { removing ->
-                // Removing the current voice must not switch filters and dispose its operation.
-                filter = current.code
-                changing = true
-                if (removing && config.packId == option.id) save(ReaderConfig(speed = config.speed))
-            },
-            onFinish = { changing = false; library = null; revision++ },
-        )
+    for ((option, tags) in packs) download(option, tags)
+    if (pocket == null || pack != pocket) {
+        HorizontalDivider()
+        ReaderPreview(config, activeName, pack) { save(config.copy(speed = it)) }
     }
-    HorizontalDivider()
-    ReaderPreview(config, activeName, pack) { save(config.copy(speed = it)) }
 }
 
 @Composable

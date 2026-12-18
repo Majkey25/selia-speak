@@ -7,6 +7,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -70,7 +71,15 @@ internal object ReaderPlayback {
                 if (pack != null) {
                     SemanticEngine.processWork.withLock {
                         withFocus(context) {
-                            LocalVoices.open(context.applicationContext, pack).use { synth ->
+                            if (pack.isImported) {
+                                PocketStore(context).withVoice(pack) { voice ->
+                                    playSamples(PocketVoice.RATE, voice.prompts(text, language), speed, voice::generate)
+                                }
+                            } else if (PocketCatalog.contains(pack)) {
+                                PocketCatalog.withVoice(LocalVoices.store(context), pack, speaker) { voice ->
+                                    playSamples(PocketVoice.RATE, voice.prompts(text, language), speed, voice::generate)
+                                }
+                            } else LocalVoices.open(context.applicationContext, pack).use { synth ->
                                 val chunks = readerChunks(text, Locale.forLanguageTag(language), 180)
                                 playSamples(synth.sampleRate, chunks) { synth.generate(it, language, speaker, speed) }
                             }
@@ -167,10 +176,11 @@ internal object ReaderPlayback {
 
     // Keep at most one chunk of synthesis ahead of the audio. The track is flushed on cancellation
     // immediately, but the caller's use block cannot close the model until the last JNI call returns.
-    internal suspend fun playSamples(
+    internal suspend fun <T> playSamples(
         sampleRate: Int,
-        chunks: Sequence<String>,
-        generate: (String) -> FloatArray,
+        chunks: Sequence<T>,
+        speed: Float = 1f,
+        generate: (T) -> FloatArray,
     ) = coroutineScope {
         ensureActive()
         val channel = AudioFormat.CHANNEL_OUT_MONO
@@ -181,7 +191,7 @@ internal object ReaderPlayback {
             .setAudioAttributes(attributes)
             .setAudioFormat(AudioFormat.Builder().setChannelMask(channel)
                 .setEncoding(encoding).setSampleRate(sampleRate).build())
-            .setBufferSizeInBytes(readerBufferBytes(sampleRate, minimum))
+            .setBufferSizeInBytes(readerBufferBytes(sampleRate, minimum, speed))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         try {
@@ -198,7 +208,10 @@ internal object ReaderPlayback {
                 ensureActive()
                 check(samples.isNotEmpty())
                 pending = next()
-                if (frames == 0L) track.play()
+                if (frames == 0L) {
+                    if (speed != 1f) track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
+                    track.play()
+                }
                 track.writeSamples(samples)
                 frames += samples.size
             }
@@ -233,11 +246,12 @@ internal object ReaderPlayback {
     }
 }
 
-// AudioTrack accepts whole mono float frames only. 125 ms at 44.1 kHz is 5,512.5 frames.
-internal fun readerBufferBytes(sampleRate: Int, minimum: Int): Int {
+// AudioTrack requires whole frames and consumes them faster when time stretching above 1x.
+// Keep at least 125 ms of output and the device minimum at the requested rate.
+internal fun readerBufferBytes(sampleRate: Int, minimum: Int, speed: Float = 1f): Int {
     val frame = Float.SIZE_BYTES
     val frames = maxOf((sampleRate + 7) / 8, (minimum + frame - 1) / frame)
-    return frames * frame
+    return kotlin.math.ceil(frames * maxOf(1.0, speed.toDouble())).toInt() * frame
 }
 
 internal fun readerChunks(text: String, locale: Locale, limit: Int): Sequence<String> = sequence {

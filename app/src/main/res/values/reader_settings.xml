@@ -43,4 +43,16 @@
     <string name="reader_settings_play">Play sample</string>
     <string name="reader_settings_stop">Stop sample</string>
     <string name="reader_settings_play_error">Couldn’t play the sample. Try again or choose another voice.</string>
+    <string name="pocket_title">My voices</string>
+    <string name="pocket_download">Download and use voice</string>
+    <string name="pocket_resume">Resume and use voice</string>
+    <string name="pocket_in_use">Remove the custom voices that use this model before removing the download.</string>
+    <string name="pocket_help">Import a Pocket TTS pack (.b32, .b33 or .b34) or use a small .npy profile with an installed Czech or English Pocket TTS model.</string>
+    <string name="pocket_add">Import and use voice</string>
+    <string name="pocket_model_required">Choose Czech or English and download Pocket TTS above. Then import the .npy file again.</string>
+    <string name="pocket_invalid">This voice is incomplete or incompatible. Choose the original Pocket TTS pack or a compatible .npy profile.</string>
+    <string name="pocket_inaccessible">Couldn’t load the voice. Stop playback, check free space and try again.</string>
+    <string name="pocket_remove_label">Remove voice %1$s</string>
+    <string name="pocket_remove">Removes this copy from Selia Speak. Your original file stays in place.</string>
+    <string name="pocket_remove_active">This also turns off Read aloud. Your original file stays in place.</string>
 </resources>

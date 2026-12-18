@@ -58,3 +58,11 @@ https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-li
 
 Moonshine Tiny English weights use the MIT license. The model download includes its license.
 https://huggingface.co/moonshine-ai/moonshine-tiny
+
+Optional Pocket TTS downloads use Kyutai's model and the ONNX export by thewh1teagle.
+Czech weights by Václav Volhejn, trained with ParCzech4Speech from ÚFAL, Charles University.
+Czech ONNX distribution by Failing9617. English ONNX distribution by thewh1teagle.
+The step graphs and voice assets are downloaded unmodified and decoded on the device.
+https://huggingface.co/Failing9617/pocket-tts-czech-onnx
+https://huggingface.co/thewh1teagle/pocket-tts-onnx
+https://creativecommons.org/licenses/by/4.0/

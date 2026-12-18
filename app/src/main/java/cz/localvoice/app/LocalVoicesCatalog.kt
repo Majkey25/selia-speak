@@ -3,7 +3,7 @@ package cz.localvoice.app
 /** One verified file of a voice pack. [path] is relative to the pack directory. */
 internal data class LocalVoiceFile(val path: String, val url: String, val size: Long, val sha256: String)
 
-internal enum class LocalVoiceEngineKind { SUPERTONIC, KOKORO }
+internal enum class LocalVoiceEngineKind { SUPERTONIC, KOKORO, POCKET }
 
 internal class LocalVoiceSpec(
     val pack: LocalVoicePack,

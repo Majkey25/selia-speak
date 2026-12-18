@@ -49,6 +49,7 @@ internal class SherpaVoiceEngine private constructor(private val tts: OfflineTts
             fun path(name: String): String = File(directory, spec.file(name).path).absolutePath
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
             val model = when (spec.engine) {
+                LocalVoiceEngineKind.POCKET -> error("Pocket TTS uses its own frame decoder")
                 LocalVoiceEngineKind.SUPERTONIC -> OfflineTtsModelConfig(
                     supertonic = OfflineTtsSupertonicModelConfig(
                         durationPredictor = path("duration_predictor.int8.onnx"),

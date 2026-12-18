@@ -6,6 +6,23 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class LocalVoicesCatalogTest {
+    @Test
+    fun pocketDownloadsShareOneGraphPerLanguageWithoutIncludingTheVoiceEncoder() {
+        val cs = requireNotNull(PocketCatalog.forLanguage("cs"))
+        val en = requireNotNull(PocketCatalog.forLanguage("en"))
+        assertEquals(174_113_496L, cs.bytes)
+        assertEquals(178_646_736L, en.bytes)
+        assertEquals(1, cs.speakers.size)
+        assertEquals(5, en.speakers.distinct().size)
+        assertEquals(null, PocketCatalog.forLanguage("de"))
+        assertEquals(listOf(cs, en) + LocalVoices.all, LocalVoices.downloadable)
+        for (spec in PocketCatalog.specs) {
+            assertEquals(listOf("model.onnx", "assets.json"), spec.files.map { it.path })
+            assertTrue(spec.files.all { it.url == spec.pack.source.replace("/tree/", "/resolve/") + "/" + it.path })
+            assertTrue(!spec.pack.isImported && PocketCatalog.contains(spec.pack))
+        }
+    }
+
     private val supertonic = LocalVoices.all.single { it.id == LocalVoicesCatalog.SUPERTONIC_3_ID }
     private val kokoro = LocalVoices.all.single { it.id == LocalVoicesCatalog.KOKORO_ID }
 
@@ -43,7 +60,7 @@ class LocalVoicesCatalogTest {
     @Test
     fun everyFileComesFromAPinnedHttpsRevision() {
         val pinned = Regex("https://huggingface\\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/.+")
-        LocalVoicesCatalog.specs.flatMap { it.files }.forEach { file ->
+        (LocalVoicesCatalog.specs + PocketCatalog.specs).flatMap { it.files }.forEach { file ->
             assertTrue(file.url.matches(pinned), file.url)
             assertTrue(LocalVoiceStore.isSafePath(file.path), file.path)
         }

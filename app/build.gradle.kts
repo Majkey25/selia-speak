@@ -25,9 +25,9 @@ android {
         applicationId = "com.majkeylab.seliaspeak"
         minSdk = 28
         targetSdk = 36
-        // Each GitHub preview and Play upload uses its preview number, so every published APK is an upgrade.
-        versionCode = 142
-        versionName = "0.1.0-preview.142"
+        // Keep version codes increasing across preview and stable channels.
+        versionCode = 143
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a")

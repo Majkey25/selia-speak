@@ -19,6 +19,8 @@ data class LocalVoicePack(
     val licenseUrl: String,
     val source: String,
     val speakers: List<String>,
+    /** A local profile can borrow the model of an installed catalog voice. */
+    val requiredPackId: String? = null,
 )
 
 /**
@@ -30,6 +32,7 @@ data class LocalVoicePack(
  */
 object LocalVoices {
     val all: List<LocalVoicePack> = LocalVoicesCatalog.specs.map { it.pack }
+    internal val downloadable = PocketCatalog.specs.map { it.pack } + all
 
     fun installed(context: Context, pack: LocalVoicePack): Boolean = store(context).installed(pack)
 
@@ -43,7 +46,10 @@ object LocalVoices {
         store(context).install(pack, progress)
 
     /** Fails while an install of this pack is running or a [LocalVoiceSynth] for it is open. */
-    suspend fun remove(context: Context, pack: LocalVoicePack) = store(context).remove(pack)
+    suspend fun remove(context: Context, pack: LocalVoicePack) {
+        if (PocketCatalog.contains(pack)) PocketStore(context).removeDownload(pack)
+        else store(context).remove(pack)
+    }
 
     /**
      * Opens an installed pack. The pack cannot be removed or reinstalled until the result is closed.
@@ -62,8 +68,9 @@ object LocalVoices {
         }
     }
 
-    private fun store(context: Context): LocalVoiceStore =
-        LocalVoiceStore(File(context.applicationContext.filesDir, LocalVoiceStore.DIRECTORY))
+    internal fun store(context: Context): LocalVoiceStore =
+        LocalVoiceStore(File(context.applicationContext.filesDir, LocalVoiceStore.DIRECTORY),
+            LocalVoicesCatalog.specs + PocketCatalog.specs)
 }
 
 /**

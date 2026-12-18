@@ -43,4 +43,16 @@
     <string name="reader_settings_play">Přehrát ukázku</string>
     <string name="reader_settings_stop">Zastavit ukázku</string>
     <string name="reader_settings_play_error">Ukázku se nepodařilo přehrát. Zkuste to znovu nebo vyberte jiný hlas.</string>
+    <string name="pocket_title">Moje hlasy</string>
+    <string name="pocket_download">Stáhnout a použít hlas</string>
+    <string name="pocket_resume">Dokončit stažení a použít hlas</string>
+    <string name="pocket_in_use">Před odebráním modelu odeberte vlastní hlasy, které ho používají.</string>
+    <string name="pocket_help">Importujte balíček Pocket TTS (.b32, .b33 nebo .b34). Ke staženému českému nebo anglickému modelu Pocket TTS můžete přidat i malý profil .npy.</string>
+    <string name="pocket_add">Importovat a použít hlas</string>
+    <string name="pocket_model_required">Vyberte češtinu nebo angličtinu a stáhněte výše Pocket TTS. Potom znovu přidejte soubor .npy.</string>
+    <string name="pocket_invalid">Hlas je neúplný nebo nekompatibilní. Vyberte původní balíček Pocket TTS nebo odpovídající profil .npy.</string>
+    <string name="pocket_inaccessible">Hlas nelze načíst. Zastavte přehrávání, zkontrolujte volné místo a zkuste to znovu.</string>
+    <string name="pocket_remove_label">Odebrat hlas %1$s</string>
+    <string name="pocket_remove">Kopie v aplikaci se smaže. Původní soubor zůstane zachovaný.</string>
+    <string name="pocket_remove_active">Odebráním hlasu vypnete čtení nahlas. Původní soubor zůstane zachovaný.</string>
 </resources>

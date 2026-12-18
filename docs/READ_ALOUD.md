@@ -4,8 +4,8 @@ Listen to a paragraph, a message, or the visible part of an article without
 copying it into another app. Read aloud is a separate, optional setting in
 Selia Speak. You can keep using dictation with the reader turned off.
 
-> Read aloud requires [version 142 or later](https://github.com/Majkey25/selia-speak/releases).
-> Try a sample before enabling screen access.
+> Install [version 1.0.0 or later](https://github.com/Majkey25/selia-speak/releases/latest)
+> for Pocket TTS. You can try a sample before enabling screen access.
 
 ## Choose a voice
 
@@ -16,9 +16,11 @@ Selia Speak. You can keep using dictation with the reader turned off.
 2. Use **Voice language** to find the language of the text you want to
    hear. Search by name or language code. Changing this filter leaves the
    current voice selected.
-3. Choose an installed voice. For a downloadable pack, tap **Download**
-   first, then select a voice from the pack. If the pack offers more than
-   one, use **Choose speaker**.
+3. For Czech or English, choose a **Pocket TTS** speaker and tap **Download
+   and use voice**. Keep the screen open until the voice is selected. If
+   interrupted, tap **Resume and use voice**. For other packs, tap
+   **Download** and then choose a speaker. You can also use an installed
+   Android voice.
 4. Choose a **Reading speed** and tap **Play sample**. You can try voices
    before granting access to screen text.
 
@@ -26,6 +28,7 @@ Selia Speak. You can keep using dictation with the reader turned off.
 | --- | --- | --- |
 | **Android offline voices** | Your phone's text-to-speech engine receives each passage. | Selia Speak lists voices the engine reports as installed and usable offline. The engine is separate software with its own data practices. |
 | **Downloadable voices** | Selia Speak runs the installed voice pack on your phone. | Packs need storage and a connection for the initial download. Available voices depend on the language and build. |
+| **My voices** | Selia Speak runs a compatible Pocket TTS model on your phone. | Choose a local voice pack or a profile for an installed model. Only use voices you have permission to use. |
 
 Your speech-to-text model transcribes recordings. Reading uses a separate
 text-to-speech voice. Selecting one leaves your dictation model, language
@@ -36,10 +39,45 @@ routes, and cleanup settings unchanged.
   <img src="../store/screenshots/cs/6-read-aloud.png" width="37%" alt="Czech voice filter with Supertonic 3 installed, speaker F1, speed controls and a sample button">
 </p>
 
+## Bring your own synthetic voice
+
+1. If you have a small `.npy` profile, first download Pocket TTS for that
+   language as described above. If you have a full pack, copy it to your
+   phone instead. Choose **Read aloud**,
+   then **My voices** and **Import and use voice**. Select one file in the
+   Android document picker. Leave the screen open until the name appears.
+2. Try **Play sample**. Importing selects the voice without granting screen
+   access. B3.2 (`.b32`) reads Czech. B3.3 (`.b33`) and B3.4 (`.b34`) also
+   read English. For these bilingual packs, select a language and tap the
+   voice to set the starting language. The reader estimates the language of
+   each sentence. Short or mixed phrases may use the wrong pronunciation.
+3. To add another speaker without importing the model again, select Czech
+   or English under **Voice language** and import a compatible Pocket
+   `.npy` profile. Profiles share the installed model for that language.
+   The reader prefers an imported B3.2/B3.3 model, then B3.4, then the
+   catalog model. English speakers in the same download share a single model.
+
+The app only accepts the supported model and tokenizer revisions. A profile
+must be a Pocket speaker embedding in NumPy 1.0 format, stored in C order as
+little-endian float32 with shape `(1, frames, 1024)` and 1 to 252 frames.
+A recording, an arbitrary ONNX file or a profile for another synthesizer
+cannot be used. This feature does not train a voice.
+
+The app keeps its copy in private storage excluded from Android backup.
+Imported packs take about 103 MB per installed language and model variant.
+Keep extra space free during import. The picker may fetch a remote file
+if you choose a cloud provider. Speech synthesis runs locally.
+**Remove** deletes the app's copy and releases models no other speaker uses.
+Remove dependent profiles before deleting a catalog model.
+Removing the selected voice also turns off Read aloud. Keep the original file
+if you want to import it later.
+
 ## Which voice should I try?
 
 | Pack | Download | Language choices | Speaker choices |
 | --- | ---: | --- | ---: |
+| [Pocket TTS CS](https://huggingface.co/Failing9617/pocket-tts-czech-onnx) | 174.1 MB | Czech | 1 |
+| [Pocket TTS EN](https://huggingface.co/thewh1teagle/pocket-tts-onnx/tree/110f5251188e9407b4f724acdd8b0dfd0b20692a/en) | 178.6 MB | English | 5 |
 | [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) | 145.3 MB | 31 languages including Czech, Slovak and English | 10 |
 | [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) | 162.8 MB | US and UK English, Brazilian Portuguese, Spanish, French, Hindi, Italian and Mandarin Chinese | 54 |
 

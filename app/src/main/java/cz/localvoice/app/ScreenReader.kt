@@ -118,10 +118,14 @@ internal class ScreenReader(
                 if (!available() || targetWindow()?.id != window.id) return@launch
                 if (text.isBlank()) return@launch toast(R.string.reader_unavailable)
                 val pack = config.packId?.let { id ->
-                    LocalVoices.all.single { it.id == id }.also {
+                    val selected = LocalVoices.downloadable.find { it.id == id } ?: runInterruptible(Dispatchers.IO) {
+                        PocketStore(service).list().single { it.id == id }
+                    }
+                    selected.also {
                         check(config.language in it.languages && config.speaker in it.speakers.indices)
                     }
                 }
+                if (pack?.isImported == true && (!available() || targetWindow()?.id != window.id)) return@launch
                 // API 35 requires foreground status for audio focus when another app is on screen.
                 if (Build.VERSION.SDK_INT >= 35) startPlaybackNotification()
                 try {

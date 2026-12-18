@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal enum class ReaderPackState { AVAILABLE, PARTIAL, INSTALLED, UNREADABLE }
@@ -44,6 +46,7 @@ internal enum class ReaderPackState { AVAILABLE, PARTIAL, INSTALLED, UNREADABLE 
 @Composable
 internal fun ReaderPackCard(
     pack: LocalVoicePack, state: ReaderPackState?, idle: Boolean, tags: List<String>, config: ReaderConfig,
+    requiredByProfile: Boolean,
     onSelect: (String, Int) -> Unit, onStart: (removing: Boolean) -> Unit, onFinish: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -52,6 +55,9 @@ internal fun ReaderPackCard(
     val scope = rememberCoroutineScope()
     val inUse = config.packId == pack.id
     val partial = state == ReaderPackState.PARTIAL
+    val pocket = PocketCatalog.contains(pack)
+    val select by rememberUpdatedState(onSelect)
+    var chosen by remember(pack.id) { mutableStateOf(0) }
     var job by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -70,7 +76,11 @@ internal fun ReaderPackCard(
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (removing) LocalVoices.remove(context, pack)
-                else LocalVoices.install(context, pack) { current, total -> progress = current to total }
+                else {
+                    LocalVoices.install(context, pack) { current, total -> progress = current to total }
+                    ensureActive()
+                    if (pocket) select(tags.single(), chosen)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: InsufficientModelStorage) {
@@ -146,11 +156,23 @@ internal fun ReaderPackCard(
                     ReaderVoiceChoices(pack.speakers, selected?.speaker, { onSelect(language, it) }) {
                         PackAction(R.string.reader_settings_speaker, pack.name)
                     }
-                    TextButton(onClick = { confirm = true }, enabled = idle) { PackAction(R.string.remove_model, pack.name) }
+                    if (requiredByProfile) ReaderDetail(stringResource(R.string.pocket_in_use))
+                    else TextButton(onClick = { confirm = true }, enabled = idle) { PackAction(R.string.remove_model, pack.name) }
                 }
                 else -> {
+                    if (pocket) {
+                        if (pack.speakers.size == 1) Text(pack.speakers.single())
+                        else ReaderVoiceChoices(pack.speakers, chosen, { chosen = it }) {
+                            PackAction(R.string.reader_settings_speaker, pack.name)
+                        }
+                    }
                     OutlinedButton(onClick = { change(false) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
-                        PackAction(if (partial) R.string.resume_download else R.string.download_model, pack.name)
+                        PackAction(when {
+                            pocket && partial -> R.string.pocket_resume
+                            pocket -> R.string.pocket_download
+                            partial -> R.string.resume_download
+                            else -> R.string.download_model
+                        }, pack.name)
                     }
                     if (partial) TextButton(onClick = { confirm = true }, enabled = idle) {
                         PackAction(R.string.discard_download, pack.name)
