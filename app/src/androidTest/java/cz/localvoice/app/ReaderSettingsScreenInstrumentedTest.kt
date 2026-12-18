@@ -93,6 +93,34 @@ class ReaderSettingsScreenInstrumentedTest {
         ui.runOnIdle { assertEquals("cs", current.code) }
     }
 
+    @Test fun pocketShowsTheActionForEachStateAndProtectsSharedModels() {
+        val pack = checkNotNull(PocketCatalog.forLanguage("cs"))
+        var state by mutableStateOf(ReaderPackState.AVAILABLE)
+        var shared by mutableStateOf(false)
+        var config by mutableStateOf(ReaderConfig())
+        ui.setContent {
+            SpeakTheme {
+                ReaderPackCard(pack, state, true, pack.languages, config, requiredByProfile = shared,
+                    onSelect = { tag, index -> config = config.copy(language = tag, speaker = index, packId = pack.id) },
+                    onStart = { error("Unexpected download or removal") }, onFinish = {})
+            }
+        }
+        fun action(id: Int) = ui.onNodeWithContentDescription(
+            ui.activity.getString(R.string.action_for_subject, ui.activity.getString(id), pack.name))
+        action(R.string.pocket_download).assertExists()
+        ui.runOnIdle { state = ReaderPackState.PARTIAL }
+        action(R.string.pocket_resume).assertExists()
+        ui.runOnIdle { state = ReaderPackState.INSTALLED; shared = true }
+        action(R.string.remove_model).assertDoesNotExist()
+        ui.onNodeWithText(ui.activity.getString(R.string.pocket_in_use)).assertExists()
+        ui.onNodeWithText(pack.speakers.single()).performClick()
+        ui.runOnIdle {
+            assertEquals(ReaderConfig(language = "cs", packId = pack.id), config)
+            shared = false
+        }
+        action(R.string.remove_model).assertExists()
+    }
+
     @Test fun choosingADialectAndSpeakerAndCancellingRemovalKeepsTheVoice() {
         val pack = LocalVoicePack("test", "Sample pack", listOf("en-US", "en-GB"), 100_000, "Test license",
             "https://example.test/license", "https://example.test/source", listOf("First", "Second"))
@@ -100,7 +128,7 @@ class ReaderSettingsScreenInstrumentedTest {
         var state by mutableStateOf(ReaderPackState.PARTIAL)
         ui.setContent {
             SpeakTheme {
-                ReaderPackCard(pack, state, true, pack.languages, config,
+                ReaderPackCard(pack, state, true, pack.languages, config, requiredByProfile = false,
                     onSelect = { tag, index -> config = ReaderConfig(language = tag, speaker = index, packId = pack.id) },
                     onStart = { error("Unexpected download or removal") }, onFinish = {})
             }
