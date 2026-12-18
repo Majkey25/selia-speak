@@ -62,7 +62,8 @@ internal class LocalVoiceStore(
      * first time, and again whenever a file's size or modification time changes, because the native
      * loader exits the process on some malformed files.
      */
-    fun acquireVerified(pack: LocalVoicePack): AutoCloseable {
+    fun acquireVerified(pack: LocalVoicePack, checkActive: () -> Unit = {}): AutoCloseable {
+        checkActive()
         val spec = spec(pack)
         val key = key(spec)
         val (versions, known) = synchronized(lock) {
@@ -77,6 +78,7 @@ internal class LocalVoiceStore(
                 val thread = Thread.currentThread()
                 val valid = spec.files.all { file ->
                     matches(target(spec, file), file) {
+                        checkActive()
                         if (thread.isInterrupted) throw java.util.concurrent.CancellationException("Voice check was interrupted")
                     }
                 }

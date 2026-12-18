@@ -159,6 +159,22 @@ class LocalVoicesStoreTest {
     }
 
     @Test
+    fun cancellingVerificationReleasesTheLeaseAndKeepsTheDownload() = runBlocking<Unit> {
+        val store = store()
+        store.install(pack) { _, _ -> }
+        var checks = 0
+        assertFailsWith<java.util.concurrent.CancellationException> {
+            store.acquireVerified(pack) {
+                if (++checks == 2) throw java.util.concurrent.CancellationException()
+            }.close()
+        }
+        assertTrue(store.installed(pack))
+        store.acquireVerified(pack).close()
+        store.remove(pack)
+        assertFalse(store.installed(pack))
+    }
+
+    @Test
     fun cancellationUnblocksTheDownloadAndReleasesTheGuard() = runBlocking<Unit> {
         server.blockPath = "/second.bin"
         val store = store()

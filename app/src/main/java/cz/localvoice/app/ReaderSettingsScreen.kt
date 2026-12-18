@@ -166,7 +166,7 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     val matching = remember(android, current) {
         android?.filter { Locale.forLanguageTag(it.language).language == current.code }
     }
-    ReaderAndroidVoices(matching, voice, config.enabled && config.packId != null) { option ->
+    ReaderAndroidVoices(matching, voice, config.enabled && config.packId != null, enabled = !changing) { option ->
         save(config.copy(language = option.language, nativeVoice = option.id, packId = null, speaker = 0))
     }
     HorizontalDivider()
@@ -187,7 +187,8 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
 
 @Composable
 internal fun ReaderAndroidVoices(
-    voices: List<ReaderVoice>?, current: ReaderVoice?, needsConsent: Boolean, onSelect: (ReaderVoice) -> Unit,
+    voices: List<ReaderVoice>?, current: ReaderVoice?, needsConsent: Boolean, enabled: Boolean = true,
+    onSelect: (ReaderVoice) -> Unit,
 ) {
     if (voices.isNullOrEmpty()) {
         ReaderDetail(stringResource(if (voices == null) R.string.reader_settings_loading else R.string.reader_settings_no_android))
@@ -197,7 +198,7 @@ internal fun ReaderAndroidVoices(
     val names = remember(voices, locale) { voices.map { "${readerLanguageName(it.language, locale)} · ${it.name}" } }
     var pending by remember(voices) { mutableStateOf<ReaderVoice?>(null) }
     ReaderDetail(stringResource(R.string.reader_settings_android_help))
-    ReaderVoiceChoices(names, voices.indexOfFirst { it == current }.takeIf { it >= 0 }, onSelect = { index ->
+    ReaderVoiceChoices(names, voices.indexOfFirst { it == current }.takeIf { it >= 0 }, enabled, onSelect = { index ->
         if (needsConsent) pending = voices[index] else onSelect(voices[index])
     }) { Text(stringResource(R.string.reader_settings_choose_android)) }
     pending?.let { voice ->
@@ -295,19 +296,21 @@ private fun ReaderPreview(config: ReaderConfig, name: String?, pack: LocalVoiceP
 }
 
 @Composable
-internal fun ReaderVoiceChoices(names: List<String>, current: Int?, onSelect: (Int) -> Unit, prompt: @Composable () -> Unit) {
+internal fun ReaderVoiceChoices(
+    names: List<String>, current: Int?, enabled: Boolean, onSelect: (Int) -> Unit, prompt: @Composable () -> Unit,
+) {
     if (names.size == 1) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .selectable(current == 0, role = Role.RadioButton, onClick = { onSelect(0) }),
+            .selectable(current == 0, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(0) }),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(current == 0, onClick = null)
+            RadioButton(current == 0, onClick = null, enabled = enabled)
             Text(names.single())
         }
         return
     }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(enabled) { mutableStateOf(false) }
     Column {
-        OutlinedButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(enabled = enabled, onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
             if (current == null) prompt() else Text(stringResource(R.string.reader_settings_current_speaker, names[current]))
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

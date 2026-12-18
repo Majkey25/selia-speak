@@ -148,12 +148,12 @@ internal fun ReaderPackCard(
                     var variant by remember(tags) { mutableStateOf(locale.toLanguageTag().takeIf { it in tags } ?: tags.first()) }
                     val language = selected?.language ?: variant
                     if (tags.size > 1) FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (tag in tags) FilterChip(selected = language == tag, onClick = {
+                        for (tag in tags) FilterChip(enabled = idle, selected = language == tag, onClick = {
                             variant = tag
                             if (selected != null) onSelect(tag, selected.speaker)
                         }, label = { Text(readerLanguageName(tag, locale)) })
                     }
-                    ReaderVoiceChoices(pack.speakers, selected?.speaker, { onSelect(language, it) }) {
+                    ReaderVoiceChoices(pack.speakers, selected?.speaker, idle, { onSelect(language, it) }) {
                         PackAction(R.string.reader_settings_speaker, pack.name)
                     }
                     if (requiredByProfile) ReaderDetail(stringResource(R.string.pocket_in_use))
@@ -162,7 +162,7 @@ internal fun ReaderPackCard(
                 else -> {
                     if (pocket) {
                         if (pack.speakers.size == 1) Text(pack.speakers.single())
-                        else ReaderVoiceChoices(pack.speakers, chosen, { chosen = it }) {
+                        else ReaderVoiceChoices(pack.speakers, chosen, idle, { chosen = it }) {
                             PackAction(R.string.reader_settings_speaker, pack.name)
                         }
                     }

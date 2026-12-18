@@ -63,12 +63,16 @@ class ReaderSettingsScreenInstrumentedTest {
     @Test fun changingFromAnEnabledPackRequiresConfirmationBeforeHandingTextToAndroid() {
         val voice = ReaderVoice("test-voice", "Test voice", "cs-CZ")
         var selected by mutableStateOf<ReaderVoice?>(null)
+        var downloading by mutableStateOf(true)
         ui.setContent {
             SpeakTheme {
-                Column { ReaderAndroidVoices(listOf(voice), selected, needsConsent = true) { selected = it } }
+                Column { ReaderAndroidVoices(listOf(voice), selected, needsConsent = true, enabled = !downloading) { selected = it } }
             }
         }
         val choice = ui.onNodeWithText(voice.name, substring = true)
+        choice.assertIsNotEnabled()
+        ui.runOnIdle { downloading = false }
+        choice.assertIsEnabled()
         choice.performClick()
         ui.onNodeWithText(ui.activity.getString(R.string.reader_settings_engine_consent, voice.name)).assertExists()
         ui.onNodeWithText(ui.activity.getString(R.string.cancel)).performClick()
@@ -97,10 +101,11 @@ class ReaderSettingsScreenInstrumentedTest {
         val pack = checkNotNull(PocketCatalog.forLanguage("cs"))
         var state by mutableStateOf(ReaderPackState.AVAILABLE)
         var shared by mutableStateOf(false)
+        var idle by mutableStateOf(true)
         var config by mutableStateOf(ReaderConfig())
         ui.setContent {
             SpeakTheme {
-                ReaderPackCard(pack, state, true, pack.languages, config, requiredByProfile = shared,
+                ReaderPackCard(pack, state, idle, pack.languages, config, requiredByProfile = shared,
                     onSelect = { tag, index -> config = config.copy(language = tag, speaker = index, packId = pack.id) },
                     onStart = { error("Unexpected download or removal") }, onFinish = {})
             }
@@ -110,7 +115,13 @@ class ReaderSettingsScreenInstrumentedTest {
         action(R.string.pocket_download).assertExists()
         ui.runOnIdle { state = ReaderPackState.PARTIAL }
         action(R.string.pocket_resume).assertExists()
-        ui.runOnIdle { state = ReaderPackState.INSTALLED; shared = true }
+        ui.runOnIdle {
+            state = ReaderPackState.INSTALLED
+            shared = true
+            idle = false
+        }
+        ui.onNodeWithText(pack.speakers.single()).assertIsNotEnabled()
+        ui.runOnIdle { idle = true }
         action(R.string.remove_model).assertDoesNotExist()
         ui.onNodeWithText(ui.activity.getString(R.string.pocket_in_use)).assertExists()
         ui.onNodeWithText(pack.speakers.single()).performClick()

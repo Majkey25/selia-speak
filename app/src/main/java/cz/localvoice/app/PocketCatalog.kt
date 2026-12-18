@@ -4,6 +4,8 @@ import android.util.Half
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
 /** Only the publisher's step graph and built-in voices. No recorder, encoder or remote synthesis. */
@@ -59,7 +61,9 @@ internal object PocketCatalog {
     ): T {
         require(contains(pack) && speaker in pack.speakers.indices)
         val tag = pack.languages.single()
-        return store.acquireVerified(pack).use {
+        val caller = coroutineContext
+        return store.acquireVerified(pack) { caller.ensureActive() }.use {
+            caller.ensureActive()
             val root = store.directory(pack)
             val metadata = JSONObject(root.resolve("assets.json").readText())
             val tokenizer = Base64.getDecoder().decode(metadata.getString("tokenizer"))
@@ -68,6 +72,7 @@ internal object PocketCatalog {
                 val encoded = metadata.getJSONObject("voices").getString(key)
                 decodeSpeaker(Base64.getDecoder().decode(encoded))
             }
+            caller.ensureActive()
             PocketVoice(mapOf(tag to tokenizer), { root.resolve("model.onnx") }, { voice }).use { play(it) }
         }
     }
