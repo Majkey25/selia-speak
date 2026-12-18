@@ -174,7 +174,7 @@ internal fun ReaderPackCard(
                             else -> R.string.download_model
                         }, pack.name)
                     }
-                    if (partial) TextButton(onClick = { confirm = true }, enabled = idle) {
+                    if (partial && !requiredByProfile) TextButton(onClick = { confirm = true }, enabled = idle) {
                         PackAction(R.string.discard_download, pack.name)
                     }
                 }

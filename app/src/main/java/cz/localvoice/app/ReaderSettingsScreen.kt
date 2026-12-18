@@ -111,6 +111,7 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     }
     val pack = (LocalVoices.downloadable + imports.orEmpty()).firstOrNull {
         it.id == config.packId && (it.isImported || library?.get(it.id) == ReaderPackState.INSTALLED) &&
+            (it.requiredPackId == null || library?.get(it.requiredPackId) == ReaderPackState.INSTALLED) &&
             config.language in it.languages && config.speaker in it.speakers.indices
     }
     val voice = android?.firstOrNull { it.id == config.nativeVoice && it.language == config.language }

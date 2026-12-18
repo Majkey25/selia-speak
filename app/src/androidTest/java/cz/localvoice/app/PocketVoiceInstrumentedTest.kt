@@ -42,14 +42,23 @@ class PocketVoiceInstrumentedTest {
             try {
                 val imports = PocketStore(root, store)
                 val pack = checkNotNull(PocketCatalog.forLanguage("cs"))
-                val npy = java.nio.ByteBuffer.allocate(128 + 4096).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                // Exercise a realistic profile without requiring any private voice files.
+                val metadata = org.json.JSONObject(store.directory(pack).resolve("assets.json").readText())
+                val b64 = metadata.getJSONObject("voices").getString("cs_m_zenisek")
+                val values = PocketCatalog.decodeSpeaker(java.util.Base64.getDecoder().decode(b64))
+                val npy = java.nio.ByteBuffer.allocate(128 + 4 * values.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     .put(0x93.toByte()).put("NUMPY\u0001\u0000".toByteArray()).putShort(118)
-                    .put(("{'descr': '<f4', 'fortran_order': False, 'shape': (1, 1, 1024), }"
-                        .padEnd(117) + "\n").toByteArray()).putFloat(.8f).array()
+                    .put(("{'descr': '<f4', 'fortran_order': False, 'shape': (1, ${values.size / 1024}, 1024), }"
+                        .padEnd(117) + "\n").toByteArray()).apply { asFloatBuffer().put(values) }.array()
                 val custom = imports.install(npy.inputStream(), "test.npy", "cs")
                 assertEquals(pack.id, custom.requiredPackId)
                 assertTrue(runCatching { imports.removeDownload(pack) }.exceptionOrNull() is IllegalStateException)
-                imports.withVoice(custom) { assertTrue(it.prompts("Dobrý den.", "cs").any()) }
+                imports.withVoice(custom) { voice ->
+                    val samples = voice.generate(voice.prompts("Dobrý den.", "cs").single())
+                    assertTrue(samples.size > PocketVoice.RATE / 4 && samples.all { it.isFinite() })
+                    assertTrue(samples.any { abs(it) > .001f })
+                    Log.i("SeliaSpeakQA", "catalog=cs custom_profile samples=${samples.size}")
+                }
                 imports.remove(custom)
                 assertTrue(store.installed(pack))
             } finally {
