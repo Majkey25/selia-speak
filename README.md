@@ -1,6 +1,18 @@
 # Selia Speak
 
-Private Android dictation. Keep your keyboard and choose your local speech model.
+[Get the latest Android release](https://github.com/Majkey25/selia-speak/releases/latest) ·
+[Release source](https://github.com/Majkey25/selia-speak/tree/v1.0.0) ·
+[Voice guide](https://github.com/Majkey25/selia-speak/blob/v1.0.0/docs/READ_ALOUD.md)
+
+Selia Speak 1.0.0 lets you dictate offline with your usual keyboard and read
+visible text aloud. In **Read aloud**, choose Czech or English, pick a Pocket
+TTS voice and tap **Download and use voice**. Try a sample before enabling
+screen reading. You can also import a compatible speaker profile.
+
+## Development branch
+
+This branch contains an earlier implementation. Use the release source above
+to build version 1.0.0 or review its voice models and licenses.
 
 Development build. Native speech recognition passed on Huawei Android 10 and an
 Android 9 emulator, including offline inference. Full floating-dictation acceptance
