@@ -81,7 +81,8 @@ internal object PocketCatalog {
     internal fun decodeSpeaker(data: ByteArray): FloatArray {
         require(data.size in 2048..252 * 2048 && data.size % 2048 == 0)
         val buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        val values = FloatArray(data.size / 2) { Half.toFloat(buffer.short) }
+        val values = FloatArray(data.size / 2)
+        for (i in values.indices) values[i] = Half.toFloat(buffer.short)
         require(values.all { it in -100f..100f } && values.any { it != 0f })
         return values
     }

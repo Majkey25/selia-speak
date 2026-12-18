@@ -216,7 +216,9 @@ internal class LocalVoiceStore(
                 while (true) {
                     active()
                     val read = input.read(buffer)
-                    if (read < 0) break
+                    if (read < 0) {
+                        break
+                    }
                     if (read > file.size - written) throw InvalidVoiceBody("Voice download exceeds its verified size")
                     output.write(buffer, 0, read)
                     written += read

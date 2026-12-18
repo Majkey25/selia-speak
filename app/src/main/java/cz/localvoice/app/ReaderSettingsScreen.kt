@@ -71,10 +71,12 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     var library by remember { mutableStateOf<Map<String, ReaderPackState>?>(null) }
     var imports by remember { mutableStateOf<List<LocalVoicePack>?>(null) }
     var revision by remember { mutableIntStateOf(0) }
-    var changing by remember { mutableStateOf(false) }
+    var pendingChoice by remember { mutableStateOf<ReaderConfig?>(null) }
+    val changing = pendingChoice != null
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            config = ReaderSettings.load(context)
             android = null
             android = ReaderPlayback.voices(context)
         }
@@ -106,8 +108,20 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         }
     }
     fun save(next: ReaderConfig) {
-        ReaderSettings.save(context, next)
-        config = next
+        val current = ReaderSettings.load(context)
+        if (current == config) {
+            ReaderSettings.save(context, next)
+            config = next
+        } else {
+            config = current
+        }
+    }
+    fun clearRemovedVoice(id: String) {
+        config = ReaderSettings.load(context)
+        if (config.packId == id) save(ReaderConfig(speed = config.speed))
+    }
+    fun selectLocal(option: LocalVoicePack, language: String, speaker: Int) {
+        config = ReaderSettings.selectLocal(context, pendingChoice ?: config, option.id, language, speaker)
     }
     val pack = (LocalVoices.downloadable + imports.orEmpty()).firstOrNull {
         it.id == config.packId && (it.isImported || library?.get(it.id) == ReaderPackState.INSTALLED) &&
@@ -116,7 +130,11 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     }
     val voice = android?.firstOrNull { it.id == config.nativeVoice && it.language == config.language }
     val activeName = if (pack != null) "${pack.name} · ${pack.speakers[config.speaker]}" else voice?.name
-    ReaderSwitch(config.enabled, activeName != null, accessReady, onAccess) { save(config.copy(enabled = it)) }
+    ReaderSwitch(config.enabled, activeName != null, accessReady, onAccess) { enabled ->
+        // Even a stale screen can turn reading off, never opt a new voice in.
+        if (!enabled) config = ReaderSettings.load(context)
+        save(config.copy(enabled = enabled))
+    }
     if (activeName == null && (config.packId != null && library != null || config.nativeVoice != null && android != null)) {
         ReaderWarning(stringResource(R.string.reader_settings_missing))
     }
@@ -135,14 +153,14 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         ReaderPackCard(
             option, library?.get(option.id), !changing, tags, config,
             requiredByProfile = imports.orEmpty().any { it.requiredPackId == option.id },
-            onSelect = { tag, speaker -> save(config.copy(language = tag, packId = option.id, speaker = speaker, nativeVoice = null)) },
+            onSelect = { tag, speaker -> selectLocal(option, tag, speaker) },
             onStart = { removing ->
                 // Removing the current voice must not switch filters and dispose its operation.
                 filter = current.code
-                changing = true
-                if (removing && config.packId == option.id) save(ReaderConfig(speed = config.speed))
+                pendingChoice = config
+                if (removing) clearRemovedVoice(option.id)
             },
-            onFinish = { changing = false; library = null; revision++ },
+            onFinish = { pendingChoice = null; library = null; revision++ },
         )
     }
 
@@ -154,14 +172,14 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     ReaderHeading(R.string.pocket_title)
     if (imports == null && library != null) ReaderWarning(stringResource(R.string.pocket_inaccessible))
     ReaderPocketSettings(imports.orEmpty(), current.code, config, !changing && imports != null,
-        onChange = { changing = it },
+        onChange = { pendingChoice = if (it) config else null },
         onUpdate = { revision++ },
         onSelect = { option ->
             val language = current.code.takeIf { it in option.languages } ?: option.languages.first()
             filter = language
-            save(config.copy(language = language, nativeVoice = null, packId = option.id, speaker = 0))
+            selectLocal(option, language, 0)
         },
-        onClear = { save(ReaderConfig(speed = config.speed)) })
+        onClear = ::clearRemovedVoice)
     HorizontalDivider()
     ReaderHeading(R.string.reader_settings_android)
     val matching = remember(android, current) {

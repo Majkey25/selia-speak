@@ -95,7 +95,7 @@ internal fun ReaderPocketSettings(
     onChange: (Boolean) -> Unit,
     onUpdate: () -> Unit,
     onSelect: (LocalVoicePack) -> Unit,
-    onClear: () -> Unit,
+    onClear: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
@@ -187,7 +187,7 @@ internal fun ReaderPocketSettings(
                     error = null
                     // Clear consent before the first suspension. Navigating away cannot leave
                     // an enabled reader referring to a voice that has already been removed.
-                    if (pack.id == config.packId) onClear()
+                    onClear(pack.id)
                     onChange(true)
                     scope.launch {
                         try {

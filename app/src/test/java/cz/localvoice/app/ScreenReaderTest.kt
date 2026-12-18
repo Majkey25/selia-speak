@@ -32,6 +32,26 @@ class ScreenReaderTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val selected = ReaderConfig(enabled = true, language = "cs-CZ", nativeVoice = "fixture")
 
+    @Test fun delayedLocalSelectionKeepsInterveningConsentAndSpeedChanges() {
+        ReaderSettings.save(context, selected)
+        val starting = ReaderSettings.load(context)
+        ReaderSettings.save(context, selected.copy(enabled = false, speed = 1.5f))
+        val result = ReaderSettings.selectLocal(context, starting, "pocket", "en", 1)
+        assertEquals(ReaderConfig(language = "en", packId = "pocket", speaker = 1, speed = 1.5f), result)
+        assertEquals(result, ReaderSettings.load(context))
+    }
+
+    @Test fun delayedLocalSelectionCannotReplaceAnotherWindowsVoiceOrRestoreAClearedChoice() {
+        val starting = selected.copy(nativeVoice = null, packId = "pocket", speaker = 1)
+        for (replacement in listOf(starting.copy(speaker = 2), selected, ReaderConfig())) {
+            ReaderSettings.save(context, starting)
+            val pending = ReaderSettings.load(context)
+            ReaderSettings.save(context, replacement)
+            assertEquals(replacement, ReaderSettings.selectLocal(context, pending, "import", "cs", 0))
+            assertEquals(replacement, ReaderSettings.load(context))
+        }
+    }
+
     @Test fun missingOrAmbiguousVoicesCannotEnableReading() {
         assertFalse(ReaderSettings.load(context).enabled)
         for (invalid in listOf(ReaderConfig(enabled = true), selected.copy(language = ""),

@@ -33,6 +33,19 @@ internal object ReaderSettings {
         return choice.copy(enabled = choice.hasVoice && prefs.getBoolean(CONSENT, false))
     }
 
+    // Screens share preferences but can be open in separate tasks. All UI writes
+    // run on the main thread, so recheck the choice without suspending before apply().
+    @androidx.annotation.MainThread
+    fun selectLocal(
+        context: Context, expected: ReaderConfig, packId: String, language: String, speaker: Int,
+    ): ReaderConfig {
+        val current = load(context)
+        if (expected.copy(enabled = current.enabled, speed = current.speed) != current) return current
+        val next = current.copy(language = language, nativeVoice = null, packId = packId, speaker = speaker)
+        save(context, next)
+        return next
+    }
+
     fun save(context: Context, config: ReaderConfig) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit {
             putBoolean(CONSENT, config.enabled && config.hasVoice)
