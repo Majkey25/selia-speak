@@ -115,6 +115,10 @@ The explicit `SemanticModelInstrumentedTest` requires the catalog editing model.
 It exercises real inference and fails rather than skips when the model is missing.
 See [QA](docs/QA.md) for evidence and gaps.
 
+## Contributing
+
+Anyone can contribute. See [Contributing](CONTRIBUTING.md) for the fork-and-PR process and how to check your change.
+
 ## License and origin
 
 The original Selia Speak source is available under the [MIT License](LICENSE).
