@@ -19,7 +19,7 @@ internal interface LocalVoiceEngine {
     fun release()
 }
 
-// sherpa 1.13.6 looks up invoke([F)Ljava/lang/Integer; via JNI. A desugared lambda exposes
+// sherpa looks up invoke([F)Ljava/lang/Integer; via JNI. A desugared lambda exposes
 // only invoke(Object), which makes Android abort the process on the first synthesis.
 internal class VoiceProgressCallback(private val keepGoing: () -> Boolean) : (FloatArray) -> Int {
     override fun invoke(samples: FloatArray): Int = if (keepGoing()) 1 else 0

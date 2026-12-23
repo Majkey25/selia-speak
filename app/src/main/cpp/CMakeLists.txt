@@ -3,7 +3,7 @@ project(selia_vox_lid LANGUAGES C)
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SELIA_SHERPA_AAR}")
 file(SHA256 "${SELIA_SHERPA_AAR}" sherpa_sha256)
-if(NOT sherpa_sha256 STREQUAL "0012d9a28f15bd6fb966b62b70a75da3990512fdccce28b83098248ce4be1698")
+if(NOT sherpa_sha256 STREQUAL "1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc")
     message(FATAL_ERROR "Verify the ONNX Runtime API and both Android ABIs before replacing the sherpa AAR")
 endif()
 
