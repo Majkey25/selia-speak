@@ -367,7 +367,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         if (ServiceConnection.placementOpen.value) return
-        if (ReaderPlayback.busy || rollbackJob?.isActive == true || cleanupDrain?.isCompleted == false ||
+        if (rollbackJob?.isActive == true || cleanupDrain?.isCompleted == false ||
             retiredServiceScope?.isCompleted == false) {
             toast(getString(R.string.dictation_processing))
             return
@@ -393,6 +393,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         val original = FieldSnapshot.from(facts)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                // The same tap stops reading aloud and starts dictation once the voice is released.
+                if (!ReaderPlayback.awaitIdle()) {
+                    toast(getString(R.string.dictation_processing))
+                    return@launch
+                }
                 // Keystore access and model installation checks can wait on storage or another download.
                 val setup = withContext(Dispatchers.IO) { recordingSetup(config) }
                 if (state != State.READY || !overlayAttached || ServiceConnection.placementOpen.value ||

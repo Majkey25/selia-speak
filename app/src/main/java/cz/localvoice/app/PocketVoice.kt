@@ -103,8 +103,8 @@ internal class PocketVoice(
             if (tag == "cs") 39L else 37L
         } else if (tag == "cs") 42L else 71L
         val temperature = if (tag == "en") .53 else .51
-        return render(prompt.ids, seed, temperature) ?: render(prompt.ids, seed + 101, temperature)
-            ?: error("No complete speech from Pocket")
+        // Empty audio tells the player to go on with the next phrase.
+        return render(prompt.ids, seed, temperature) ?: render(prompt.ids, seed + 101, temperature) ?: FloatArray(0)
     }
 
     private fun render(ids: IntArray, seed: Long, temperature: Double): FloatArray? {

@@ -32,6 +32,10 @@ internal data class ReaderVoice(val id: String, val name: String, val language: 
 internal object ReaderPlayback {
     private val playback = Mutex()
     val busy: Boolean get() = playback.isLocked
+
+    /** Returns once a stopped playback has released its voice, or false if that takes too long. */
+    suspend fun awaitIdle(): Boolean = withTimeoutOrNull(IDLE_TIMEOUT_MS) { playback.withLock { true } } == true
+
     private val attributes by lazy {
         AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
@@ -80,7 +84,9 @@ internal object ReaderPlayback {
                                     playSamples(PocketVoice.RATE, voice.prompts(text, language), speed, voice::generate)
                                 }
                             } else LocalVoices.open(context.applicationContext, pack).use { synth ->
+                                // A voice has nothing to say for a line of emoji or symbols.
                                 val chunks = readerChunks(text, Locale.forLanguageTag(language), 180)
+                                    .filter { it.any(Char::isLetterOrDigit) }
                                 playSamples(synth.sampleRate, chunks) { synth.generate(it, language, speaker, speed) }
                             }
                         }
@@ -206,8 +212,9 @@ internal object ReaderPlayback {
             while (pending != null) {
                 val samples = pending.await()
                 ensureActive()
-                check(samples.isNotEmpty())
                 pending = next()
+                // One phrase the voice could not say must not end the rest of the reading.
+                if (samples.isEmpty()) continue
                 if (frames == 0L) {
                     if (speed != 1f) track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
                     track.play()
@@ -254,6 +261,9 @@ internal fun readerBufferBytes(sampleRate: Int, minimum: Int, speed: Float = 1f)
     return kotlin.math.ceil(frames * maxOf(1.0, speed.toDouble())).toInt() * frame
 }
 
+private const val FIRST_CHUNK_LENGTH = 80
+private const val IDLE_TIMEOUT_MS = 5_000L
+
 internal fun readerChunks(text: String, locale: Locale, limit: Int): Sequence<String> = sequence {
     require(limit > 0)
     val sentences = BreakIterator.getSentenceInstance(locale).apply { setText(text) }
@@ -263,8 +273,10 @@ internal fun readerChunks(text: String, locale: Locale, limit: Int): Sequence<St
     var next = sentences.next()
     while (start < text.length) {
         val bound = start + minOf(limit, text.length - start)
+        // Nothing plays until the first chunk is ready, so it holds fewer whole sentences.
+        val packed = if (start == 0) minOf(limit, FIRST_CHUNK_LENGTH) else limit
         var end = start
-        while (next != BreakIterator.DONE && next <= bound) {
+        while (next != BreakIterator.DONE && next <= bound && (end == start || next - start <= packed)) {
             end = next
             next = sentences.next()
         }

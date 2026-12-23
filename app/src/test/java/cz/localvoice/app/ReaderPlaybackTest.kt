@@ -66,6 +66,16 @@ class ReaderPlaybackTest {
     }
 
     @Test
+    fun theFirstChunkIsShortSoReadingStartsSoonerAndNeverSplitsASentence() {
+        val sentence = "Twenty letters here. "
+        val parts = readerChunks(sentence.repeat(20), Locale.US, 180).toList()
+        assertEquals(listOf(3, 8, 8, 1), parts.map { (it.length + 1) / sentence.length })
+        // One long sentence still stays whole when it fits the engine limit.
+        val long = "word ".repeat(30).trim() + "."
+        assertEquals(listOf(long, "End."), readerChunks("$long End.", Locale.US, 180).toList())
+    }
+
+    @Test
     fun onlyInstalledOfflineVoicesCanBeListedOrSelected() = runBlocking {
         assertEquals(listOf(ReaderVoice("local", "local", "cs-CZ")), ReaderPlayback.voices(context))
         for (voice in listOf("remote", "missing", "unknown")) {
@@ -149,11 +159,15 @@ class ReaderPlaybackTest {
     }
 
     @Test
-    fun handlesShortWritesAndWaitsForPlaybackToDrain() = runBlocking<Unit> {
+    fun handlesShortWritesSkipsSilentPhrasesAndWaitsForPlaybackToDrain() = runBlocking<Unit> {
         withTimeout(5_000) {
             val speech = async {
-                ReaderPlayback.playSamples(24_000, sequenceOf("one", "two")) {
-                    if (it == "one") FloatArray(50) { 0.1f } else FloatArray(30) { 0.2f }
+                ReaderPlayback.playSamples(24_000, sequenceOf("one", "unspeakable", "two")) {
+                    when (it) {
+                        "one" -> FloatArray(50) { 0.1f }
+                        "two" -> FloatArray(30) { 0.2f }
+                        else -> FloatArray(0)
+                    }
                 }
             }
             state.draining.await()
