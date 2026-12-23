@@ -16,9 +16,9 @@ per-minute fee.
 any language supported by your installed model, regardless of the interface
 language. Optional cloud transcription and cleanup are both off by default.
 
-> **Version 1.0.0** adds Pocket TTS to [Read aloud](docs/READ_ALOUD.md).
-> Choose Czech or English and tap **Download and use voice**. You can also
-> import your own compatible profile. Screen reading stays off until you enable it.
+> **Version 1.1.0** gets your words into the field sooner. The speech model
+> loads while you speak and stays ready for the next dictation.
+> [What changed](CHANGELOG.md)
 
 <p align="center">
   <img src="store/screenshots/en/1-microphone.png" width="30%" alt="Positioning the floating microphone above Gboard">

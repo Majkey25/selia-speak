@@ -1,9 +1,39 @@
 # Changelog
 
+[GitHub releases](https://github.com/Majkey25/selia-speak/releases) include a
+signed APK, checksum and release notes.
+
+## Selia Speak 1.1.0 - 2026-12-23
+
+### Faster
+
+- The speech model stays loaded for two minutes after a dictation, so the next
+  one starts and finishes sooner. Android gets the memory back when it needs it.
+- Models that show no live words, such as Parakeet, FastConformer, Whisper and
+  Moonshine, load while you speak instead of after Stop.
+- Whisper, Parakeet and Moonshine transcribe on two processor cores.
+- Read aloud starts with a shorter first part, so you hear it sooner.
+
+### Fixed
+
+- Pocket TTS reads Czech dates, amounts such as "10 000 Kč" and decimal numbers
+  correctly, and no longer pauses after "Dr." or "např.".
+- A line of emoji, one phrase the voice cannot say or a notification sound no
+  longer ends the whole reading.
+- Tapping the microphone while a voice reads stops it and starts dictation with
+  one tap.
+
+### Updated
+
+- sherpa-onnx 2.0.4, LiteRT-LM 0.21.0, OkHttp 5.5.1 and the Android toolchain.
+
+## Selia Speak 1.0.0 - 2026-12-18
+
+- Download Czech and English Pocket TTS voices for Read aloud, or import a
+  compatible voice of your own.
+
 ## Selia Speak 0.1.0 previews
 
-[GitHub releases](https://github.com/Majkey25/selia-speak/releases)
-include a signed APK, checksum and release notes.
 From Preview 133 the Android version code equals the preview number.
 
 - **Preview 142 - 2026-12-16:** read visible text aloud or start at a tap

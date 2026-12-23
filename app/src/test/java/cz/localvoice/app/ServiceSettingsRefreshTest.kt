@@ -348,6 +348,9 @@ class ServiceSettingsRefreshTest {
             totalMem = 5_765_952L * 1_024
         })
         shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
+        // Without a source the shadow recorder reaches its time limit at once and leaves the listening state.
+        val release = CountDownLatch(1)
+        provideInterruptedSpeech(CountDownLatch(1), release)
         assertTrue(NativeModelGate.tryReserveCleanup(gemma, 5_765_952L * 1_024))
         try {
             AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
@@ -362,7 +365,9 @@ class ServiceSettingsRefreshTest {
             awaitMain { mic.contentDescription == context.getString(R.string.dictation_finish) }
         } finally {
             NativeModelGate.releaseCleanup()
+            release.countDown()
             controller.destroy()
+            ShadowAudioRecord.clearSource()
         }
     }
 
@@ -387,6 +392,9 @@ class ServiceSettingsRefreshTest {
             totalMem = 5_765_952L * 1_024
         })
         shadowOf(service).setWindows(listOf(keyboardWindow(), appWindow()))
+        // Without a source the shadow recorder reaches its time limit at once and leaves the listening state.
+        val release = CountDownLatch(1)
+        provideInterruptedSpeech(CountDownLatch(1), release)
         assertTrue(NativeModelGate.tryReserveCleanup(gemma, 5_765_952L * 1_024))
         try {
             AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
@@ -403,7 +411,9 @@ class ServiceSettingsRefreshTest {
             awaitMain { mic.contentDescription == context.getString(R.string.dictation_finish) }
         } finally {
             NativeModelGate.releaseCleanup()
+            release.countDown()
             controller.destroy()
+            ShadowAudioRecord.clearSource()
         }
     }
 
