@@ -141,7 +141,10 @@ class ReaderPlaybackTest {
             assertTrue(ReaderPlayback.busy)
             assertFailsWith<IllegalStateException> { speak() }
             assertEquals(1, state.selections)
+            // A notification sound over the voice does not end the reading.
             focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+            assertFalse(speech.isCancelled)
+            focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
             assertFailsWith<CancellationException> { speech.await() }
             assertFalse(ReaderPlayback.busy)
             assertEquals(1, state.stops)

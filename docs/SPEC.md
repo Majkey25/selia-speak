@@ -47,9 +47,9 @@ unknown caret is refused.
 * SpeechEngineCache keeps the last speech model loaded for two minutes after a
   dictation, so the next one skips opening it. An idle model holds neither the
   speech slot nor a file lease. It is released early when Android asks for
-  memory, when too little memory stays free, when another speech model or a
-  voice loads, when a cleanup model does not fit beside it, and when the model
-  is deleted or the service stops. A model that failed in native code is never
+  memory, when too little memory stays free for it, a language detector or a
+  voice, when another speech model loads, when a cleanup model does not fit
+  beside it, and when the model is deleted or the service stops. A model that failed in native code is never
   kept. Model trials always start without a loaded model.
 * DictationRecognition serializes recognition for the service and owns final
   language selection, preview reuse, and opening a replacement recognizer.

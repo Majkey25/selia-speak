@@ -73,7 +73,9 @@ internal object ReaderPlayback {
             withContext(Dispatchers.IO) {
                 require(text.isNotBlank() && speed.isFinite() && speed > 0)
                 if (pack != null) {
+                    val caller = coroutineContext
                     SemanticEngine.processWork.withLock {
+                        SpeechEngineCache.shared.makeRoom(context, DETECTOR_HEADROOM_BYTES)
                         withFocus(context) {
                             if (pack.isImported) {
                                 PocketStore(context).withVoice(pack) { voice ->
@@ -83,7 +85,7 @@ internal object ReaderPlayback {
                                 PocketCatalog.withVoice(LocalVoices.store(context), pack, speaker) { voice ->
                                     playSamples(PocketVoice.RATE, voice.prompts(text, language), speed, voice::generate)
                                 }
-                            } else LocalVoices.open(context.applicationContext, pack).use { synth ->
+                            } else LocalVoices.open(context.applicationContext, pack, caller::ensureActive).use { synth ->
                                 // A voice has nothing to say for a line of emoji or symbols.
                                 val chunks = readerChunks(text, Locale.forLanguageTag(language), 180)
                                     .filter { it.any(Char::isLetterOrDigit) }
@@ -109,9 +111,9 @@ internal object ReaderPlayback {
         val audio = checkNotNull(context.getSystemService(AudioManager::class.java))
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attributes)
-            .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener { change ->
-                if (change < 0) cancel("Speech interrupted")
+                // A notification sound asks for a duck. Ending a long reading for it would lose the user's place.
+                if (change < 0 && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) cancel("Speech interrupted")
             }.build()
         check(audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             "Audio focus unavailable"

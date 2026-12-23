@@ -269,6 +269,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (placementObserver != null) disconnect() else dismissCopy()
         // A replacement service in this process must wait for the old native workers to release.
         if (retiredServiceScope?.isCompleted != false) retiredServiceScope = scope.coroutineContext.job
+        // A recognizer that was still open closes, and would stay loaded, only after its worker finishes.
+        scope.coroutineContext.job.invokeOnCompletion { SpeechEngineCache.shared.releaseSoon() }
         scope.cancel()
         super.onDestroy()
     }
@@ -1799,7 +1801,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         val fallback = label?.let(::selectOrukeetFallback)?.model?.takeIf { label in it.languages }
                         val earlyFallback = fallback?.takeIf {
                             !running.config.semanticEnabled && it == soleRoutedOrukeet(running.config) &&
-                                dictationRecognition.canCheckVoxLinguaWithBatchModel(it.totalBytes)
+                                dictationRecognition.canCheckVoxLinguaWithBatchModel(it)
                         }
                         val (extended, audio, selected) = coroutineScope {
                             suspend fun extend() = opening.extendLanguageWindow(
@@ -1828,7 +1830,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                                     try {
                                         verifyModel(running, earlyFallback, invalidateOnMismatch = false)
                                         if (stillListening() && running.needsPreviewSamples() &&
-                                            dictationRecognition.canCheckVoxLinguaWithBatchModel(earlyFallback.totalBytes)) {
+                                            dictationRecognition.canCheckVoxLinguaWithBatchModel(earlyFallback)) {
                                             coroutineContext.ensureActive()
                                             if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "preview fallback opening")
                                             earlyOrukeet = dictationRecognition.openSpeechModel(RecognitionChoice(earlyFallback, null))
@@ -2089,10 +2091,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         val finalAudio = running.batchAudio ?: return null
         try {
             if (running.overflow || !stillListening()) return null
-            if (!dictationRecognition.canCheckVoxLinguaWithBatchModel(choice.model.totalBytes)) return null
+            if (!dictationRecognition.canCheckVoxLinguaWithBatchModel(choice.model)) return null
             verifyModel(running, choice.model, invalidateOnMismatch = false)
             if (running.overflow || !stillListening() ||
-                !dictationRecognition.canCheckVoxLinguaWithBatchModel(choice.model.totalBytes)) return null
+                !dictationRecognition.canCheckVoxLinguaWithBatchModel(choice.model)) return null
             // The full capture continues after the prefix reader closes.
             if (previewOpening == null) running.stopPreviewInput()
             if (running.overflow) return null
@@ -2142,7 +2144,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
                 val alternate = warmFallback
                 if (alternate != null && stillListening() &&
-                    dictationRecognition.canCheckVoxLinguaWithBatchModel(alternate.model.totalBytes)) return@use null
+                    dictationRecognition.canCheckVoxLinguaWithBatchModel(alternate.model)) return@use null
                 dictationRecognition.finishWithOpenModel(running.config, recognizer, finalAudio.await(), running.previewRouteLanguage,
                     checkedOpening = running.checkedUnmatchedOpening.takeIf { streamingPreview != null },
                     verifyDetector = { verifyModel(running, it) }, preparedParakeetLanguage = choice.language,
@@ -2178,12 +2180,12 @@ class VoiceAccessibilityService : AccessibilityService() {
         window: Deferred<FloatArray?>,
     ): SessionRecognition? {
         val work = dictationRecognition.nativeWork
-        if (!dictationRecognition.canCheckVoxLinguaWithBatchModel(model.totalBytes) || !work.tryLock()) return null
+        if (!dictationRecognition.canCheckVoxLinguaWithBatchModel(model) || !work.tryLock()) return null
         try {
             val recognizer = try {
                 if (!stillListening()) return null
                 verifyModel(running, model, invalidateOnMismatch = false)
-                if (!stillListening() || !dictationRecognition.canCheckVoxLinguaWithBatchModel(model.totalBytes)) return null
+                if (!stillListening() || !dictationRecognition.canCheckVoxLinguaWithBatchModel(model)) return null
                 if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "batch route files verified model=${model.id}")
                 if (running.overflow) return null
                 coroutineContext.ensureActive()

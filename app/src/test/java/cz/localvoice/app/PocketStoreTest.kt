@@ -100,6 +100,29 @@ class PocketStoreTest {
         assertEquals("nine zero one two three four five", pocketNumbers("9012345", "en"))
     }
 
+    @Test fun speaksCzechAndEnglishAmountsDatesAndDecimals() {
+        for ((written, spoken) in mapOf(
+            "10 000 Kč" to "deset tisíc Kč",
+            "12\u00a0500 lidí" to "dvanáct tisíc pět set lidí",
+            "777 123 456" to "sedm sedm sedm jedna dva tři čtyři pět šest",
+            "Dne 15. 3. 2026" to "Dne patnáctého března dva tisíce dvacet šest",
+            "25. prosince" to "dvacátého pátého prosince",
+            "3,5 % a 0,25" to "tři celé pět procent a nula celá dvacet pět",
+            "V bodě 1. Pak 2." to "V bodě jedna. Pak dva.",
+            "verze 1.1.0" to "verze jedna.jedna.nula",
+        )) assertEquals(spoken, pocketNumbers(written, "cs").replace(Regex(" +"), " "))
+        for ((written, spoken) in mapOf(
+            "10,000 people" to "ten thousand people",
+            "2.5 percent" to "two point five percent",
+            "Rooms 1, 2" to "Rooms one, two",
+        )) assertEquals(spoken, pocketNumbers(written, "en"))
+    }
+
+    @Test fun keepsDatesTitlesAndAbbreviationsInsideOneSentence() {
+        assertEquals(listOf("Přijde Dr. Novák, např. v úterý 15. 3. 2026.", "Pak odejde.", "Fakt?", "Ano."),
+            pocketSentences("Přijde Dr. Novák, např. v úterý 15. 3. 2026. Pak odejde. Fakt?\nAno."))
+    }
+
     @Test fun silenceAndNonFiniteOutputCannotReachPlayback() {
         val audio = FloatArray(24000)
         assertNull(pocketAudio(audio, audio.size))

@@ -239,8 +239,13 @@ internal class DictationRecognition(
         return ModelCatalog.allowsLiveCleanup(speech, cleanup, memory.totalMem)
     }
 
-    fun canCheckVoxLinguaWithBatchModel(bytesToLoad: Long = 0): Boolean =
-        SpeechEngineCache.freeMemoryBytes(context) >= DETECTOR_HEADROOM_BYTES + bytesToLoad
+    fun canCheckVoxLinguaWithBatchModel(toLoad: ModelSpec? = null): Boolean {
+        val cache = SpeechEngineCache.shared
+        // An idle copy of this model already takes its memory. Another idle model leaves before this one opens.
+        if (toLoad != null) cache.release { it == toLoad }
+        val missing = toLoad?.takeUnless(cache::holds)?.totalBytes ?: 0
+        return SpeechEngineCache.freeMemoryBytes(context) >= DETECTOR_HEADROOM_BYTES + missing
+    }
 
     suspend fun recognizeBatch(
         choice: RecognitionChoice,
@@ -506,7 +511,7 @@ internal class DictationRecognition(
             phrase = phrases.acceptFirst(chunk.normalizedPcm16())
         }
         val audio = phrase ?: return englishPreview
-        val verified = if (stillListening() && !overflow() && canCheckVoxLinguaWithBatchModel(model.totalBytes)) tryPreview {
+        val verified = if (stillListening() && !overflow() && canCheckVoxLinguaWithBatchModel(model)) tryPreview {
             checkNotNull(stopPreviewAfterHandoff).invoke()
             verifyModel(model)
             if (!stillListening() || overflow()) return@tryPreview false

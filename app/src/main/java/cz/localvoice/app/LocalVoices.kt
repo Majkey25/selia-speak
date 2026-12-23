@@ -55,10 +55,10 @@ object LocalVoices {
      * Opens an installed pack. The pack cannot be removed or reinstalled until the result is closed.
      * Throws [IllegalStateException] when the pack is missing, changing or fails verification.
      */
-    fun open(context: Context, pack: LocalVoicePack): LocalVoiceSynth {
+    fun open(context: Context, pack: LocalVoicePack, checkActive: () -> Unit = {}): LocalVoiceSynth {
         val store = store(context)
         val spec = LocalVoicesCatalog.spec(pack)
-        val lease = store.acquireVerified(pack)
+        val lease = store.acquireVerified(pack, checkActive)
         try {
             val engine = SherpaVoiceEngine.open(spec, store.directory(pack))
             return LocalVoiceSynth(spec, engine, lease)

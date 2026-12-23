@@ -214,9 +214,9 @@ class LocalRecognizer internal constructor(
             )
             ModelFamily.PARAKEET -> {
                 // sherpa reads the profile synchronously while constructing the recognizer.
-                val profile = if (orukeetProviderForTest == null && spec.id == ModelCatalog.ORUKEET_MODEL_ID &&
-                    threads > 1
-                ) File(context.filesDir, "orukeet-cpu.conf") else null
+                val profile = if (orukeetProviderForTest == null && threads > 1) {
+                    File(context.filesDir, "parakeet-cpu.conf")
+                } else null
                 try {
                     val provider = orukeetProviderForTest ?: profile?.let {
                         try {
@@ -757,7 +757,7 @@ internal fun defaultThreads(spec: ModelSpec): Int =
 
 internal const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
 internal const val DEFAULT_OFFLINE_CHUNK_SAMPLES = AudioCapture.SAMPLE_RATE * 29
-// Leaves room for a short detector session above Android's low-memory threshold.
+// Leaves room for a short detector session or a voice above Android's low-memory threshold.
 internal const val DETECTOR_HEADROOM_BYTES = 1_024L * 1_024 * 1_024
 private const val NEMO_CTC_FRAME_SAMPLES = AudioCapture.SAMPLE_RATE * 25 / 1_000
 private const val ORUKEET_QUIET_RMS = 0.005

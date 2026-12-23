@@ -18,6 +18,12 @@ private object PocketNative {
     external fun close(handle: Long)
 }
 
+private val abbreviations = "Bc|Dr|Ing|JUDr|Mgr|MUDr|Mr|Mrs|Ms|St|č|doc|např|nám|popř|prof|resp|str|sv|tel|tj|tzv|ul"
+// A period inside a date, before a lowercase word or after a title does not end the sentence.
+private val sentenceBreak = Regex("""(?<=[?!…])\s+|(?<=\.)(?<!\b(?:$abbreviations)\.)\s+(?![\p{Ll}\d])|[\r\n]+""")
+
+internal fun pocketSentences(text: String): List<String> = text.split(sentenceBreak)
+
 /** The player serializes synthesis and joins any pending frame before closing this session. */
 internal class PocketVoice(
     tokenizers: Map<String, ByteArray>,
@@ -33,7 +39,7 @@ internal class PocketVoice(
         require(preferred in encoders)
         var tag = preferred
         for (part in readerChunks(text, Locale.forLanguageTag(preferred), 140)) {
-            for (raw in part.split(Regex("""(?<=[?!.…])\s+|[\r\n]+"""))) {
+            for (raw in pocketSentences(part)) {
                 val line = raw.replace('’', '\'').replace(Regex("[„“”«»\"]"), "").trim()
                 if (line.none(Char::isLetterOrDigit)) continue
                 if (encoders.size == 2) tag = language(line, tag)

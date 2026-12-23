@@ -6,10 +6,51 @@ private val enUnits = "zero one two three four five six seven eight nine ten ele
 private val csTens = "_ _ dvacet třicet čtyřicet padesát šedesát sedmdesát osmdesát devadesát".split(' ')
 private val enTens = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split(' ')
 private val csHundreds = listOf("", "sto", "dvě stě", "tři sta", "čtyři sta", "pět set", "šest set", "sedm set", "osm set", "devět set")
+private val csDays = ("prvního druhého třetího čtvrtého pátého šestého sedmého osmého devátého desátého jedenáctého dvanáctého " +
+    "třináctého čtrnáctého patnáctého šestnáctého sedmnáctého osmnáctého devatenáctého").split(' ')
+private val csMonths = "ledna února března dubna května června července srpna září října listopadu prosince".split(' ')
 private val digits = Regex("[0-9]+")
+// "15. 3. 2026", "15.3." and "25. prosince", but not a version such as "1.1.0" or a numbered item.
+private val csDate = Regex("""(?<![\d.])([12]\d|3[01]|[1-9])\.\s?(?:(1[0-2]|[1-9])\.(?=\s|$|[,;)]|\d{4}(?!\d))\s*|""" +
+    """(?=(?:${csMonths.joinToString("|")})(?!\p{L})))""")
+private val csGrouped = Regex("""(?<![\d,.])[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?!\d)""")
+private val enGrouped = Regex("""(?<![\d,.])[1-9]\d{0,2}(?:,\d{3})+(?!\d)""")
+private val csDecimal = Regex("""(?<![\d,.])(\d{1,6}),(\d{1,3})(?![\d,])""")
+private val enDecimal = Regex("""(?<![\d,.])(\d{1,6})\.(\d{1,6})(?![\d.])""")
 
-internal fun pocketNumbers(text: String, tag: String): String {
+private fun csDay(day: Int): String = when {
+    day < 20 -> csDays[day - 1]
+    day == 20 -> "dvacátého"
+    day < 30 -> "dvacátého " + csDays[day - 21]
+    day == 30 -> "třicátého"
+    else -> "třicátého prvního"
+}
+
+private fun expandCzech(text: String): String {
+    val dated = csDate.replace(text) { match ->
+        val month = match.groupValues[2].toIntOrNull()?.let { csMonths[it - 1] + " " }.orEmpty()
+        "${csDay(match.groupValues[1].toInt())} $month"
+    }.trimEnd()
+    val joined = csGrouped.replace(dated) { match -> match.value.filter(Char::isDigit) }
+    return csDecimal.replace(joined) { match ->
+        val (whole, fraction) = match.destructured
+        when (val value = whole.toInt()) {
+            0, 1 -> "$value celá $fraction"
+            2 -> "dvě celé $fraction"
+            3, 4 -> "$value celé $fraction"
+            else -> "$whole celých $fraction"
+        }
+    }.replace(Regex("""(?<=\d)\s?%"""), " procent")
+}
+
+private fun expandEnglish(text: String): String {
+    val joined = enGrouped.replace(text) { match -> match.value.filter(Char::isDigit) }
+    return enDecimal.replace(joined, "$1 point $2").replace(Regex("""(?<=\d)\s?%"""), " percent")
+}
+
+internal fun pocketNumbers(source: String, tag: String): String {
     val cs = tag == "cs"
+    val text = if (cs) expandCzech(source) else expandEnglish(source)
     val units = if (cs) csUnits else enUnits
     val tens = if (cs) csTens else enTens
     fun small(n: Int): String = when {
