@@ -94,7 +94,7 @@ internal object LocalVoicesCatalog {
         "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang", "em_santa",
     )
 
-    // sherpa-onnx 1.13.6 phonemizes every non-Chinese run with this espeak-ng voice and reads
+    // sherpa-onnx phonemizes every non-Chinese run with this espeak-ng voice and reads
     // Chinese characters from lexicon-zh.txt. It has no Japanese front end, so Japanese is omitted.
     private val kokoroLanguages = linkedMapOf(
         "en-US" to "en-us",

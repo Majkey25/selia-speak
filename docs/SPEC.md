@@ -33,7 +33,8 @@ unknown caret is refused.
 * ModelRepository owns installation, hashes, readiness, resumable partials,
   mutation exclusion, shared assets, deletion, and runtime leases.
   A runtime lease can reuse a successful SHA-256 check for up to one minute
-  in the same process. The repository checks the installation marker and file
+  in the same process, or for as long as the model loaded from those files
+  stays in memory. The repository checks the installation marker and file
   versions first. Explicit verification, installation and model benchmarks
   still check file hashes.
 * DictationModelFiles holds a verified file lease across native opens in the
@@ -43,6 +44,13 @@ unknown caret is refused.
 * LocalRecognizer and SpeechLanguageDetector own native resources. One ASR or
   language detector holds the process speech slot. Orukeet can run a temporary
   VoxLingua check while holding that slot.
+* SpeechEngineCache keeps the last speech model loaded for two minutes after a
+  dictation, so the next one skips opening it. An idle model holds neither the
+  speech slot nor a file lease. It is released early when Android asks for
+  memory, when too little memory stays free, when another speech model or a
+  voice loads, when a cleanup model does not fit beside it, and when the model
+  is deleted or the service stops. A model that failed in native code is never
+  kept. Model trials always start without a loaded model.
 * DictationRecognition serializes recognition for the service and owns final
   language selection, preview reuse, and opening a replacement recognizer.
 * VoiceAccessibilityService owns recording sessions, targets, provisional
@@ -151,9 +159,12 @@ trials report the interruption instead of timing a partial recording.
 At Stop, Nemotron receives one additional 560 ms block of digital silence so
 its last chunk can emit trailing tokens. Recording ends before this padding.
 Batch transcription finishes after Stop.
-With Orukeet selected directly, the service verifies and opens the recognizer
-after the speech gate confirms an onset. With live preview on and no selected
-text, it decodes provisional phrases at pauses or after about six seconds of
+A directly selected model that shows no live words starts loading with the
+recording, so Stop only has to decode. If nothing was said, the loaded model
+stays ready for the next attempt. If it cannot be verified or opened, the
+recording ends at once with the reason.
+With Orukeet selected directly, live preview on and no selected
+text, the service decodes provisional phrases at pauses or after about six seconds of
 continuous speech. After publishing a phrase, the same recognizer can prepare
 one interior clause bounded by two clean pauses. It looks back up to 20 seconds
 and prepares clauses of at most six seconds, retaining at most 120 seconds of
@@ -186,7 +197,8 @@ service can verify its files after the initial prefix while it collects the
 rest of the routing window. Stop reuses a completed verification. Abandoning
 the preparation cancels an unfinished check. The detector still selects the
 language and the final model from the existing routing policy.
-Orukeet uses two CPU threads for decoding when both are available.
+Models that decode after Stop use two CPU threads when both are available.
+Streaming models use one.
 Orukeet opens a fresh decoder stream across qualifying quiet pauses of at
 least 900 ms so separate clauses can use different languages. The model stays
 loaded. Every sample is retained, and each native decode remains bounded to
