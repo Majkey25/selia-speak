@@ -17,6 +17,8 @@ signed APK, checksum and release notes.
 
 ### Fixed
 
+- The app gives the memory of a closed model back to Android. A large speech
+  model used to keep about 800 MB until Android stopped the app.
 - Pocket TTS reads Czech dates, amounts such as "10 000 Kč" and decimal numbers
   correctly, and no longer pauses after "Dr." or "např.".
 - A line of emoji, one phrase the voice cannot say or a notification sound no

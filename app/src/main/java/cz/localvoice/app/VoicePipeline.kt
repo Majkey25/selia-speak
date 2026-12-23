@@ -903,6 +903,7 @@ class SemanticEngine(
                 Log.w("SeliaSpeakCleanup", "Native editor shutdown failed: ${error.javaClass.simpleName}")
                 throw error
             } finally {
+                NativeMemory.returnFreed()
                 lease?.close()
                 lease = null
             }

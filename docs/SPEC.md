@@ -51,6 +51,8 @@ unknown caret is refused.
   voice, when another speech model loads, when a cleanup model does not fit
   beside it, and when the model is deleted or the service stops. A model that failed in native code is never
   kept. Model trials always start without a loaded model.
+* NativeMemory returns the pages of a closed speech, cleanup or voice model to
+  Android. The C allocator otherwise keeps them in the process.
 * DictationRecognition serializes recognition for the service and owns final
   language selection, preview reuse, and opening a replacement recognizer.
 * VoiceAccessibilityService owns recording sessions, targets, provisional

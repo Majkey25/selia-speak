@@ -10,7 +10,7 @@ endif()
 # Link against the packaged runtime. The AAR supplies the runtime to the APK.
 file(ARCHIVE_EXTRACT INPUT "${SELIA_SHERPA_AAR}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}"
     PATTERNS "jni/${ANDROID_ABI}/libonnxruntime.so")
-add_library(selia_vox_lid SHARED vox_lid.c text_formatter.c pocket_voice.c)
+add_library(selia_vox_lid SHARED vox_lid.c text_formatter.c pocket_voice.c native_memory.c)
 target_include_directories(selia_vox_lid PRIVATE onnxruntime)
 target_compile_features(selia_vox_lid PRIVATE c_std_11)
 target_compile_options(selia_vox_lid PRIVATE -Wall -Wextra -Werror)

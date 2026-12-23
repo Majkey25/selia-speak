@@ -43,7 +43,19 @@ opening it again. Streaming models keep one thread. Parakeet Unified needed
 about 26 s for 6.6 s of speech in 1.1.0 and did not finish four decodes in
 170 s in 1.0.0. It is still too slow for this phone.
 
-IDLE_RESULT
+Closing a model used to leave its memory in the process. After an Orukeet
+decode and close, process PSS stayed at 822 MB for as long as it was sampled.
+The app now asks the C allocator to return freed pages after each native model
+closes. These are the samples from one run:
+
+| Stage | Process PSS | Free above Android's low-memory threshold |
+| --- | ---: | ---: |
+| Before loading | 86 MB | 2,399 MB |
+| Idle, 10 s after the dictation closed it | 826 MB | 1,807 MB |
+| Released | 101 MB | 2,531 MB |
+
+A separate run confirmed the two-minute limit. The cache still held the model
+after 110 s and had released it by 124 s.
 
 Gemma 4 E2B on LiteRT-LM 0.21.0 matched seven of the eight contextual repair
 cases kept in the log. The run stopped at its 175 s limit before the rest. The

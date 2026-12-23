@@ -42,7 +42,10 @@ internal class SherpaVoiceEngine private constructor(private val tts: OfflineTts
         return tts.generateWithConfigAndCallback(text, config, VoiceProgressCallback(keepGoing)).samples
     }
 
-    override fun release() = tts.release()
+    override fun release() {
+        tts.release()
+        NativeMemory.returnFreed()
+    }
 
     companion object {
         fun open(spec: LocalVoiceSpec, directory: File): SherpaVoiceEngine {

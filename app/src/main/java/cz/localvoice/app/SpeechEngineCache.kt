@@ -24,6 +24,7 @@ internal class SpeechEngine(
             offline?.release()
         } finally {
             online?.release()
+            NativeMemory.returnFreed()
         }
     },
 ) {

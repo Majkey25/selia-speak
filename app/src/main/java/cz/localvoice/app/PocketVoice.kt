@@ -137,7 +137,10 @@ internal class PocketVoice(
     }
 
     override fun close() {
-        if (handle != 0L) PocketNative.close(handle)
+        if (handle != 0L) {
+            PocketNative.close(handle)
+            NativeMemory.returnFreed()
+        }
         handle = 0
         active = ""
     }
