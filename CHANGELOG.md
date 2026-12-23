@@ -10,7 +10,8 @@ signed APK, checksum and release notes.
 - The speech model stays loaded for two minutes after a dictation, so the next
   one starts and finishes sooner. Android gets the memory back when it needs it.
 - Models that show no live words, such as Parakeet, FastConformer, Whisper and
-  Moonshine, load while you speak instead of after Stop.
+  Moonshine, load while you speak instead of after Stop. On the test phone the
+  text arrived in under a second with Parakeet v2, instead of four to five.
 - Whisper, Parakeet and Moonshine transcribe on two processor cores.
 - Read aloud starts with a shorter first part, so you hear it sooner.
 

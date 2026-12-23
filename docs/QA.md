@@ -1,5 +1,64 @@
 # Selia Speak verification
 
+## Faster dictation in 1.1.0, 23 December 2026
+
+All runs used the Huawei YAL-L21 on Android 10 over USB, shared with other
+test sessions under a lock. Debug builds of 1.0.0 (`e428216`) and 1.1.0 ran
+the same temporary probe. It pressed the real floating microphone, replayed
+the pinned 3.8 s `parakeet-en.wav` at recording pace into the field of another
+app, pressed Stop and waited until Undo appeared. Each of the 28 runs
+inserted all 17 words and Undo restored the field.
+
+| Model | Stop to inserted text, 1.0.0 | Stop to inserted text, 1.1.0 |
+| --- | ---: | ---: |
+| Parakeet TDT v2 | 4.99, 4.04 s | 0.90, 0.65, 0.69 s |
+| Whisper Base | 2.97, 2.81 s | 1.42, 1.30 s |
+| Moonshine Tiny | 1.11, 1.02 s | 0.40, 0.38, 0.40 s |
+| Orukeet with live preview | 0.73, 0.22, 0.26 s | 0.22, 0.24, 0.20 s |
+| Zipformer English | 0.36, 0.28, 0.31 s | 0.37, 0.29, 0.31 s |
+
+Models that show live words already loaded during recording in 1.0.0, so
+their Stop time stays the same. Reuse of the loaded model shortens their
+start. Nemotron showed its first words 4.28 s after the tap with a cold start
+and after 1.80 s in the next dictation. Zipformer changed from 2.0 to 1.9 s,
+which the clip itself limits.
+
+A second probe decoded one English and one Czech clip four times per setting.
+Transcripts were identical with one and two threads. Zipformer, Whisper Base,
+Moonshine, both Parakeet TDT models and Orukeet also gave the same text on
+sherpa-onnx 1.13.6 and 2.0.4. The table shows the later decodes on 2.0.4.
+
+| Model | One thread | Two threads | Process CPU, one / two |
+| --- | ---: | ---: | ---: |
+| Parakeet TDT v3 | 1.07 s | 0.66 s | 1.07 / 1.40 s |
+| Whisper Base | 1.96 s | 1.27 s | 1.96 / 2.49 s |
+| Moonshine Tiny | 0.23 s | 0.17 s | 0.23 / 0.38 s |
+| FastConformer Czech | 0.09 s | 0.07 s | 0.09 / 0.14 s |
+| Nemotron 3.5 streaming | 3.18 s | 2.07 s | 3.18 / 4.83 s |
+
+Models that decode after Stop now use two threads. This reverses the earlier
+[single-thread choice](#parakeet-v3-thread-comparison) for Parakeet, because
+the user waits for this decode and a reused model saves the CPU time of
+opening it again. Streaming models keep one thread. Parakeet Unified needed
+about 26 s for 6.6 s of speech in 1.1.0 and did not finish four decodes in
+170 s in 1.0.0. It is still too slow for this phone.
+
+IDLE_RESULT
+
+Gemma 4 E2B on LiteRT-LM 0.21.0 matched seven of the eight contextual repair
+cases kept in the log. The run stopped at its 175 s limit before the rest. The
+miss was `plamene` to `pramene`, as before. Each edit took 8.2 to 9.4 s. Czech Pocket TTS produced speech at about 1.8
+times playback speed. The first sentence was ready 2.8 to 3.2 s after the
+request, including opening the voice.
+
+The ONNX Runtime function table in sherpa-onnx 2.0.4 extends the vendored
+version 27 header without reordering it. Both ABIs export `OrtGetApiBase` and
+use 16 KiB pages.
+
+The review found the misread Czech amounts and dates, the split abbreviations
+and the memory accounting of an idle model. JVM tests cover them. Physical
+microphone speech, other phones and battery discharge were not measured.
+
 ## Dictation, model search and downloads, 16 December 2026
 
 The expanded debug suite passed all 414 JVM tests with no skips. Both debug

@@ -51,6 +51,7 @@ From the T3 thread "Lokální Android speech-to-text aplikace"
 * 2026-12-10: "vse postupne nasazuj a aktualizuj"
 * 2026-12-10: "jestlize potrebujes novejsi telefon tak si zapni emulator ale vypni ho a odstran jak ho nebudes potrebovat"
 * 2026-12-10: "mer jen to co je meritelne nahrani do play bude v budoucnu a mereni baterie nejde zmerit..." Battery discharge and the Play upload are out of scope for the rating; measure only what can be measured here.
+* 2026-12-23: "Pls oprav aplikaci vylepsi performance posun to o generaci dál a vydej novou verzi všude"
 
 ## Goals and status
 
@@ -92,10 +93,11 @@ Status as of 2026-12-11. Update a row whenever its status changes.
 
 ## Release channel
 
-Push `feat/local-dictation-preview/30-11-2026`, wait for CI, sign the release
-APK with the local preview signing script, and publish a GitHub pre-release
-`v0.1.0-preview.N` with the APK and `SHA256SUMS.txt`. Set `versionCode` and
-`versionName` in `app/build.gradle.kts` to the preview number first.
+Raise `versionCode` and set `versionName` in `app/build.gradle.kts`. Push
+`feat/local-dictation-preview/30-11-2026` and wait for CI. Tag `vX.Y.Z`, sign
+the release APK and bundle from that commit with the upload key, and publish a
+GitHub release with the APK and `SHA256SUMS.txt`. Upload the bundle to the
+closed test on Google Play. Point the README on `main` to the new tag.
 [Preview 137](https://github.com/Majkey25/selia-speak/releases/tag/v0.1.0-preview.137)
 was published on GitHub and Google Play internal testing on 2026-12-11.
 
@@ -104,6 +106,7 @@ check truly needs it, and stop it afterwards.
 
 ## Log
 
+* 2026-12-23: 1.1.0 keeps the speech model loaded for two minutes, loads directly selected batch models while the user speaks and decodes them on two threads. On the Huawei the text arrived 0.65 to 0.90 s after Stop with Parakeet v2, instead of 4.04 to 4.99 s in 1.0.0. See [QA](docs/QA.md#faster-dictation-in-110-23-december-2026). The release also fixes Czech amounts and dates in Pocket TTS, readings that ended early, and the second tap needed to dictate while a voice reads. It moves to sherpa-onnx 2.0.4, LiteRT-LM 0.21.0 and the toolchain from `main`. A Claude review found seven issues, all fixed. The Codex review did not start.
 * 2026-12-08: plan created from the thread history.
 * 2026-12-08: Preview 132 published. It adds restricted-settings guidance for APKs installed from a file on Android 13+, and drops an echoed draft around a corrected cleanup section.
 * 2026-12-08: dashboard polish on the Huawei. Cloud providers and Appearance got their own icons; Pause dictation shows only once the floating microphone can run. Model browser chip rows wrap instead of scrolling sideways, so every filter and sort option is visible.
