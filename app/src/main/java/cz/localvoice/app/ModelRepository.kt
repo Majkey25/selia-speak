@@ -176,6 +176,7 @@ class ModelRepository internal constructor(
     suspend fun delete(spec: ModelSpec): Unit = withContext(Dispatchers.IO) {
         beginOperation(spec, Operation.DELETE)
         try {
+            SpeechEngineCache.shared.release { it != spec }
             val directory = directory(spec)
             if (directory.exists()) {
                 check(directory.deleteRecursively()) { "Could not remove the model. Try again." }
@@ -233,8 +234,10 @@ class ModelRepository internal constructor(
             val installed = stored(spec)
             val versions = if (installed && reuseRecent) fileVersions(spec) else null
             val recent = recentVerifications[path]
-            if (versions != null && recent?.stamp == stamp && recent.files == versions &&
-                SystemClock.elapsedRealtimeNanos() - recent.verifiedAt < VERIFICATION_LIFETIME_NANOS) {
+            // A model still loaded from these same file versions needs no second read of its files.
+            if (versions != null && recent?.stamp == stamp && recent.files == versions && (
+                    SpeechEngineCache.shared.holds(spec) ||
+                    SystemClock.elapsedRealtimeNanos() - recent.verifiedAt < VERIFICATION_LIFETIME_NANOS)) {
                 if (BuildConfig.DEBUG) observeVerificationForTest?.invoke(spec, true)
                 return true
             }

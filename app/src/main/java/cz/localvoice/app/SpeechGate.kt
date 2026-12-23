@@ -237,17 +237,6 @@ class SpeechGate(
         } while (true)
     }
 
-    internal suspend fun awaitSpeech(sampleRate: Int, nextChunk: suspend () -> FloatArray?): Boolean {
-        require(sampleRate > 0) { "Invalid sample rate" }
-        val frames = SpeechFrames(samplesPerFrame(sampleRate))
-        while (true) {
-            // Stop can deliver a last, partial frame. The final transcription handles it.
-            val chunk = nextChunk() ?: return false
-            frames.accept(chunk)
-            if (frames.speechStart >= 0) return true
-        }
-    }
-
     internal data class LocatedLanguageWindow(val start: Int, val samples: FloatArray)
 
     internal inner class PreviewLanguageWindow(

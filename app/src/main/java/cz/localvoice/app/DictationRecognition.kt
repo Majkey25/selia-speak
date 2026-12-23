@@ -239,12 +239,8 @@ internal class DictationRecognition(
         return ModelCatalog.allowsLiveCleanup(speech, cleanup, memory.totalMem)
     }
 
-    fun canCheckVoxLinguaWithBatchModel(bytesToLoad: Long = 0): Boolean {
-        val memory = ActivityManager.MemoryInfo()
-        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
-        // Leave room for a short detector session above Android's low-memory threshold.
-        return !memory.lowMemory && memory.availMem - memory.threshold >= 1_024L * 1_024 * 1_024 + bytesToLoad
-    }
+    fun canCheckVoxLinguaWithBatchModel(bytesToLoad: Long = 0): Boolean =
+        SpeechEngineCache.freeMemoryBytes(context) >= DETECTOR_HEADROOM_BYTES + bytesToLoad
 
     suspend fun recognizeBatch(
         choice: RecognitionChoice,

@@ -125,24 +125,26 @@ class LocalRecognizer internal constructor(
     context: Context,
     val spec: ModelSpec,
     private val language: String?,
-    transducerThreads: Int,
+    threads: Int,
     nemoBeamSearchForTest: Boolean = false,
     orukeetProviderForTest: String? = null,
 ) : AutoCloseable {
-    // Orukeet's two-thread decode cuts latency on Huawei with a smaller CPU cost than four.
     constructor(context: Context, spec: ModelSpec, language: String?) : this(
-        context, spec, language,
-        if (spec.id == ModelCatalog.ORUKEET_MODEL_ID) minOf(2, Runtime.getRuntime().availableProcessors()) else 1,
+        context, spec, language, defaultThreads(spec),
     )
 
+    private val application = context.applicationContext
     private val lock = Any()
     private val repository = ModelRepository(context)
     private val assets = context.assets
     private var lease: AutoCloseable? = null
     private var slotHeld = false
     private var gateHeld = false
-    private var offline: OfflineRecognizer? = null
-    private var online: OnlineRecognizer? = null
+    private var engine: SpeechEngine? = null
+    private val offline: OfflineRecognizer? get() = engine?.offline
+    private val online: OnlineRecognizer? get() = engine?.online
+    // Only an engine that never failed may serve another dictation.
+    private var reusable = !nemoBeamSearchForTest && orukeetProviderForTest == null
     private var activeStream: StreamingRecognition? = null
     private var closed = false
     private var previewPrimary: OrukeetPreview? = null
@@ -165,108 +167,119 @@ class LocalRecognizer internal constructor(
             RecognitionSlot.acquire()
             slotHeld = true
             lease = repository.acquire(spec)
-            when (spec.family) {
-                ModelFamily.WHISPER -> offline = OfflineRecognizer(
-                    config = OfflineRecognizerConfig(
-                        featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
-                        modelConfig = OfflineModelConfig(
-                            whisper = OfflineWhisperModelConfig(
-                                encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
-                                language = language.orEmpty(), task = "transcribe",
-                            ),
-                            tokens = path("tokens.txt"), modelType = "whisper",
-                        ),
-                    ),
-                )
-                // sherpa-onnx detects the NeMo graph from its decoder and reads NeMo features from encoder metadata.
-                ModelFamily.ZIPFORMER, ModelFamily.NEMOTRON, ModelFamily.PARAKEET_UNIFIED -> online = OnlineRecognizer(
-                    config = OnlineRecognizerConfig(
-                        featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
-                        modelConfig = OnlineModelConfig(
-                            transducer = OnlineTransducerModelConfig(
-                                encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
-                                joiner = path("joiner.onnx"),
-                            ),
-                            tokens = path("tokens.txt"),
-                            modelType = if (spec.family == ModelFamily.ZIPFORMER) "zipformer2" else "",
-                        ),
-                        enableEndpoint = false,
-                    ),
-                )
-                ModelFamily.PARAKEET -> {
-                    // sherpa reads the profile synchronously while constructing the recognizer.
-                    val profile = if (orukeetProviderForTest == null && spec.id == ModelCatalog.ORUKEET_MODEL_ID &&
-                        transducerThreads > 1
-                    ) File(context.filesDir, "orukeet-cpu.conf") else null
-                    try {
-                        val provider = orukeetProviderForTest ?: profile?.let {
-                            try {
-                                it.writeText(
-                                    "SessionConfig.session.intra_op.spin_duration_us=1000\n" +
-                                        "SessionConfig.session.intra_op.spin_backoff_max=8\n",
-                                )
-                                "cpu:${it.absolutePath}"
-                            } catch (_: IOException) {
-                                "cpu"
-                            }
-                        } ?: "cpu"
-                        offline = OfflineRecognizer(
-                            config = OfflineRecognizerConfig(
-                                featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 128),
-                                modelConfig = OfflineModelConfig(
-                                    transducer = OfflineTransducerModelConfig(
-                                        encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
-                                        joiner = path("joiner.onnx"),
-                                    ),
-                                    tokens = path("tokens.txt"), modelType = "nemo_transducer", numThreads = transducerThreads,
-                                    provider = provider,
-                                ),
-                                decodingMethod = if (nemoBeamSearchForTest) "modified_beam_search" else "greedy_search",
-                                maxActivePaths = if (nemoBeamSearchForTest) 2 else 4,
-                            ),
-                        )
-                    } finally {
-                        profile?.delete()
-                    }
-                }
-                ModelFamily.NEMO_CTC -> offline = OfflineRecognizer(
-                    config = OfflineRecognizerConfig(
-                        featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
-                        modelConfig = OfflineModelConfig(
-                            nemo = OfflineNemoEncDecCtcModelConfig(model = path("model.onnx")),
-                            tokens = path("tokens.txt"), modelType = "nemo_ctc",
-                            numThreads = minOf(2, Runtime.getRuntime().availableProcessors()),
-                        ),
-                        decodingMethod = "greedy_search",
-                    ),
-                )
-                ModelFamily.MOONSHINE -> offline = OfflineRecognizer(
-                    config = OfflineRecognizerConfig(
-                        modelConfig = OfflineModelConfig(
-                            moonshine = OfflineMoonshineModelConfig(
-                                encoder = path("encoder_model.ort"), mergedDecoder = path("decoder_model_merged.ort"),
-                            ),
-                            tokens = path("tokens.txt"),
-                        ),
-                    ),
-                )
-                ModelFamily.OMNILINGUAL -> {
-                    offline = OfflineRecognizer(
-                        config = OfflineRecognizerConfig(
-                            featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
-                            modelConfig = OfflineModelConfig(
-                                omnilingual = OfflineOmnilingualAsrCtcModelConfig(model = path("model.onnx")),
-                                tokens = path("tokens.txt"),
-                            ),
-                        ),
-                    )
-                }
-                ModelFamily.VOXLINGUA, ModelFamily.QWEN, ModelFamily.GEMMA, ModelFamily.HORIZON ->
-                    error("Selected model is not a speech recognizer")
-            }
+            val key = SpeechEngine.Key(spec, language.takeIf { spec.family == ModelFamily.WHISPER }, threads)
+            if (!reusable) SpeechEngineCache.shared.release()
+            engine = SpeechEngineCache.shared.take(key)
+                ?: load(context, key, nemoBeamSearchForTest, orukeetProviderForTest)
         } catch (error: Throwable) {
             runCatching(::close).onFailure(error::addSuppressed)
             throw error
+        }
+    }
+
+    private fun load(
+        context: Context, key: SpeechEngine.Key, nemoBeamSearchForTest: Boolean, orukeetProviderForTest: String?,
+    ): SpeechEngine {
+        val threads = key.threads
+        fun offlineEngine(config: OfflineRecognizerConfig) = SpeechEngine(key, offline = OfflineRecognizer(config = config))
+        fun onlineEngine(config: OnlineRecognizerConfig) = SpeechEngine(key, online = OnlineRecognizer(config = config))
+        return when (spec.family) {
+            ModelFamily.WHISPER -> offlineEngine(
+                OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
+                    modelConfig = OfflineModelConfig(
+                        whisper = OfflineWhisperModelConfig(
+                            encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
+                            language = key.language.orEmpty(), task = "transcribe",
+                        ),
+                        tokens = path("tokens.txt"), modelType = "whisper", numThreads = threads,
+                    ),
+                ),
+            )
+            // sherpa-onnx detects the NeMo graph from its decoder and reads NeMo features from encoder metadata.
+            ModelFamily.ZIPFORMER, ModelFamily.NEMOTRON, ModelFamily.PARAKEET_UNIFIED -> onlineEngine(
+                OnlineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
+                    modelConfig = OnlineModelConfig(
+                        transducer = OnlineTransducerModelConfig(
+                            encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
+                            joiner = path("joiner.onnx"),
+                        ),
+                        tokens = path("tokens.txt"),
+                        modelType = if (spec.family == ModelFamily.ZIPFORMER) "zipformer2" else "",
+                        numThreads = threads,
+                    ),
+                    enableEndpoint = false,
+                ),
+            )
+            ModelFamily.PARAKEET -> {
+                // sherpa reads the profile synchronously while constructing the recognizer.
+                val profile = if (orukeetProviderForTest == null && spec.id == ModelCatalog.ORUKEET_MODEL_ID &&
+                    threads > 1
+                ) File(context.filesDir, "orukeet-cpu.conf") else null
+                try {
+                    val provider = orukeetProviderForTest ?: profile?.let {
+                        try {
+                            it.writeText(
+                                "SessionConfig.session.intra_op.spin_duration_us=1000\n" +
+                                    "SessionConfig.session.intra_op.spin_backoff_max=8\n",
+                            )
+                            "cpu:${it.absolutePath}"
+                        } catch (_: IOException) {
+                            "cpu"
+                        }
+                    } ?: "cpu"
+                    offlineEngine(
+                        OfflineRecognizerConfig(
+                            featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 128),
+                            modelConfig = OfflineModelConfig(
+                                transducer = OfflineTransducerModelConfig(
+                                    encoder = path("encoder.onnx"), decoder = path("decoder.onnx"),
+                                    joiner = path("joiner.onnx"),
+                                ),
+                                tokens = path("tokens.txt"), modelType = "nemo_transducer", numThreads = threads,
+                                provider = provider,
+                            ),
+                            decodingMethod = if (nemoBeamSearchForTest) "modified_beam_search" else "greedy_search",
+                            maxActivePaths = if (nemoBeamSearchForTest) 2 else 4,
+                        ),
+                    )
+                } finally {
+                    profile?.delete()
+                }
+            }
+            ModelFamily.NEMO_CTC -> offlineEngine(
+                OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
+                    modelConfig = OfflineModelConfig(
+                        nemo = OfflineNemoEncDecCtcModelConfig(model = path("model.onnx")),
+                        tokens = path("tokens.txt"), modelType = "nemo_ctc",
+                        numThreads = threads,
+                    ),
+                    decodingMethod = "greedy_search",
+                ),
+            )
+            ModelFamily.MOONSHINE -> offlineEngine(
+                OfflineRecognizerConfig(
+                    modelConfig = OfflineModelConfig(
+                        moonshine = OfflineMoonshineModelConfig(
+                            encoder = path("encoder_model.ort"), mergedDecoder = path("decoder_model_merged.ort"),
+                        ),
+                        tokens = path("tokens.txt"), numThreads = threads,
+                    ),
+                ),
+            )
+            ModelFamily.OMNILINGUAL -> offlineEngine(
+                OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = AudioCapture.SAMPLE_RATE, featureDim = 80),
+                    modelConfig = OfflineModelConfig(
+                        omnilingual = OfflineOmnilingualAsrCtcModelConfig(model = path("model.onnx")),
+                        tokens = path("tokens.txt"), numThreads = threads,
+                    ),
+                ),
+            )
+            ModelFamily.VOXLINGUA, ModelFamily.QWEN, ModelFamily.GEMMA, ModelFamily.HORIZON ->
+                error("Selected model is not a speech recognizer")
         }
     }
 
@@ -305,7 +318,19 @@ class LocalRecognizer internal constructor(
         }
     }
 
-    private fun OfflineRecognizer.decodeSegment(segment: FloatArray, caller: CoroutineContext): OfflineRecognizerResult {
+    // A model that failed inside native code is released at close instead of serving the next dictation.
+    private inline fun <T> native(operation: () -> T): T = try {
+        operation()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        reusable = false
+        throw error
+    }
+
+    private fun OfflineRecognizer.decodeSegment(
+        segment: FloatArray, caller: CoroutineContext,
+    ): OfflineRecognizerResult = native {
         caller.ensureActive()
         val stream = createStream()
         try {
@@ -317,7 +342,7 @@ class LocalRecognizer internal constructor(
             caller.ensureActive()
             decode(stream)
             caller.ensureActive()
-            return getResult(stream)
+            getResult(stream)
         } finally {
             stream.release()
         }
@@ -532,7 +557,7 @@ class LocalRecognizer internal constructor(
         ensureOpen()
         check(spec.streaming && online != null) { "Selected model does not support native streaming" }
         check(activeStream == null) { "A streaming dictation is already active" }
-        val stream = requireNotNull(online).createStream()
+        val stream = native { requireNotNull(online).createStream() }
         try {
             if (spec.family == ModelFamily.NEMOTRON) {
                 // These languages have only locale keys in the pinned encoder's prompt dictionary.
@@ -558,14 +583,18 @@ class LocalRecognizer internal constructor(
             closed = true
             previewPrimary = null
             preparedClauses = null
+            val loaded = engine
+            engine = null
             try {
                 activeStream?.releaseLocked()
-                offline?.release()
-                online?.release()
+            } catch (error: Throwable) {
+                reusable = false
+                throw error
             } finally {
-                offline = null
-                online = null
                 try {
+                    if (loaded != null) {
+                        if (reusable) SpeechEngineCache.shared.keep(application, loaded) else loaded.release()
+                    }
                     lease?.close()
                     lease = null
                 } finally {
@@ -672,9 +701,11 @@ class LocalRecognizer internal constructor(
 
         private fun decodeReady() {
             val recognizer = requireNotNull(online)
-            while (recognizer.isReady(stream)) {
-                resultNeedsRefresh = true
-                recognizer.decode(stream)
+            native {
+                while (recognizer.isReady(stream)) {
+                    resultNeedsRefresh = true
+                    recognizer.decode(stream)
+                }
             }
         }
 
@@ -720,8 +751,14 @@ class LocalRecognizer internal constructor(
     }
 }
 
+// Decoding after Stop is what the user waits for. Streaming models already keep up while the user speaks.
+internal fun defaultThreads(spec: ModelSpec): Int =
+    if (spec.streaming) 1 else minOf(2, Runtime.getRuntime().availableProcessors())
+
 internal const val PARAKEET_MAX_SAMPLES = AudioCapture.SAMPLE_RATE * 20
 internal const val DEFAULT_OFFLINE_CHUNK_SAMPLES = AudioCapture.SAMPLE_RATE * 29
+// Leaves room for a short detector session above Android's low-memory threshold.
+internal const val DETECTOR_HEADROOM_BYTES = 1_024L * 1_024 * 1_024
 private const val NEMO_CTC_FRAME_SAMPLES = AudioCapture.SAMPLE_RATE * 25 / 1_000
 private const val ORUKEET_QUIET_RMS = 0.005
 private const val ORUKEET_PREVIEW_SAMPLES = AudioCapture.SAMPLE_RATE * 6
@@ -1062,6 +1099,7 @@ class SpeechLanguageDetector internal constructor(
             RecognitionSlot.acquire()
             slotHeld = true
             lease = repository.acquire(spec)
+            SpeechEngineCache.shared.makeRoom(context, DETECTOR_HEADROOM_BYTES + spec.totalBytes)
             if (spec.family == ModelFamily.VOXLINGUA) {
                 voxDetector = openVoxLingua(repository, spec, inferenceThreads)
             } else {

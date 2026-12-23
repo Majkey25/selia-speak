@@ -247,6 +247,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        SpeechEngineCache.shared.releaseSoon()
         reader?.close()
         reader = null
         readerConfig = null
@@ -475,7 +476,9 @@ class VoiceAccessibilityService : AccessibilityService() {
         val livePreviewRequested = transcription == null && config.livePreview && !original.facts.copyOnly && original.selectedText.isEmpty()
         val previewNeeded = livePreviewRequested &&
             (if (config.routingEnabled) config.hasLivePreviewRoute(setup.installed::contains) else selected?.streaming == true)
-        val directOrukeet = transcription == null && !config.routingEnabled && selected?.id == ModelCatalog.ORUKEET_MODEL_ID
+        // Load a directly selected model while the user speaks, so Stop only has to decode.
+        val directBatch = transcription == null && !config.routingEnabled && !previewNeeded
+        val directOrukeet = directBatch && selected?.id == ModelCatalog.ORUKEET_MODEL_ID
         val orukeetPreview = livePreviewRequested && directOrukeet
         val routedOrukeet = transcription == null && config.routingEnabled && original.selectedText.isEmpty() &&
             (ModelCatalog.ORUKEET_MODEL_ID in config.routes.values ||
@@ -486,7 +489,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val warmOrukeet = previewNeeded && config.routingEnabled && config.routingFallbackOnLanguageChange &&
             !config.semanticEnabled && cleanup == null &&
             SpeakSettings.automaticFallbackModel(config)?.id == ModelCatalog.ORUKEET_MODEL_ID
-        val batchAudio = if (directOrukeet || routedBatch || warmOrukeet) {
+        val batchAudio = if (directBatch || routedBatch || warmOrukeet) {
             CompletableDeferred<CapturedSpeech>()
         } else null
         val running = DictationSession(
@@ -515,7 +518,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
             } else if (batchAudio != null) {
                 running.recognition = scope.async(Dispatchers.Default) {
-                    recognizeDirectOrukeet(running, checkNotNull(selected), batchAudio, orukeetPreview)
+                    recognizeDirectBatch(running, batchAudio, orukeetPreview)
                 }
             }
             capture.start(this, scope, onPcm16 = if (previewNeeded || batchAudio != null) running::offerSamples else null,
@@ -528,7 +531,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 running.formatting != null && supportsFormatting(config.language)) {
                 running.formatterPreparation = scope.launch { running.formatting.prepare() }
             }
-            if (directOrukeet) running.recognition?.invokeOnCompletion { error ->
+            if (directBatch) running.recognition?.invokeOnCompletion { error ->
                 if (error is Exception && error !is CancellationException) scope.launch {
                     if (session === running && state == State.LISTENING) {
                         cancelSession()
@@ -1471,29 +1474,26 @@ class VoiceAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun recognizeDirectOrukeet(
+    // The model starts loading with the recording. If the user says nothing, it stays ready for the next attempt.
+    private suspend fun recognizeDirectBatch(
         running: DictationSession,
-        model: ModelSpec,
         finalAudio: CompletableDeferred<CapturedSpeech>,
         preview: Boolean,
     ): SessionRecognition? = coroutineScope {
         val rate = AudioCapture.SAMPLE_RATE
         val phrases = if (preview) speechGate.PreviewPhrases(rate) else null
         val clauses = if (preview) OrukeetPreviewClauses() else null
-        var phrase: FloatArray? = null
+        val choice = dictationRecognition.selectModel(running.config, null)
+        if (!preview) running.stopPreviewInput()
         try {
-            if (phrases == null) {
-                if (!speechGate.awaitSpeech(rate, running::nextPreviewSamples)) return@coroutineScope null
-                running.stopPreviewInput()
-            } else {
-                while (!phrases.hasSpeech && phrase == null) {
-                    val chunk = running.nextPreviewSamples() ?: return@coroutineScope null
+            dictationRecognition.recognizeBatch(choice, { verifyModel(running, it) }) { recognizer ->
+                var phrase: FloatArray? = null
+                while (phrases != null && !phrases.hasSpeech && phrase == null) {
+                    // Stop ends the preview. The loaded model still decodes the whole recording.
+                    val chunk = running.nextPreviewSamples() ?: break
                     clauses?.accept(chunk)
                     phrase = phrases.accept(chunk)
                 }
-            }
-            if (running.overflow) return@coroutineScope null
-            dictationRecognition.recognizeBatch(RecognitionChoice(model, null), { verifyModel(running, it) }) { recognizer ->
                 if (running.localCleanup && !(BuildConfig.DEBUG && deferCleanupVerificationForTest.get())) {
                     withContext(Dispatchers.Main.immediate) {
                         if (session === running && state == State.LISTENING) {

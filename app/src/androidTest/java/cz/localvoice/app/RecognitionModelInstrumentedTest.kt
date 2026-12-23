@@ -3534,11 +3534,9 @@ class RecognitionModelInstrumentedTest {
                     val recognition = DictationRecognition(context) { spec, hint ->
                         LocalRecognizer(context, spec, hint).also { openedAt.complete(SystemClock.elapsedRealtime()) }
                     }
-                    val input = Channel<FloatArray>(64)
                     val speech = CompletableDeferred<CapturedSpeech>()
+                    SpeechEngineCache.shared.release()
                     val worker = if (prepare) async {
-                        check(gate.awaitSpeech(rate) { input.receiveCatching().getOrNull() })
-                        input.cancel()
                         recognition.recognizeBatch(RecognitionChoice(model, null), files::verify) { speech.await() }
                     } else null
 
@@ -3548,10 +3546,8 @@ class RecognitionModelInstrumentedTest {
                         val end = minOf(offset + 4_096, audio.size)
                         val frameEnd = started + end * 1_000L / rate
                         delay((frameEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0))
-                        if (prepare) input.trySend(audio.copyOfRange(offset, end))
                     }
                     val stopped = SystemClock.elapsedRealtime()
-                    input.close()
                     val result = if (worker != null) {
                         speech.complete(CapturedSpeech(audio, bounds))
                         worker.await()

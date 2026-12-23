@@ -169,29 +169,6 @@ class SpeechGateTest {
         }
     }
 
-    @Test fun preparationStartsAtSpeechOnsetWithoutConsumingLaterAudio() = runBlocking<Unit> {
-        val continuation = FloatArray(4_096) { 0.04f }
-        val input = Channel<FloatArray>(4).apply {
-            send(FloatArray(4_096))
-            send(tone(1_280, 0.1f))
-            send(tone(1_280, 0.1f))
-            send(continuation)
-            close()
-        }
-
-        assertTrue(gate.awaitSpeech(16_000) { input.receiveCatching().getOrNull() })
-        assertSame(continuation, input.receive())
-    }
-
-    @Test fun preparationSkipsBriefNoiseInAnOtherwiseSilentRecording() = runBlocking<Unit> {
-        val input = Channel<FloatArray>(1).apply {
-            send(FloatArray(8_000).also { it.fillTone(3_200, 4_160, 0.1f) })
-            close()
-        }
-
-        assertFalse(gate.awaitSpeech(16_000) { input.receiveCatching().getOrNull() })
-    }
-
     @Test fun longerRoutingWindowKeepsTheLeadInAndTheCompleteLastChunk() = runBlocking<Unit> {
         val opening = SpeechGate.RoutedPrefix(floatArrayOf(1f, 2f, 3f), languageOffset = 1, captureOffset = 11)
         val input = Channel<FloatArray>(3).apply {

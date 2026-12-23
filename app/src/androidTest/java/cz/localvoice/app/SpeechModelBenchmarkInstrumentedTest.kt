@@ -705,8 +705,10 @@ class SpeechModelBenchmarkInstrumentedTest {
                 val hint = "en".takeIf { model.manualLanguage }
                 val utterances = if ("cs" in model.languages) listOf("en", "cs", "en", "cs") else listOf("en", "en", "en", "en")
                 checkNotNull(repository.acquireVerified(model, invalidateOnMismatch = false)).use {
-                    for (reuse in if (pair == 0) listOf(false, true) else listOf(true, false)) {
-                        val mode = if (reuse) "reuse" else "reopen"
+                    // Warm closes the recognizer after each clip, as dictation does, and takes the idle engine back.
+                    for (mode in if (pair == 0) listOf("reopen", "reuse", "warm") else listOf("warm", "reuse", "reopen")) {
+                        val reuse = mode == "reuse"
+                        SpeechEngineCache.shared.release()
                         val fields = "model=${model.id} pair=$pair mode=$mode"
                         val basePss = Debug.getPss()
                         var recognizer: LocalRecognizer? = null
@@ -725,6 +727,7 @@ class SpeechModelBenchmarkInstrumentedTest {
                                     engine.close()
                                     recognizer = null
                                 }
+                                if (mode == "reopen") SpeechEngineCache.shared.release()
                                 val finished = SystemClock.elapsedRealtimeNanos()
                                 val totalCpu = Process.getElapsedCpuTime() - cpu
                                 val idlePss = Debug.getPss()

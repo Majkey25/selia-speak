@@ -845,6 +845,9 @@ class SemanticEngine(
         engine?.let { return it }
         val repository = ModelRepository(context)
         if (lease == null) lease = repository.acquire(model)
+        val memory = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+        SpeechEngineCache.shared.release { ModelCatalog.allowsLiveCleanup(it, model, memory.totalMem) }
         try {
             // LiteRT removes stale cache files by model basename, which both Qwen variants share.
             val cacheDirectory = if (compactContext) context.cacheDir.resolve("qa-compact-live") else

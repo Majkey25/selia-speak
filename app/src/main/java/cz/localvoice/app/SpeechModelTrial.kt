@@ -33,6 +33,8 @@ internal suspend fun transcribeModelTrial(
     speech: CapturedSpeech,
 ): RecognitionResult = withContext(Dispatchers.Default) {
     val repository = ModelRepository(context)
+    // The reported time includes loading, so both models of a comparison start cold.
+    SpeechEngineCache.shared.release()
     DictationModelFiles({ repository.acquireVerified(it, reuseRecent = false) }).use { files ->
         checkNotNull(DictationRecognition(context).recognizeBatch(choice, files::verify) { speech }.result)
     }
