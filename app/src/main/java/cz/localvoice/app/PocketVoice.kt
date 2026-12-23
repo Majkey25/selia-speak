@@ -20,7 +20,8 @@ private object PocketNative {
 
 private val abbreviations = "Bc|Dr|Ing|JUDr|Mgr|MUDr|Mr|Mrs|Ms|St|č|doc|např|nám|popř|prof|resp|str|sv|tel|tj|tzv|ul"
 // A period inside a date, before a lowercase word or after a title does not end the sentence.
-private val sentenceBreak = Regex("""(?<=[?!…])\s+|(?<=\.)(?<!\b(?:$abbreviations)\.)\s+(?![\p{Ll}\d])|[\r\n]+""")
+private val sentenceBreak = Regex("""(?<=[?!…])[\s\u00a0]+|""" +
+    """(?<=\.)(?<!(?:^|[^\p{L}])(?:$abbreviations)\.)[\s\u00a0]+(?![\p{Ll}\d])|[\r\n]+""")
 
 internal fun pocketSentences(text: String): List<String> = text.split(sentenceBreak)
 

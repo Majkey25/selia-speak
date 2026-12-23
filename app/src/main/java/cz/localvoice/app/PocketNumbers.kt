@@ -10,13 +10,19 @@ private val csDays = ("prvního druhého třetího čtvrtého pátého šestého
     "třináctého čtrnáctého patnáctého šestnáctého sedmnáctého osmnáctého devatenáctého").split(' ')
 private val csMonths = "ledna února března dubna května června července srpna září října listopadu prosince".split(' ')
 private val digits = Regex("[0-9]+")
-// "15. 3. 2026", "15.3." and "25. prosince", but not a version such as "1.1.0" or a numbered item.
-private val csDate = Regex("""(?<![\d.])([12]\d|3[01]|[1-9])\.\s?(?:(1[0-2]|[1-9])\.(?=\s|$|[,;)]|\d{4}(?!\d))\s*|""" +
-    """(?=(?:${csMonths.joinToString("|")})(?!\p{L})))""")
-private val csGrouped = Regex("""(?<![\d,.])[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?!\d)""")
+// Android's regex engine counts no-break spaces as whitespace, the JVM does not.
+private const val GAP = """[\s\u00a0\u202f]"""
+private const val DAY = """(0?[1-9]|[12]\d|3[01])"""
+private const val MONTH = """(0?[1-9]|1[0-2])"""
+// "15.3.2026", "15. 3." and "25. prosince". Without a space or a year, "8.1." is a version or a section.
+private val csDate = Regex("""(?<![\d.])$DAY\.(?:$GAP?$MONTH\.$GAP?(?=\d{4}(?!\d))|""" +
+    """$GAP$MONTH\.(?=$GAP|$|[,;)])(?!$GAP*(?:a|až|nebo|,)$GAP*\d)$GAP*|""" +
+    """$GAP?(?=(?:${csMonths.joinToString("|")})(?!\p{L})))""")
+private val csGrouped = Regex("""(?<![\d,.])(?<!\d$GAP)[1-9]\d{0,2}(?:$GAP\d{3})+(?!\d)""")
 private val enGrouped = Regex("""(?<![\d,.])[1-9]\d{0,2}(?:,\d{3})+(?!\d)""")
-private val csDecimal = Regex("""(?<![\d,.])(\d{1,6}),(\d{1,3})(?![\d,])""")
-private val enDecimal = Regex("""(?<![\d,.])(\d{1,6})\.(\d{1,6})(?![\d.])""")
+private val csDecimal = Regex("""(?<![\d,.])(\d{1,6}),(\d{1,3})(?!\d|,\d)""")
+private val enDecimal = Regex("""(?<![\d,.])(\d{1,6})\.(\d{1,6})(?!\d|\.\d)""")
+private val percent = Regex("""(?<=\d)$GAP?%""")
 
 private fun csDay(day: Int): String = when {
     day < 20 -> csDays[day - 1]
@@ -26,12 +32,22 @@ private fun csDay(day: Int): String = when {
     else -> "třicátého prvního"
 }
 
+// Three groups that start with three digits are usually a phone number, which is read digit by digit.
+private fun joinGroups(grouped: String, millions: (Int) -> String): String {
+    val number = grouped.filter(Char::isDigit)
+    if (number.length !in 7..8) return number
+    val rest = number.takeLast(6).toInt()
+    return millions(number.dropLast(6).toInt()) + if (rest == 0) "" else " $rest"
+}
+
 private fun expandCzech(text: String): String {
     val dated = csDate.replace(text) { match ->
-        val month = match.groupValues[2].toIntOrNull()?.let { csMonths[it - 1] + " " }.orEmpty()
+        val month = match.groupValues.drop(2).firstNotNullOfOrNull(String::toIntOrNull)?.let { csMonths[it - 1] + " " }.orEmpty()
         "${csDay(match.groupValues[1].toInt())} $month"
     }.trimEnd()
-    val joined = csGrouped.replace(dated) { match -> match.value.filter(Char::isDigit) }
+    val joined = csGrouped.replace(dated) { match ->
+        joinGroups(match.value) { if (it == 1) "milion" else if (it < 5) "$it miliony" else "$it milionů" }
+    }
     return csDecimal.replace(joined) { match ->
         val (whole, fraction) = match.destructured
         when (val value = whole.toInt()) {
@@ -40,12 +56,12 @@ private fun expandCzech(text: String): String {
             3, 4 -> "$value celé $fraction"
             else -> "$whole celých $fraction"
         }
-    }.replace(Regex("""(?<=\d)\s?%"""), " procent")
+    }.replace(percent, " procent")
 }
 
 private fun expandEnglish(text: String): String {
-    val joined = enGrouped.replace(text) { match -> match.value.filter(Char::isDigit) }
-    return enDecimal.replace(joined, "$1 point $2").replace(Regex("""(?<=\d)\s?%"""), " percent")
+    val joined = enGrouped.replace(text) { match -> joinGroups(match.value) { "$it million" } }
+    return enDecimal.replace(joined, "$1 point $2").replace(percent, " percent")
 }
 
 internal fun pocketNumbers(source: String, tag: String): String {

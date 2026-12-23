@@ -595,13 +595,16 @@ class LocalRecognizer internal constructor(
                     if (loaded != null) {
                         if (reusable) SpeechEngineCache.shared.keep(application, loaded) else loaded.release()
                     }
-                    lease?.close()
-                    lease = null
                 } finally {
-                    if (slotHeld) RecognitionSlot.release()
-                    slotHeld = false
-                    if (gateHeld) NativeModelGate.releaseSpeech(spec)
-                    gateHeld = false
+                    try {
+                        lease?.close()
+                        lease = null
+                    } finally {
+                        if (slotHeld) RecognitionSlot.release()
+                        slotHeld = false
+                        if (gateHeld) NativeModelGate.releaseSpeech(spec)
+                        gateHeld = false
+                    }
                 }
             }
         }

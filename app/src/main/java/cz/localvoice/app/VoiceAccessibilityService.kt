@@ -683,7 +683,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         if (preview != null) {
                             // Let the editor acknowledge any write already in flight before cancelling.
                             running.fieldWork.withLock { preview.cancel() }
-                            preview.join()
+                            if (running.awaitsRecognition) preview.join()
                         }
                     }
                     ordinary ?: withContext(Dispatchers.Default) { recoverQuietSpeech(this@VoiceAccessibilityService, samples) }

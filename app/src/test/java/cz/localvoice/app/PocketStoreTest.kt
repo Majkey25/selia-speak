@@ -110,10 +110,21 @@ class PocketStoreTest {
             "3,5 % a 0,25" to "tři celé pět procent a nula celá dvacet pět",
             "V bodě 1. Pak 2." to "V bodě jedna. Pak dva.",
             "verze 1.1.0" to "verze jedna.jedna.nula",
+            "Android 8.1." to "Android osm.jedna.",
+            "Body 1. 2. a 3. jsou" to "Body jedna. dva. a tři. jsou",
+            "15.\u00a03.\u00a02026 a 05.03.2026" to
+                "patnáctého března dva tisíce dvacet šest a pátého března dva tisíce dvacet šest",
+            "15. 3. v Brně" to "patnáctého března v Brně",
+            "Inflace byla 3,5, pak 4,5." to "Inflace byla tři celé pět, pak čtyři celé pět.",
+            "body 1,2,3" to "body jedna,dva,tři",
+            "2 500 000 Kč a 1 000 000" to "dva miliony pět set tisíc Kč a milion",
+            "0800 123 456" to "nula osm nula nula sto dvacet tři čtyři sta padesát šest",
         )) assertEquals(spoken, pocketNumbers(written, "cs").replace(Regex(" +"), " "))
         for ((written, spoken) in mapOf(
             "10,000 people" to "ten thousand people",
             "2.5 percent" to "two point five percent",
+            "It rose 2.5." to "It rose two point five.",
+            "12,000,000 users" to "twelve million users",
             "Rooms 1, 2" to "Rooms one, two",
         )) assertEquals(spoken, pocketNumbers(written, "en"))
     }

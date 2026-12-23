@@ -67,8 +67,10 @@ The ONNX Runtime function table in sherpa-onnx 2.0.4 extends the vendored
 version 27 header without reordering it. Both ABIs export `OrtGetApiBase` and
 use 16 KiB pages.
 
-The review found the misread Czech amounts and dates, the split abbreviations
-and the memory accounting of an idle model. JVM tests cover them. Physical
+Reviews found the misread Czech amounts and dates, the split abbreviations,
+the memory accounting of an idle model and a wait for an unneeded model after
+an empty recording. JVM tests cover the spoken numbers and sentence breaks. The
+same cases gave the same text on the phone's own regex engine. Physical
 microphone speech, other phones and battery discharge were not measured.
 
 ## Dictation, model search and downloads, 16 December 2026
