@@ -10,7 +10,7 @@ Search existing issues and PRs. For a small fix, fork the repository, branch fro
 
 Start with the [README](README.md) for the applicable setup and distribution. Test the changed behavior and check one nearby case that should stay the same. Add a regression test when practical.
 
-The default branch is an earlier implementation; do not treat it as the released 1.0.0 source. Cite the tested branch or tag from the README. Before changing release-only behavior, ask which active branch should receive the PR. For this branch run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` and use a made-up phrase rather than private speech.
+The default branch is an earlier implementation; do not treat it as the released 1.1.0 source. Cite the tested branch or tag from the README. Before changing release-only behavior, ask which active branch should receive the PR. For this branch run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` and use a made-up phrase rather than private speech.
 
 ## What to put in the PR
 
