@@ -29,6 +29,11 @@ jobs:
           cache: gradle
       - name: Install native build tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"'
+      - name: Download dependencies
+        # One retry, because Maven Central sometimes answers parallel jobs with HTTP 429.
+        run: >-
+          ./gradlew :app:prepareRobolectricSdks --console=plain ||
+          { sleep 90; ./gradlew :app:prepareRobolectricSdks --console=plain; }
       - name: Verify
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -82,3 +87,8 @@ jobs:
           script: |
             adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS
             ./gradlew :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class=cz.localvoice.app.CloudSettingsInstrumentedTest,cz.localvoice.app.DashboardInstrumentedTest,cz.localvoice.app.DictationPowerInstrumentedTest,cz.localvoice.app.FieldInsertionInstrumentedTest,cz.localvoice.app.LocalPipelineInstrumentedTest,cz.localvoice.app.ModelDownloadInstrumentedTest,cz.localvoice.app.SemanticTextInstrumentedTest
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: device-tests-${{ matrix.api-level }}
+          path: app/build/reports/androidTests
