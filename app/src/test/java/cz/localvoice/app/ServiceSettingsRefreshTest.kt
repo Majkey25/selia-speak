@@ -49,6 +49,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,6 +97,14 @@ class ServiceSettingsRefreshTest {
         listOf(SpeakSettings.PREFERENCES, VoiceAccessibilityService.PREFERENCES).forEach {
             context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
         }
+    }
+
+    // A destroyed service can still finish loading a model. The next service in this process waits for it.
+    @After
+    fun drainRetiredService() {
+        val retired = VoiceAccessibilityService::class.java.getDeclaredField("retiredServiceScope")
+            .apply { isAccessible = true }.get(null) as Job?
+        if (retired != null) awaitMain { retired.isCompleted }
     }
 
     @Test

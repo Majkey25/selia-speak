@@ -161,8 +161,9 @@ its last chunk can emit trailing tokens. Recording ends before this padding.
 Batch transcription finishes after Stop.
 A directly selected model that shows no live words starts loading with the
 recording, so Stop only has to decode. If nothing was said, the loaded model
-stays ready for the next attempt. If it cannot be verified or opened, the
-recording ends at once with the reason.
+stays ready for the next attempt. If early loading fails, the recording
+continues and Stop tries again. A failure of directly selected Orukeet ends
+the recording at once with the reason.
 With Orukeet selected directly, live preview on and no selected
 text, the service decodes provisional phrases at pauses or after about six seconds of
 continuous speech. After publishing a phrase, the same recognizer can prepare

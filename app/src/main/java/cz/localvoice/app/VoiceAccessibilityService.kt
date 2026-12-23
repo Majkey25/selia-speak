@@ -504,6 +504,9 @@ class VoiceAccessibilityService : AccessibilityService() {
             batchAudio, orukeetPreview, if (ModelCatalog.formatter in setup.installed) {
                 SessionTextFormatting(this, repository)
             } else null, transcription, cleanup,
+            // Loading a directly selected model shows nothing in the editor, and the next dictation
+            // waits for the same native work, so the microphone need not.
+            awaitsRecognition = batchAudio != null && (!directBatch || directOrukeet),
         )
         if (BuildConfig.DEBUG && livePreviewRequested) {
             running.formatterInputForTest = nextFormatterInputForTest.getAndSet(null)
@@ -538,7 +541,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 running.formatting != null && supportsFormatting(config.language)) {
                 running.formatterPreparation = scope.launch { running.formatting.prepare() }
             }
-            if (directBatch) running.recognition?.invokeOnCompletion { error ->
+            if (directOrukeet) running.recognition?.invokeOnCompletion { error ->
                 if (error is Exception && error !is CancellationException) scope.launch {
                     if (session === running && state == State.LISTENING) {
                         cancelSession()
@@ -860,7 +863,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 running.models.close()
                 running.formatterPreparation?.cancel()
                 running.formatting?.close()
-                if (session === running && running.batchAudio != null) running.recognition?.join()
+                if (session === running && running.awaitsRecognition) running.recognition?.join()
                 if (session === running) running.cleanupVerificationJob?.join()
                 val editing = running.cleanup.worker
                 if (session === running && committed && editing?.isCompleted == false) {
@@ -1360,7 +1363,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 captureRelease?.join()
                 liveCleanup?.join()
                 running.cleanupVerificationJob?.join()
-                if (running.batchAudio != null) running.recognition?.join()
+                if (running.awaitsRecognition) running.recognition?.join()
                 running.stoppedCapture?.join()
                 if (running.cleanupEnabled || running.usesCloud) processing?.join()
             }
@@ -1527,6 +1530,12 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
                 if (running.overflow) null else finalAudio.await()
             }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (choice.model.id == ModelCatalog.ORUKEET_MODEL_ID) throw error
+            // Early loading is optional. Keep recording and let Stop try again and report the reason.
+            null
         } finally {
             running.stopPreviewInput()
         }
@@ -3093,6 +3102,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val formatting: SessionTextFormatting?,
         val transcription: CloudProfile?,
         val cloudCleanup: CloudProfile?,
+        val awaitsRecognition: Boolean,
     ) {
         var cloudBypassed = false
         val cleanupEnabled get() = if (cloudCleanup == null) config.semanticEnabled else !cloudBypassed
