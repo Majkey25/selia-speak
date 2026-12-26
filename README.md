@@ -22,11 +22,10 @@ language. Optional cloud transcription and cleanup are both off by default.
 
 <p align="center">
   <img src="store/screenshots/en/1-microphone.png" width="30%" alt="Positioning the floating microphone above Gboard">
-  <img src="store/screenshots/en/2-dashboard.png" width="30%" alt="Dashboard showing Ready to dictate and the default speech model">
   <img src="store/screenshots/en/3-speech-models.png" width="30%" alt="Speech model catalog with a language filter, error rate and download size">
 </p>
 
-*Microphone placement, dashboard, and model browser in Preview 133.
+*Microphone placement and model browser in Preview 133.
 [More screenshots in English and Czech](store/screenshots/).*
 
 ## Your first dictation
@@ -141,8 +140,8 @@ on the floating button.
   can include lines beyond the screen.
 
 A downloaded voice pack runs in DictaTap. With an installed Android
-offline voice, the phone's separate speech engine receives the text. Selia
-Speak keeps no reading history and sends none of this text to its dictation
+offline voice, the phone's separate speech engine receives the text. DictaTap
+keeps no reading history and sends none of this text to its dictation
 or cloud providers. [Voice setup, privacy, and limits](docs/READ_ALOUD.md)
 
 <br clear="right">
@@ -152,8 +151,8 @@ or cloud providers. [Voice setup, privacy, and limits](docs/READ_ALOUD.md)
 ### Live text and languages
 
 Turn on **Live text preview** with a compatible model. Leave the cursor
-where you want the words to appear. If you select text to replace, Selia
-Speak waits until you finish. The final transcript can differ from a preview.
+where you want the words to appear. If you select text to replace, DictaTap
+waits until you finish. The final transcript can differ from a preview.
 
 For one language, choose it manually when the model allows, or use a
 model with automatic language selection. If you often switch languages,
@@ -168,8 +167,8 @@ there are two different use cases.
 <summary>Routing, fallback, and language changes</summary>
 
 A separate VoxLingua107 or Whisper detector can pick a recognizer for each
-recording. Listening for the language delays the first live words. Selia
-Speak can check again at Stop using more of the recording. The detector
+recording. Listening for the language delays the first live words. DictaTap
+can check again at Stop using more of the recording. The detector
 can miss a short phrase or a change of language.
 
 - **Set default** keeps your routes active. **Use without language routing**

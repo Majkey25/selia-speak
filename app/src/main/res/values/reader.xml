@@ -1,5 +1,5 @@
 <resources>
-    <string name="reader_disclosure">Read aloud is off until you enable it separately. When you ask to listen, Selia reads visible text in the current app, skips marked passwords and keeps no copy. If you choose an Android voice, its speech engine receives that text.</string>
+    <string name="reader_disclosure">Read aloud is off until you enable it separately. When you ask to listen, DictaTap reads visible text in the current app, skips marked passwords and keeps no copy. If you choose an Android voice, its speech engine receives that text.</string>
     <string name="reader_button">Read aloud. Tap for options or drag to move.</string>
     <string name="reader_all">Read screen</string>
     <string name="reader_from">Start here</string>

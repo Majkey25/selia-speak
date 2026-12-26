@@ -7,7 +7,7 @@
     <string name="cloud_enabled">Zapnuto</string>
     <string name="cloud_disabled">Vypnuto</string>
     <string name="status_cloud_unreadable">Zkontrolujte nastavení cloudu</string>
-    <string name="cloud_unreadable">Selii se nepodařilo načíst uložené nastavení poskytovatele. Před diktováním to zkuste znovu. Pokud problém trvá, odeberte nastavení a zadejte klíč znovu.</string>
+    <string name="cloud_unreadable">Aplikaci DictaTap se nepodařilo načíst uložené nastavení poskytovatele. Před diktováním to zkuste znovu. Pokud problém trvá, odeberte nastavení a zadejte klíč znovu.</string>
     <string name="cloud_retry_read">Zkusit znovu</string>
     <string name="cloud_turn_off">Vypnout</string>
     <string name="cloud_audio_consent">Po zastavení odeslat mou nahrávku tomuto poskytovateli.</string>

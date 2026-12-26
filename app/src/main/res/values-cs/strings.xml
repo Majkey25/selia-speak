@@ -226,7 +226,7 @@
     <string name="accessibility_disclosure_recording">Mikrofon poslouchá pouze po klepnutí nebo podržení plovoucího tlačítka.</string>
     <string name="accessibility_disclosure_insertion">DictaTap vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
     <string name="accessibility_disclosure_secure_fields">Diktování vynechá pole označená jako hesla, čísla nebo telefonní čísla. Některé aplikace typ pole neuvádějí.</string>
-    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Můžete povolit, aby se po zastavení odeslala nahrávka nebo přepis vybranému poskytovateli. Selia se ve výchozím nastavení před každým odesláním zeptá a původní text v poli poskytovateli neposílá. Internet využívá také ke stahování modelů.</string>
+    <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Můžete povolit, aby se po zastavení odeslala nahrávka nebo přepis vybranému poskytovateli. DictaTap se ve výchozím nastavení před každým odesláním zeptá a původní text v poli poskytovateli neposílá. Internet využívá také ke stahování modelů.</string>
     <string name="accessibility_disclosure_consent">Rozumím tomuto použití přístupu pro usnadnění a souhlasím s ním.</string>
     <string name="accessibility_disclosure_continue">Souhlasit a otevřít nastavení</string>
     <string name="accessibility_disclosure_open">Zkontrolovat přístup plovoucího mikrofonu</string>

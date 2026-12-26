@@ -103,10 +103,9 @@ speaker button to a convenient spot.
 
 <p>
   <img src="reader/voice.png" width="32%" alt="Czech selected with Supertonic 3 speaker F1 before turning on screen access">
-  <img src="reader/access.png" width="32%" alt="Green speaker button on the left edge of Android Settings after enabling the service">
 </p>
 
-The two screenshots above show the debug app on an Android 16 emulator.
+The screenshot above shows the debug app on an Android 16 emulator.
 
 Tap the reading button and choose an action.
 

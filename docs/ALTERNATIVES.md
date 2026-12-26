@@ -3,7 +3,7 @@
 Primary pages checked on 12 November 2026. These are publisher claims, not
 independent accuracy, privacy or device benchmarks.
 
-| Product | Relevant behavior | Difference from Selia Speak's brief |
+| Product | Relevant behavior | Difference from DictaTap's brief |
 | --- | --- | --- |
 | [Phravia](https://phravia.com/) | Existing keyboard, floating microphone, cleanup, Android and Windows, local or cloud options, 75+ languages. Formerly named VoiceFlow. | Closest existing product. Local transcription is described as available where supported; it is not exclusively local. |
 | [Wispr Flow](https://wisprflow.ai/android) | Floating microphone, existing keyboard, real-time self-corrections, 100+ languages. | Official Android FAQ requires Android 13+ and an internet connection. |
@@ -14,7 +14,7 @@ The opportunity is the requested combination: Android 9+, local-only processing,
 an existing keyboard, clear model/language selection, and honest download size,
 capability and benchmark information. These pages do not establish that this
 combination is unique. No competitor source, artwork or product screenshots were
-copied into Selia Speak.
+copied into DictaTap.
 
 ## Fast dictated-text cleanup
 
@@ -158,7 +158,7 @@ pwsh -NoProfile -File scripts/qa/formatter/run.ps1 -Serial DEVICE -Directory .re
 
 #### Live formatting in a separate Android editor
 
-The opt-in debug test runs the formatter and Orukeet inside the Selia Speak
+The opt-in debug test runs the formatter and Orukeet inside the DictaTap
 process. It drives the floating microphone in a focused native text field
 belonging to the separate instrumentation package. Both arms lowercase the
 first recognized letter and remove a trailing period at the test boundary.
@@ -418,7 +418,7 @@ to seven. Warm microphone decode time totaled 1.498 s for the trimmed
 inputs and 1.965 s for the complete captures. These timings exclude model
 open, language detection and editor insertion.
 
-Selia keeps complete ordinary FastConformer captures within one 29-second
+DictaTap keeps complete ordinary FastConformer captures within one 29-second
 decode window. Its floating microphone test passed twice on Huawei. Each run
 routed three Czech captures to FastConformer and two English controls to
 Zipformer. All five editor insertions matched their reference words, and Undo
@@ -669,7 +669,7 @@ three, the replacement contained only words from the new passage.
 
 Preview 60 marks such nonempty tail replacements for review when their
 words appear in the new passage in the same order. The check allows differences
-in casing, punctuation and omitted words. Selia keeps the full recognized
+in casing, punctuation and omitted words. DictaTap keeps the full recognized
 dictation and offers **Use shorter edit**. A complete replacement of one
 previous word also needs confirmation if the result only uses words from
 the new speech. Proposals that introduce different words can escape this
@@ -697,7 +697,7 @@ The editor replay used pinned PCM and USB power.
 ### Reusing a shorter proposal when the final transcript matches
 
 Preview 61 keeps a proposal that needs review if live cleanup finishes it.
-When Stop supplies the same transcript and language, Selia offers that
+When Stop supplies the same transcript and language, DictaTap offers that
 proposal without running the editor model again. The last safe preview
 stays available while dictating. Unit tests cover an edit that finishes
 before Stop or while Stop waits, and changes to either text or language.

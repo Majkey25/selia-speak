@@ -9,6 +9,6 @@
     <string name="cloud_rate_limited">Dosáhli jste limitu cloudové služby. Zkuste to později nebo diktujte v zařízení.</string>
     <string name="cloud_recover_title">Cloudový přepis není dostupný</string>
     <string name="cloud_recover_rate_limit_title">Dosažen limit cloudové služby</string>
-    <string name="cloud_recover_audio">Chcete tuto nahrávku přepsat v původním jazyce přímo v zařízení? Selia už nic dalšího neodešle.</string>
+    <string name="cloud_recover_audio">Chcete tuto nahrávku přepsat v původním jazyce přímo v zařízení? DictaTap už nic dalšího neodešle.</string>
     <string name="cloud_transcribe_on_device">Přepsat v zařízení</string>
 </resources>

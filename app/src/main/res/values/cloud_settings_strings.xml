@@ -7,7 +7,7 @@
     <string name="cloud_enabled">On</string>
     <string name="cloud_disabled">Off</string>
     <string name="status_cloud_unreadable">Check cloud settings</string>
-    <string name="cloud_unreadable">Selia couldn’t read the saved provider settings. Try again before dictating. If the problem persists, remove the settings and enter your key again.</string>
+    <string name="cloud_unreadable">DictaTap couldn’t read the saved provider settings. Try again before dictating. If the problem persists, remove the settings and enter your key again.</string>
     <string name="cloud_retry_read">Try again</string>
     <string name="cloud_turn_off">Turn off</string>
     <string name="cloud_audio_consent">Send my recorded audio to this provider after I stop.</string>

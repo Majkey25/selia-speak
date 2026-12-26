@@ -648,7 +648,7 @@ object ModelCatalog {
     private fun huaweiFleurs(language: String, errorRate: Double, decodeSeconds: Double, decodesPerClip: Int = 1) =
         ModelBenchmark(
             language, "WER", errorRate, "FLEURS test sample (12 clips per language)",
-            "Selia Speak on Huawei YAL-L21, Android 10. Whole audio files decoded with a language hint when supported. " +
+            "DictaTap on Huawei YAL-L21, Android 10. Whole audio files decoded with a language hint when supported. " +
                 "Timing uses total decode time divided by total audio duration. Male speakers only. " +
                 "References and output use NFC and lowercase. The scorer compares letters, marks and digits.",
             "https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data",

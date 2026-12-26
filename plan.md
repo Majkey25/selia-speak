@@ -1,6 +1,6 @@
-# Selia Speak plan
+# DictaTap plan
 
-This is a living document. Any agent working on Selia Speak may edit it and
+This is a living document. Any agent working on DictaTap may edit it and
 must keep it current in real time: update a status as soon as it changes,
 record new user requirements and decisions when they arrive, and move
 finished or dropped items to the log. Keep the original assignment section

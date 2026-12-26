@@ -20,11 +20,12 @@ paragraph and stopping playback in the accessibility declaration. Review
 the media playback foreground service declaration, the privacy policy and
 Data safety answers alongside the app bundle. Keep test text fictional.
 
-The first five English phone screenshots in `screenshots/en` come from
+The original English phone screenshots in `screenshots/en` come from
 a debug build of the Preview 133 source on a Huawei YAL-L21. They show
 the floating microphone over Gboard on the
-app's own placement screen, the dashboard, both model catalogs and
-Appearance. They show the earlier Selia Speak branding and no personal data. The
+app's own placement screen, both model catalogs and Appearance. The
+old dashboard and Android settings captures are archived in the previous
+release. The current gallery contains no personal data. The
 script below removes the status bar and widens each image with its own edge
 columns, so it stays within Play's 2:1 limit without cutting app content.
 
@@ -32,7 +33,7 @@ columns, so it stays within Play's 2:1 limit without cutting app content.
 pwsh -NoProfile -File scripts/crop-store-screenshot.ps1 -Source raw.png -Destination store/screenshots/en/1-microphone.png
 ```
 
-`screenshots/cs` holds the same five screens in Czech, taken on an Android 16
+`screenshots/cs` holds the same screens in Czech, taken on an Android 16
 emulator with a fresh install (one speech model, routing off) and the app
 language set to Czech. Crop those with `-Top 130`.
 

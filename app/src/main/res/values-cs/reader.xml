@@ -1,5 +1,5 @@
 <resources>
-    <string name="reader_disclosure">Předčítání zapnete zvlášť. Na váš pokyn Selia přečte viditelný text v aktuální aplikaci, vynechá označená hesla a text neuloží. U hlasu Androidu obdrží text jeho řečový modul.</string>
+    <string name="reader_disclosure">Předčítání zapnete zvlášť. Na váš pokyn DictaTap přečte viditelný text v aktuální aplikaci, vynechá označená hesla a text neuloží. U hlasu Androidu obdrží text jeho řečový modul.</string>
     <string name="reader_button">Předčítání. Klepnutím zobrazíte možnosti, tažením přesunete tlačítko.</string>
     <string name="reader_all">Přečíst obrazovku</string>
     <string name="reader_from">Číst od místa</string>

@@ -10,7 +10,7 @@
     <string name="reader_settings_consent_title">Allow reading visible text?</string>
     <string name="reader_settings_consent_access">DictaTap uses Android Accessibility to read visible text blocks in the current app only when you ask. Tap the floating button and choose “Read screen”. To start at a specific paragraph, choose “Start here” and tap the text.</string>
     <string name="reader_settings_consent_bounds">If the app doesn’t report the position of each character, a block may include text beyond the screen.</string>
-    <string name="reader_settings_consent_privacy">Selia skips fields marked as passwords. It does not save the text it reads or send it to cloud providers.</string>
+    <string name="reader_settings_consent_privacy">DictaTap skips fields marked as passwords. It does not save the text it reads or send it to cloud providers.</string>
     <string name="reader_settings_consent_voice">Downloaded voices run on this device. If you choose an Android voice marked as offline, its text-to-speech engine receives the text.</string>
     <string name="reader_settings_agree">Agree and enable</string>
     <string name="reader_settings_language">Voice language · %1$s</string>
@@ -21,7 +21,7 @@
     <string name="reader_settings_android_help">The Android speech engine receives the text when you use one of these voices.</string>
     <string name="reader_settings_choose_android">Choose Android voice</string>
     <string name="reader_settings_switch_android">Switch to an Android voice?</string>
-    <string name="reader_settings_engine_consent">Read aloud is on. If you choose %1$s, the Android text-to-speech engine will receive the text you ask Selia to read. Android marks this voice as offline.</string>
+    <string name="reader_settings_engine_consent">Read aloud is on. If you choose %1$s, the Android text-to-speech engine will receive the text you ask DictaTap to read. Android marks this voice as offline.</string>
     <string name="reader_settings_use_android">Use Android voice</string>
     <string name="reader_settings_packs">Downloadable voices</string>
     <string name="reader_settings_keep_open">Keep this screen open until the download finishes.</string>

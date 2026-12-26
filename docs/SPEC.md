@@ -104,7 +104,7 @@ normal routing error path. At Stop, it checks up to ten
 seconds of captured speech if the longer preview check recovered a route,
 no route was selected, or at least a second of additional context is available.
 It reuses a live result when the route still matches. With live preview off,
-no text appears before Stop. Selia can still check the opening language while
+no text appears before Stop. DictaTap can still check the opening language while
 recording to prepare the matching batch model early, and Stop checks the
 language again.
 The current detector exposes no confidence score.
@@ -285,9 +285,9 @@ fresh read confirms the same field, text and selection, capture continues
 without further preview writes. Stop still processes and inserts the final
 transcript using the normal target checks.
 If final recognition returns no words or fails before producing a transcript,
-Selia attempts to restore the original editor text and caret. The
+DictaTap attempts to restore the original editor text and caret. The
 missing-model message still names the required model. If the restored field
-still matches, Selia offers the last acknowledged live preview in a copy dialog
+still matches, DictaTap offers the last acknowledged live preview in a copy dialog
 and labels it as partial. Copying requires an explicit tap.
 If an accepted write times out after Stop,
 the service checks briefly for it in the same field and rolls back a matching
@@ -340,6 +340,6 @@ is `com.majkeylab.seliaspeak`. From Preview 133 the version code equals the
 preview number. Release builds target arm64. GitHub pre-releases carry the
 signed APK and its SHA-256 checksum. Google Play internal tests use an app bundle.
 Production access remains gated by app setup and closed testing. Optional
-cloud transcription and cleanup use providers and keys the user configures; Selia
-accounts, hosted Selia inference, desktop clients, voice cloning, and acoustic
+cloud transcription and cleanup use providers and keys the user configures; DictaTap
+accounts, hosted DictaTap inference, desktop clients, voice cloning, and acoustic
 fine-tuning are outside this Android iteration.
