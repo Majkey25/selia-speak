@@ -3,6 +3,11 @@
 [GitHub releases](https://github.com/Majkey25/selia-speak/releases) include a
 signed APK, checksum and release notes.
 
+## DictaTap 1.1.1 - 2026-12-26
+
+- Selia Speak is now DictaTap. Look for DictaTap in the launcher and Android accessibility settings.
+- This update keeps the existing app ID, preferences, downloaded voices and speech models.
+
 ## Selia Speak 1.1.0 - 2026-12-23
 
 ### Faster

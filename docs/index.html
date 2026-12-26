@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How Selia Speak handles dictation, reading aloud, model downloads, optional providers and data deletion.">
-  <title>Selia Speak | Privacy policy and terms</title>
+  <meta name="description" content="How DictaTap handles dictation, reading aloud, model downloads, optional providers and data deletion.">
+  <title>DictaTap | Privacy policy and terms</title>
   <style>
     :root { color-scheme: light; --ink: #16243c; --canvas: #f4f7fb; --blue: #245bdb; }
     body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem; font: 1.05rem/1.65 system-ui, sans-serif; color: var(--ink); background: var(--canvas); overflow-wrap: anywhere; }
@@ -15,7 +15,8 @@
 </head>
 <body>
 <header>
-  <h1>Selia Speak</h1>
+  <h1>DictaTap</h1>
+  <p>DictaTap was previously called Selia Speak. The app ID and data practices remain the same.</p>
   <p>Privacy policy and terms | Updated <time datetime="2026-12-17">17 December 2026</time></p>
   <nav aria-label="Legal sections">
     <a href="#privacy">Privacy</a>
@@ -29,30 +30,30 @@
 <main>
 <section id="privacy">
   <h2>Privacy policy</h2>
-  <p>Matěj Teplý, developer name Majkey, publishes Selia Speak for Android
+  <p>Matěj Teplý, developer name Majkey, publishes DictaTap for Android
     (<code>com.majkeylab.seliaspeak</code>). For questions about privacy,
     email <a href="mailto:majkeylab@gmail.com">majkeylab@gmail.com</a>.</p>
   <p>Speech recognition, optional language detection and optional text editing run on your phone by default.
-    Selia Speak has no account system, advertising, analytics SDK or developer-operated cloud service.
+    DictaTap has no account system, advertising, analytics SDK or developer-operated cloud service.
     You choose whether to enable any external provider.</p>
 
   <h3>Dictation and accessibility access</h3>
   <p>After you agree in the app and enable the Android accessibility service,
-    Selia Speak uses keyboard and window information to show the floating microphone.
+    DictaTap uses keyboard and window information to show the floating microphone.
     It reads the active editable field and selection to insert or update your dictation in the same place.
     Changes outside the current dictation stop further automatic insertion.
-    Selia Speak does not submit forms or send messages.</p>
+    DictaTap does not submit forms or send messages.</p>
   <p>Dictation skips fields reported as passwords, numbers or phone numbers.
     Some editors omit the input type but expose an editable field with a text replacement action.
-    Selia Speak supports those fields and cannot reliably identify unmarked numeric input.
+    DictaTap supports those fields and cannot reliably identify unmarked numeric input.
     Password flags still block dictation.</p>
   <p>The microphone records only when you start dictation or a model benchmark.
-    A dictation can last up to 15 minutes. Selia Speak holds audio and transcripts in memory
+    A dictation can last up to 15 minutes. DictaTap holds audio and transcripts in memory
     for processing and briefly keeps the preceding field text for Undo.
     It saves no recordings or dictation history. Local text cleanup edits the current dictation.
     The benchmark runs on your phone.</p>
   <p>Inserted text is subject to the receiving app's data practices.
-    Selia Speak copies a result only when you choose a copy action and marks it as sensitive
+    DictaTap copies a result only when you choose a copy action and marks it as sensitive
     where Android supports that flag. Android and other apps control clipboard access and retention.</p>
 
   <h3 id="reader">Optional Read aloud</h3>
@@ -65,15 +66,15 @@
     The reader skips marked passwords. It does not take screenshots, automatically monitor screen text
     or start reading in the background.</p>
   <ul>
-    <li><strong>Downloaded voice packs</strong> generate speech inside Selia Speak on your phone.</li>
+    <li><strong>Downloaded voice packs</strong> generate speech inside DictaTap on your phone.</li>
     <li><strong>Android offline voices</strong> use the phone's separate text-to-speech engine.
-      Selia Speak lists voices the engine reports as installed and usable offline.
+      DictaTap lists voices the engine reports as installed and usable offline.
       The engine receives the text to speak. Its provider controls how it handles that text.</li>
   </ul>
-  <p>Selia Speak processes passages in memory and saves no reading history.
+  <p>DictaTap processes passages in memory and saves no reading history.
     It does not send the text to its dictation, cleanup or cloud services.
     Reading does not record audio. People nearby may hear the spoken text.
-    On Android 15 and later, Selia Speak starts a foreground playback service while reading.
+    On Android 15 and later, DictaTap starts a foreground playback service while reading.
     Its notification contains playback controls and does not display the passage.</p>
 
   <h3 id="cloud">Optional cloud providers</h3>
@@ -90,10 +91,10 @@
   <p>Requests use encrypted connections, include the selected model ID and authenticate with your API key.
     They exclude existing field text, the selection and text collected by Read aloud.
     Providers receive connection information such as your IP address and may process or store submissions
-    under their own terms. Selia Speak protects saved API keys with Android Keystore.</p>
+    under their own terms. DictaTap protects saved API keys with Android Keystore.</p>
 
   <h3>Downloads and local storage</h3>
-  <p>Selia Speak downloads dictation models over HTTPS from Hugging Face and GitHub
+  <p>DictaTap downloads dictation models over HTTPS from Hugging Face and GitHub
     and downloads reading voices from Hugging Face. It checks file sizes and SHA-256 hashes.
     Download hosts and delivery services receive your IP address and
     ordinary request information, including which file you request. Downloads do not contain
@@ -102,9 +103,9 @@
     <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub</a>.
     Your Android speech engine manages its own voice downloads.</p>
   <p>When you import a Pocket TTS voice, Android's document picker lets you choose a file.
-    A cloud storage provider may download it. Selia Speak keeps its copy of the model or
+    A cloud storage provider may download it. DictaTap keeps its copy of the model or
     speaker profile in private storage and does not upload it.</p>
-  <p>Selia Speak stores downloaded models and voice packs, selections, language routes, microphone
+  <p>DictaTap stores downloaded models and voice packs, selections, language routes, microphone
     placement, reading speed, provider settings, setup choices and consent settings in private app storage
     until you change or remove them or clear the app's data. App data is excluded from Android backup.</p>
 </section>
@@ -117,15 +118,15 @@
       <strong>Show read aloud button</strong> to disable reading. You can remove a downloaded voice pack
       there. Remove any imported profiles that depend on the pack first. Removing a voice
       leaves your original file untouched. Manage Android voices through your phone's speech engine.</li>
-    <li>Disable Selia Speak in Android Accessibility settings to revoke access for both floating controls.</li>
+    <li>Disable DictaTap in Android Accessibility settings to revoke access for both floating controls.</li>
     <li>Turn off either cloud task to stop future requests, or remove its profile to erase the stored key.
       Use the provider's account settings or support to revoke the key or request deletion of data already submitted.</li>
     <li>Remove downloaded dictation models in the model browser after deselecting them and removing any assignments.
-      To erase all Selia Speak models, packs, settings, keys and consent records, open
-      <strong>Android Settings → Apps → Selia Speak → Storage → Clear storage</strong> or uninstall the app.</li>
+      To erase all DictaTap models, packs, settings, keys and consent records, open
+      <strong>Android Settings → Apps → DictaTap → Storage → Clear storage</strong> or uninstall the app.</li>
   </ul>
-  <p>Clearing Selia Speak data leaves other apps' data, clipboard copies and Android speech engine
-    data under their respective controls. There is no Selia Speak account to delete.
+  <p>Clearing DictaTap data leaves other apps' data, clipboard copies and Android speech engine
+    data under their respective controls. There is no DictaTap account to delete.
     The developer cannot remotely read or erase your phone.</p>
   <h3>Contact and privacy requests</h3>
   <p>For support or a request to access, correct or delete personal information, email
@@ -137,14 +138,14 @@
 </section>
 <section id="terms">
   <h2>Terms and costs</h2>
-  <p>Official Selia Speak builds and on-device processing are free to use.
+  <p>Official DictaTap builds and on-device processing are free to use.
     Optional cloud providers may charge for requests made with your API key.
     Downloads and cloud requests may use your network allowance. Local processing consumes memory,
     battery and storage.</p>
   <p>Only process recordings and text you are entitled to use. Check dictated and edited text before sending it.
     Recognition and editing can make mistakes. Available languages, speed and accuracy depend on the selected
     models, voices and device. Apps control what text is available for reading.</p>
-  <p>The original Selia Speak source is available under the MIT License. Check the license shipped with earlier releases.
+  <p>The original DictaTap source is available under the MIT License. Check the license shipped with earlier releases.
     Third-party software, speech models and voices retain their own licenses.
     Nothing here excludes rights or liability that applicable law does not allow to be excluded.</p>
 </section>

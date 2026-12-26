@@ -1,4 +1,4 @@
-# Selia Speak verification
+# DictaTap verification
 
 ## Faster dictation in 1.1.0, 23 December 2026
 

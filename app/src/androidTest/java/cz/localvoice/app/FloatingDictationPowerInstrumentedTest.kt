@@ -6462,7 +6462,7 @@ internal fun enableExternalEditorTestService(context: Context, automation: UiAut
     val service = ComponentName(context, VoiceAccessibilityService::class.java)
     val enabled = original.orEmpty().split(':').filter(String::isNotEmpty)
     check(enabled.none { ComponentName.unflattenFromString(it) == service }) {
-        "Turn off the Selia Speak accessibility service before starting the test"
+        "Turn off the DictaTap accessibility service before starting the test"
     }
     val temporary = (enabled + service.flattenToString()).joinToString(":")
     fun writeServices(value: String?) {

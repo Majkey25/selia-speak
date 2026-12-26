@@ -1,4 +1,4 @@
-Selia Speak third-party notices
+DictaTap third-party notices
 
 This APK includes APACHE-2.0.txt and WHISPER-MIT.txt alongside this file.
 
@@ -22,7 +22,7 @@ Bundled English INT8 ONNX conversion from the sherpa-onnx 2024-08-06 punctuation
 https://huggingface.co/frankyoujian/Edge-Punct-Casing
 
 Multilingual Punctuation + Truecasing Small, Copyright 2026 Horizon Labs, Apache License 2.0.
-The optional ONNX weights retain the upstream notice. Selia Speak repacks the tokenizer
+The optional ONNX weights retain the upstream notice. DictaTap repacks the tokenizer
 and labels into a compact binary. The downloadable pack retains the MIT notice of the
 mmBERT authors (Johns Hopkins University CLSP).
 https://huggingface.co/Horizon-Labs/multilingual-punctuation-truecase-small/blob/7659418dcd2c0e44ecc6da3ea92e8443e3cf0f85/NOTICE

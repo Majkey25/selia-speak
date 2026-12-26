@@ -8,7 +8,7 @@
     <string name="reader_settings_missing">The saved voice is unavailable. Choose another voice or reinstall it.</string>
     <string name="reader_settings_access">Review accessibility access</string>
     <string name="reader_settings_consent_title">Allow reading visible text?</string>
-    <string name="reader_settings_consent_access">Selia Speak uses Android Accessibility to read visible text blocks in the current app only when you ask. Tap the floating button and choose “Read screen”. To start at a specific paragraph, choose “Start here” and tap the text.</string>
+    <string name="reader_settings_consent_access">DictaTap uses Android Accessibility to read visible text blocks in the current app only when you ask. Tap the floating button and choose “Read screen”. To start at a specific paragraph, choose “Start here” and tap the text.</string>
     <string name="reader_settings_consent_bounds">If the app doesn’t report the position of each character, a block may include text beyond the screen.</string>
     <string name="reader_settings_consent_privacy">Selia skips fields marked as passwords. It does not save the text it reads or send it to cloud providers.</string>
     <string name="reader_settings_consent_voice">Downloaded voices run on this device. If you choose an Android voice marked as offline, its text-to-speech engine receives the text.</string>
@@ -53,6 +53,6 @@
     <string name="pocket_invalid">This voice is incomplete or incompatible. Choose the original Pocket TTS pack or a compatible .npy profile.</string>
     <string name="pocket_inaccessible">Couldn’t load the voice. Stop playback, check free space and try again.</string>
     <string name="pocket_remove_label">Remove voice %1$s</string>
-    <string name="pocket_remove">Removes this copy from Selia Speak. Your original file stays in place.</string>
+    <string name="pocket_remove">Removes this copy from DictaTap. Your original file stays in place.</string>
     <string name="pocket_remove_active">This also turns off Read aloud. Your original file stays in place.</string>
 </resources>

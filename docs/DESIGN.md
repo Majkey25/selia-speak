@@ -1,4 +1,4 @@
-# Selia Speak UI
+# DictaTap UI
 
 Voice: plain, quiet, factual. Explain the next action.
 
@@ -13,7 +13,7 @@ Voice: plain, quiet, factual. Explain the next action.
 ## Layout
 
 ```text
-Selia Speak
+DictaTap
 Ready to dictate / next required action
 [Setup checklist when needed]
 [Next setup step / Resume]
@@ -66,7 +66,7 @@ literally and drops clear abandoned wording. Google
 keeps the field clear while it listens and offers basic offline cleanup.
 Advanced conversational edits require internet.
 
-Selia Speak uses the existing keyboard, local speech models and optional
+DictaTap uses the existing keyboard, local speech models and optional
 downloadable local cleanup. Installed models need no account, key or
 subscription. Live preview means the active engine emits partials before
 Stop. A batch model reports its processing state until it has final text.

@@ -1,6 +1,6 @@
-# Selia Speak
+# DictaTap
 
-**Dictate offline on Android with the keyboard you already use.** Selia Speak
+**Dictate offline on Android with the keyboard you already use.** DictaTap
 is a free alternative to cloud transcription. Pick a speech model for your
 language, download it once, and tap the floating microphone in a text field.
 Your phone transcribes the recording without an account, API key, or
@@ -16,8 +16,8 @@ per-minute fee.
 any language supported by your installed model, regardless of the interface
 language. Optional cloud transcription and cleanup are both off by default.
 
-> **Version 1.1.0** gets your words into the field sooner. The speech model
-> loads while you speak and stays ready for the next dictation.
+> **Version 1.1.1** renames Selia Speak to DictaTap. Install the update over
+> your current app to keep your downloaded models, voices and settings.
 > [What changed](CHANGELOG.md)
 
 <p align="center">
@@ -33,7 +33,7 @@ language. Optional cloud transcription and cleanup are both off by default.
 
 1. Install the APK from [GitHub Releases](https://github.com/Majkey25/selia-speak/releases).
    Allow microphone access during setup.
-2. Review how Selia Speak uses Android Accessibility to locate the active
+2. Review how DictaTap uses Android Accessibility to locate the active
    field and insert your words. If you agree, enable its service in Android.
 3. Tap **Choose speech model**, filter by language, then **Download** and
    **Select** a model. Check that the dashboard says **Ready to dictate**.
@@ -43,7 +43,7 @@ language. Optional cloud transcription and cleanup are both off by default.
    still matches.
 
 To try this offline, turn off Wi-Fi and mobile data after the download and
-repeat step 4. To practice inside Selia Speak, enable **Advanced settings →
+repeat step 4. To practice inside DictaTap, enable **Advanced settings →
 Developer options → Test mode** and open **Try dictation** on the dashboard.
 The practice field is temporary.
 
@@ -51,17 +51,17 @@ The practice field is temporary.
 <summary>Microphone missing, in the way, or unavailable in one app?</summary>
 
 - Check **Review permissions** and resume paused dictation. If Android
-  reports a disconnected service, turn Selia Speak off and on in Accessibility.
+  reports a disconnected service, turn DictaTap off and on in Accessibility.
 - On Android 13 and later, Android may restrict accessibility for APKs
   installed from a file. If you trust the APK and Android denied access,
-  open Selia Speak's **App info → ⋮ → Allow restricted settings**, then
+  open DictaTap's **App info → ⋮ → Allow restricted settings**, then
   return to Accessibility.
 - Use **Appearance → Place and resize microphone** to drag the button over
   your keyboard and adjust its size. Portrait and landscape remember their
   own positions. You can also change the icon, opacity, and theme.
-- Try a plain text field. Selia Speak skips inputs marked as passwords,
+- Try a plain text field. DictaTap skips inputs marked as passwords,
   numbers, or phone numbers. Some apps omit input types or limit text editing.
-  When it cannot safely insert a result, Selia Speak can offer **Copy**.
+  When it cannot safely insert a result, DictaTap can offer **Copy**.
 
 </details>
 
@@ -140,7 +140,7 @@ on the floating button.
   to end playback. Some apps expose an entire paragraph as one block, which
   can include lines beyond the screen.
 
-A downloaded voice pack runs in Selia Speak. With an installed Android
+A downloaded voice pack runs in DictaTap. With an installed Android
 offline voice, the phone's separate speech engine receives the text. Selia
 Speak keeps no reading history and sends none of this text to its dictation
 or cloud providers. [Voice setup, privacy, and limits](docs/READ_ALOUD.md)
@@ -180,7 +180,7 @@ can miss a short phrase or a change of language.
   that also skips cloud cleanup.
 - **Use fallback when language checks disagree** can send the full recording
   to a compatible local model when two assigned languages are detected at
-  different stages. Preview text may pause or change while Selia Speak checks
+  different stages. Preview text may pause or change while DictaTap checks
   the resumed speech.
 
 </details>
@@ -250,7 +250,7 @@ flowchart TD
     Screen["Read screen"] --> Visible["Accessible text blocks"]
     Here["Start here"] -->|Tap a block| Visible
     Visible -->|Skip marked passwords| Choice{"Selected voice"}
-    Choice --> Pack["Pack in Selia Speak"]
+    Choice --> Pack["Pack in DictaTap"]
     Choice --> Android["Android TTS engine"]
     Pack --> Play["Audio playback"]
     Android --> Play
@@ -265,16 +265,16 @@ and never invokes the speech recognizer or text cleanup.
 
 ## Privacy and safe insertion
 
-No Selia Speak account, ads, or analytics. To keep dictation offline, install
+No DictaTap account, ads, or analytics. To keep dictation offline, install
 the models you need and leave both options in **Cloud providers** off.
 
 | What you do | What happens to your data |
 | --- | --- |
 | Download a model | [ModelRepository](app/src/main/java/cz/localvoice/app/ModelRepository.kt) checks file sizes and SHA-256 hashes. Hugging Face, GitHub, and their delivery services receive ordinary download requests. Voice downloads may use a different host. |
-| Dictate locally | Audio and transcripts stay in memory during processing. Selia Speak saves no recording or dictation history. The recording limit is 15 minutes and the transcript limit is 50,000 UTF-16 code units. |
-| Write to another app | The receiving app controls inserted text. Selia Speak temporarily retains the previous field for Undo. Changing the field, its contents, or the cursor can interrupt insertion. Selia Speak never sends a message or submits a form. |
+| Dictate locally | Audio and transcripts stay in memory during processing. DictaTap saves no recording or dictation history. The recording limit is 15 minutes and the transcript limit is 50,000 UTF-16 code units. |
+| Write to another app | The receiving app controls inserted text. DictaTap temporarily retains the previous field for Undo. Changing the field, its contents, or the cursor can interrupt insertion. DictaTap never sends a message or submits a form. |
 | Choose Copy | Only an explicit copy action puts the result on the system clipboard. Android and other apps control access from there. |
-| Read text aloud | A voice pack processes the text inside Selia Speak. An Android voice passes it to the phone's speech engine, which has its own privacy practices. |
+| Read text aloud | A voice pack processes the text inside DictaTap. An Android voice passes it to the phone's speech engine, which has its own privacy practices. |
 
 ### Optional cloud providers
 
@@ -340,7 +340,7 @@ for test conditions and [the specification](docs/SPEC.md) for behavior.
 The Android application ID is `com.majkeylab.seliaspeak`. Release builds
 target `arm64-v8a`. Debug builds also include `x86_64` for emulators.
 
-Use JDK 17, Android SDK 36, NDK 28.2.13676358, and CMake 3.22.1.
+Use JDK 17, Android SDK 37, NDK 28.2.13676358, and CMake 3.22.1.
 Run the [CI checks](.github/workflows/android.yml) from the repository root
 on Windows with the Gradle wrapper and uv.
 

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Selia Speak</string>
+    <string name="app_name">DictaTap</string>
     <string name="introduction_title">Mluvte. Klávesnici si nechte.</string>
     <string name="introduction_body">Diktujte do právě otevřené aplikace. Ve výchozím nastavení probíhá rozpoznávání řeči přímo v telefonu.</string>
     <string name="introduction_steps">Vyberte jazyk a model. Jednou ho stáhněte. Klepnutím na plovoucí mikrofon spusťte nahrávání a dalším klepnutím ho dokončete.</string>
@@ -10,7 +10,7 @@
     <string name="back">Zpět</string>
     <string name="cancel">Zrušit</string>
     <string name="permissions">Oprávnění</string>
-    <string name="permission_explanation">Oprávnění řídíte v nastavení Androidu. Selia Speak používá mikrofon, jen když spustíte nahrávání.</string>
+    <string name="permission_explanation">Oprávnění řídíte v nastavení Androidu. DictaTap používá mikrofon, jen když spustíte nahrávání.</string>
     <string name="microphone_permission">Mikrofon</string>
     <string name="floating_microphone">Plovoucí mikrofon</string>
     <string name="allowed">Povoleno</string>
@@ -21,13 +21,13 @@
     <string name="permission_denied_help">Pokud se Android na přístup k mikrofonu znovu nezeptá, povolte ho v nastavení aplikace.</string>
     <string name="restricted_settings_help">Instalace mimo Google Play? Pokud Android přístup zablokuje, otevřete nastavení aplikace, klepněte na ⋮ a zvolte Povolit omezená nastavení. Pak plovoucí mikrofon zapněte znovu.</string>
     <string name="open_app_settings">Otevřít nastavení aplikace</string>
-    <string name="settings_unavailable">Tuto obrazovku nelze otevřít. Otevřete Selia Speak v nastavení Androidu.</string>
+    <string name="settings_unavailable">Tuto obrazovku nelze otevřít. Otevřete DictaTap v nastavení Androidu.</string>
     <string name="settings_error">Nastavení nelze načíst nebo uložit. Zkontrolujte nainstalované modely a znovu vyberte model.</string>
     <string name="settings_changed">Nastavení diktování se mezitím změnilo. Zkontrolujte aktuální volbu a zkuste to znovu.</string>
     <string name="status_choose_model">Vyberte model pro přepis</string>
     <string name="status_choose_model_detail">Model pro přepis stačí stáhnout jednou. Rozpoznávání pak běží v tomto telefonu.</string>
     <string name="status_microphone">Povolte přístup k mikrofonu</string>
-    <string name="status_microphone_detail">Selia Speak potřebuje mikrofon, aby slyšel vaše diktování.</string>
+    <string name="status_microphone_detail">DictaTap potřebuje mikrofon, aby slyšel vaše diktování.</string>
     <string name="status_accessibility">Povolte plovoucí mikrofon</string>
     <string name="status_accessibility_detail">Plovoucí mikrofon používá přístup pro usnadnění v Androidu, aby mohl vložit text do pole, do kterého píšete.</string>
     <string name="status_paused">Diktování je pozastaveno</string>
@@ -35,7 +35,7 @@
     <string name="status_ready">Připraveno k diktování</string>
     <string name="status_ready_detail">Klepněte do pole pro psaní, aby se otevřela klávesnice, a pak klepněte na plovoucí mikrofon.</string>
     <string name="status_service_disconnected">Znovu zapněte plovoucí mikrofon</string>
-    <string name="status_service_disconnected_detail">Plovoucí mikrofon je povolený, ale neběží. V nastavení usnadnění Androidu Selia Speak vypněte a znovu zapněte.</string>
+    <string name="status_service_disconnected_detail">Plovoucí mikrofon je povolený, ale neběží. V nastavení usnadnění Androidu DictaTap vypněte a znovu zapněte.</string>
     <string name="microphone_idle">Mikrofon zůstává vypnutý, dokud nespustíte nahrávání.</string>
     <string name="check_done">Hotovo</string>
     <string name="check_needed">Chybí</string>
@@ -219,12 +219,12 @@
     <string name="choose_language">Vybrat jazyk</string>
     <string name="search_languages">Hledat jazyk</string>
     <string name="privacy_terms">Soukromí, podmínky a odstranění dat</string>
-    <string name="accessibility_name">Plovoucí mikrofon Selia Speak</string>
+    <string name="accessibility_name">Plovoucí mikrofon DictaTap</string>
     <string name="accessibility_description">Diktujte do aktivního pole s vlastní klávesnicí. Volitelně si nechte na požádání předčítat viditelný text.</string>
     <string name="accessibility_disclosure_title">Než povolíte přístup pro usnadnění</string>
-    <string name="accessibility_disclosure_field_access">Selia Speak čte aktivní textové pole a jeho výběr, aby mohl diktovaný text bezpečně vrátit na stejné místo.</string>
+    <string name="accessibility_disclosure_field_access">DictaTap čte aktivní textové pole a jeho výběr, aby mohl diktovaný text bezpečně vrátit na stejné místo.</string>
     <string name="accessibility_disclosure_recording">Mikrofon poslouchá pouze po klepnutí nebo podržení plovoucího tlačítka.</string>
-    <string name="accessibility_disclosure_insertion">Selia Speak vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
+    <string name="accessibility_disclosure_insertion">DictaTap vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
     <string name="accessibility_disclosure_secure_fields">Diktování vynechá pole označená jako hesla, čísla nebo telefonní čísla. Některé aplikace typ pole neuvádějí.</string>
     <string name="accessibility_disclosure_network">Ve výchozím nastavení probíhá diktování v telefonu. Můžete povolit, aby se po zastavení odeslala nahrávka nebo přepis vybranému poskytovateli. Selia se ve výchozím nastavení před každým odesláním zeptá a původní text v poli poskytovateli neposílá. Internet využívá také ke stahování modelů.</string>
     <string name="accessibility_disclosure_consent">Rozumím tomuto použití přístupu pro usnadnění a souhlasím s ním.</string>
@@ -269,18 +269,18 @@
     <string name="copy_edited_result">Kopírovat úpravu</string>
     <string name="copy_original_transcript">Kopírovat původní</string>
     <string name="dictation_processing">Diktát se ještě zpracovává.</string>
-    <string name="dictation_cleanup_preparing">Selia Speak připravuje model pro úpravu textu. Zkuste to za minutu.</string>
+    <string name="dictation_cleanup_preparing">DictaTap připravuje model pro úpravu textu. Zkuste to za minutu.</string>
     <string name="dictation_model_required">Nejdříve vyberte a nainstalujte model.</string>
-    <string name="dictation_microphone_required">Povolte mikrofon v Selia Speak.</string>
+    <string name="dictation_microphone_required">Povolte mikrofon v DictaTap.</string>
     <string name="dictation_microphone_failed">Mikrofon nelze spustit. Zkontrolujte oprávnění a zkuste to znovu.</string>
     <string name="dictation_capture_interrupted">Nahrávání se přerušilo. Přepisuji dosud zachycený zvuk.</string>
     <string name="microphone_silenced">Android ztlumil mikrofon. Zkontrolujte přístup k mikrofonu a zkuste to znovu.</string>
     <string name="dictation_capture_silenced">Android ztlumil mikrofon. Přepisuji dosud zachycený zvuk.</string>
     <string name="dictation_failed">Diktování selhalo. Zkontrolujte model a zkuste to znovu.</string>
-    <string name="dictation_settings_invalid">Nastavení diktování není platné. Otevřete Selia Speak a znovu vyberte model.</string>
+    <string name="dictation_settings_invalid">Nastavení diktování není platné. Otevřete DictaTap a znovu vyberte model.</string>
     <string name="dictation_semantic_failed">Úprava textu selhala. Původní přepis lze zkopírovat.</string>
     <string name="dictation_cleanup_original_offer">Úprava textu selhala. Klepněte na Použít původní přepis a přepis se vloží.</string>
-    <string name="dictation_model_invalid">Model se nepodařilo ověřit. Nainstalujte ho znovu v Selia Speak.</string>
+    <string name="dictation_model_invalid">Model se nepodařilo ověřit. Nainstalujte ho znovu v DictaTap.</string>
     <string name="dictation_detector_failed">Jazyk se nepodařilo rozpoznat. Zkuste v pokročilém nastavení jiný detektor.</string>
     <string name="dictation_start">Spustit diktování</string>
     <string name="dictation_finish">Dokončit nahrávání</string>

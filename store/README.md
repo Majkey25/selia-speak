@@ -24,7 +24,7 @@ The first five English phone screenshots in `screenshots/en` come from
 a debug build of the Preview 133 source on a Huawei YAL-L21. They show
 the floating microphone over Gboard on the
 app's own placement screen, the dashboard, both model catalogs and
-Appearance. They show only Selia Speak screens and no personal data. The
+Appearance. They show the earlier Selia Speak branding and no personal data. The
 script below removes the status bar and widens each image with its own edge
 columns, so it stays within Play's 2:1 limit without cutting app content.
 

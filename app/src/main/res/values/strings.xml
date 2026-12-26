@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Selia Speak</string>
+    <string name="app_name">DictaTap</string>
     <string name="introduction_title">Speak. Keep your keyboard.</string>
     <string name="introduction_body">Dictate into the app you are using. Speech recognition runs on your phone by default.</string>
     <string name="introduction_steps">Choose a language and model. Download it once. Tap the floating microphone to start, then tap again to finish.</string>
@@ -10,7 +10,7 @@
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="permissions">Permissions</string>
-    <string name="permission_explanation">You control these permissions in Android settings. Selia Speak uses the microphone only when you start a recording.</string>
+    <string name="permission_explanation">You control these permissions in Android settings. DictaTap uses the microphone only when you start a recording.</string>
     <string name="microphone_permission">Microphone</string>
     <string name="floating_microphone">Floating microphone</string>
     <string name="allowed">Allowed</string>
@@ -21,13 +21,13 @@
     <string name="permission_denied_help">If Android no longer asks for microphone access, enable it in app settings.</string>
     <string name="restricted_settings_help">Installed outside Google Play? If Android blocks access, open app settings, tap ⋮ and choose Allow restricted settings. Then turn on the floating microphone again.</string>
     <string name="open_app_settings">Open app settings</string>
-    <string name="settings_unavailable">This screen could not be opened. Open Selia Speak in Android settings.</string>
+    <string name="settings_unavailable">This screen could not be opened. Open DictaTap in Android settings.</string>
     <string name="settings_error">Settings could not be loaded or saved. Check installed models and select a model again.</string>
     <string name="settings_changed">Your dictation settings changed. Check the current selection and try again.</string>
     <string name="status_choose_model">Choose a speech model</string>
     <string name="status_choose_model_detail">Download a speech model once. Recognition then runs on this phone.</string>
     <string name="status_microphone">Allow microphone access</string>
-    <string name="status_microphone_detail">Selia Speak needs the microphone to hear your dictation.</string>
+    <string name="status_microphone_detail">DictaTap needs the microphone to hear your dictation.</string>
     <string name="status_accessibility">Enable the floating microphone</string>
     <string name="status_accessibility_detail">The floating microphone uses Android accessibility access to put text into the field you are typing in.</string>
     <string name="status_paused">Dictation is paused</string>
@@ -35,7 +35,7 @@
     <string name="status_ready">Ready to dictate</string>
     <string name="status_ready_detail">Tap an editable text field to open the keyboard, then tap the floating microphone.</string>
     <string name="status_service_disconnected">Reconnect the floating microphone</string>
-    <string name="status_service_disconnected_detail">The floating microphone is enabled but not running. Turn Selia Speak off and on again in Android accessibility settings.</string>
+    <string name="status_service_disconnected_detail">The floating microphone is enabled but not running. Turn DictaTap off and on again in Android accessibility settings.</string>
     <string name="microphone_idle">The microphone stays off until you start a recording.</string>
     <string name="check_done">Done</string>
     <string name="check_needed">Needed</string>
@@ -219,12 +219,12 @@
     <string name="choose_language">Choose language</string>
     <string name="search_languages">Search languages</string>
     <string name="privacy_terms">Privacy, terms and data deletion</string>
-    <string name="accessibility_name">Selia Speak floating microphone</string>
+    <string name="accessibility_name">DictaTap floating microphone</string>
     <string name="accessibility_description">Dictate into the active field with your usual keyboard. Optionally read visible text aloud on request.</string>
     <string name="accessibility_disclosure_title">Before enabling accessibility access</string>
-    <string name="accessibility_disclosure_field_access">Selia Speak reads the active text field and its selection to return your dictated text to the same place safely.</string>
+    <string name="accessibility_disclosure_field_access">DictaTap reads the active text field and its selection to return your dictated text to the same place safely.</string>
     <string name="accessibility_disclosure_recording">The microphone listens only after you tap or hold the floating button.</string>
-    <string name="accessibility_disclosure_insertion">Selia Speak inserts or updates the text you dictate in the verified field. It does not send messages or submit forms.</string>
+    <string name="accessibility_disclosure_insertion">DictaTap inserts or updates the text you dictate in the verified field. It does not send messages or submit forms.</string>
     <string name="accessibility_disclosure_secure_fields">Dictation skips fields marked as passwords, numbers or phone input. Some apps do not report an input type.</string>
     <string name="accessibility_disclosure_network">Dictation runs on this phone by default. You can choose to share a recording or its transcript with separate cloud providers after Stop. Selia asks before each send by default and does not send existing field text to these providers. The app also uses the internet to download models.</string>
     <string name="accessibility_disclosure_consent">I understand and agree to this use of accessibility access.</string>
@@ -269,18 +269,18 @@
     <string name="copy_edited_result">Copy edited</string>
     <string name="copy_original_transcript">Copy original</string>
     <string name="dictation_processing">Your dictation is still being processed.</string>
-    <string name="dictation_cleanup_preparing">Selia Speak is preparing the cleanup model. Try again in a minute.</string>
+    <string name="dictation_cleanup_preparing">DictaTap is preparing the cleanup model. Try again in a minute.</string>
     <string name="dictation_model_required">Choose and install a model first.</string>
-    <string name="dictation_microphone_required">Allow microphone access in Selia Speak.</string>
+    <string name="dictation_microphone_required">Allow microphone access in DictaTap.</string>
     <string name="dictation_microphone_failed">The microphone could not start. Check permission and try again.</string>
     <string name="dictation_capture_interrupted">Recording was interrupted. Transcribing the audio already captured.</string>
     <string name="microphone_silenced">Android muted the microphone. Check microphone access and try again.</string>
     <string name="dictation_capture_silenced">Android muted the microphone. Transcribing the audio already recorded.</string>
     <string name="dictation_failed">Dictation failed. Check the model and try again.</string>
-    <string name="dictation_settings_invalid">Dictation settings are invalid. Open Selia Speak and select a model again.</string>
+    <string name="dictation_settings_invalid">Dictation settings are invalid. Open DictaTap and select a model again.</string>
     <string name="dictation_semantic_failed">Text cleanup failed. The raw transcript is available to copy.</string>
     <string name="dictation_cleanup_original_offer">Text cleanup failed. Tap Use original transcript to insert it.</string>
-    <string name="dictation_model_invalid">The model could not be verified. Reinstall it in Selia Speak.</string>
+    <string name="dictation_model_invalid">The model could not be verified. Reinstall it in DictaTap.</string>
     <string name="dictation_detector_failed">Language detection failed. Try another detector in Advanced settings.</string>
     <string name="dictation_start">Start dictation</string>
     <string name="dictation_finish">Finish recording</string>

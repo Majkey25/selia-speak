@@ -8,7 +8,7 @@
     <string name="reader_settings_missing">Uložený hlas není dostupný. Vyberte jiný nebo ho znovu nainstalujte.</string>
     <string name="reader_settings_access">Zkontrolovat přístup pro usnadnění</string>
     <string name="reader_settings_consent_title">Povolit předčítání viditelného textu?</string>
-    <string name="reader_settings_consent_access">Selia Speak získá viditelné bloky textu z aktuální aplikace přes službu usnadnění Androidu až na váš pokyn. V nabídce plovoucího tlačítka zvolte „Přečíst obrazovku“, nebo vyberte „Číst od místa“ a klepněte na text.</string>
+    <string name="reader_settings_consent_access">DictaTap získá viditelné bloky textu z aktuální aplikace přes službu usnadnění Androidu až na váš pokyn. V nabídce plovoucího tlačítka zvolte „Přečíst obrazovku“, nebo vyberte „Číst od místa“ a klepněte na text.</string>
     <string name="reader_settings_consent_bounds">Pokud aplikace neuvádí polohu jednotlivých znaků, může blok obsahovat i text mimo obrazovku.</string>
     <string name="reader_settings_consent_privacy">Selia vynechá pole označená jako hesla. Předčítaný text neukládá ani neodesílá do cloudu.</string>
     <string name="reader_settings_consent_voice">Stažené hlasy běží v tomto zařízení. Pokud vyberete hlas, který Android označuje jako offline, text dostane jeho modul pro převod textu na řeč.</string>

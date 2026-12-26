@@ -2,7 +2,7 @@
 
 Listen to a paragraph, a message, or the visible part of an article without
 copying it into another app. Read aloud is a separate, optional setting in
-Selia Speak. You can keep using dictation with the reader turned off.
+DictaTap. You can keep using dictation with the reader turned off.
 
 > Install [version 1.0.0 or later](https://github.com/Majkey25/selia-speak/releases/latest)
 > for Pocket TTS. You can try a sample before enabling screen access.
@@ -26,9 +26,9 @@ Selia Speak. You can keep using dictation with the reader turned off.
 
 | Voice source | Where speech is generated | What to check |
 | --- | --- | --- |
-| **Android offline voices** | Your phone's text-to-speech engine receives each passage. | Selia Speak lists voices the engine reports as installed and usable offline. The engine is separate software with its own data practices. |
-| **Downloadable voices** | Selia Speak runs the installed voice pack on your phone. | Packs need storage and a connection for the initial download. Available voices depend on the language and build. |
-| **My voices** | Selia Speak runs a compatible Pocket TTS model on your phone. | Choose a local voice pack or a profile for an installed model. Only use voices you have permission to use. |
+| **Android offline voices** | Your phone's text-to-speech engine receives each passage. | DictaTap lists voices the engine reports as installed and usable offline. The engine is separate software with its own data practices. |
+| **Downloadable voices** | DictaTap runs the installed voice pack on your phone. | Packs need storage and a connection for the initial download. Available voices depend on the language and build. |
+| **My voices** | DictaTap runs a compatible Pocket TTS model on your phone. | Choose a local voice pack or a profile for an installed model. Only use voices you have permission to use. |
 
 Your speech-to-text model transcribes recordings. Reading uses a separate
 text-to-speech voice. Selecting one leaves your dictation model, language
@@ -97,8 +97,8 @@ pack is installed. Each pack has its own license linked from the app.
 Turn on **Show read aloud button** and read the accessibility explanation.
 Choose **Agree and enable** to opt in. If the Android service is unavailable,
 use **Review accessibility access** to enable it. Android lists the shared
-service as **Selia Speak floating microphone**. In Czech, look for
-**Plovoucí mikrofon Selia Speak**. Open another app and drag the floating
+service as **DictaTap floating microphone**. In Czech, look for
+**Plovoucí mikrofon DictaTap**. Open another app and drag the floating
 speaker button to a convenient spot.
 
 <p>
@@ -136,17 +136,17 @@ code units, with up to 2,000 per block when positions are unavailable.
 - Fields marked as passwords are skipped. Other visible content, including
   names, messages, or verification codes, may be spoken. Check the screen
   and audio output before starting, especially in public.
-- Selia Speak processes passages in memory and keeps no reading history.
+- DictaTap processes passages in memory and keeps no reading history.
   Reading does not record audio or send screen text through dictation,
   text cleanup, or either cloud provider.
 - An Android voice passes the text to the installed speech engine even
-  when the voice works offline. To synthesize speech inside Selia Speak,
+  when the voice works offline. To synthesize speech inside DictaTap,
   choose a downloaded pack. Voice files may come from a different host
   than dictation models. Download requests do not include screen text.
 
 Turn off **Show read aloud button** to disable reading and keep your voice
 selection. Removing the selected pack also turns reading off. Manage Android
-voices in the phone's text-to-speech settings. Disabling Selia Speak in
+voices in the phone's text-to-speech settings. Disabling DictaTap in
 Android Accessibility revokes access for both the reader and the floating
 microphone.
 
@@ -160,6 +160,6 @@ microphone.
 | Text is skipped or read out of order | Try **Start here** on a different paragraph. Apps can group words, change their reading order, or expose no text at all. Scans and images without accessible text cannot be read. |
 | Pronunciation is wrong | Select a voice for the language of the passage and play a sample. Dictation language detection does not select a reading voice. |
 
-[Back to Selia Speak](../README.md) ·
+[Back to DictaTap](../README.md) ·
 [Privacy policy and deletion](https://majkey25.github.io/selia-speak/) ·
 [Policy source for this branch](index.html)
