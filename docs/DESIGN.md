@@ -1,4 +1,4 @@
-# Selia Speak UI
+# DictaTap UI
 
 Voice: plain, quiet, factual. Explain the next action.
 
@@ -13,7 +13,7 @@ Voice: plain, quiet, factual. Explain the next action.
 ## Layout
 
 ```text
-Selia Speak
+DictaTap
 Ready to dictate / next required action
 Selected model
 Language and processing mode

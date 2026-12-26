@@ -3,7 +3,7 @@
 Primary pages checked on 12 November 2026. These are publisher claims, not
 independent accuracy, privacy or device benchmarks.
 
-| Product | Relevant behavior | Difference from Selia Speak's brief |
+| Product | Relevant behavior | Difference from DictaTap's brief |
 | --- | --- | --- |
 | [Phravia](https://phravia.com/) | Existing keyboard, floating microphone, cleanup, Android and Windows, local or cloud options, 75+ languages. Formerly named VoiceFlow. | Closest existing product. Local transcription is described as available where supported; it is not exclusively local. |
 | [Wispr Flow](https://wisprflow.ai/android) | Floating microphone, existing keyboard, real-time self-corrections, 100+ languages. | Official Android FAQ requires Android 13+ and an internet connection. |
@@ -14,4 +14,4 @@ The opportunity is the requested combination: Android 9+, local-only processing,
 an existing keyboard, clear model/language selection, and honest download size,
 capability and benchmark information. These pages do not establish that this
 combination is unique. No competitor source, artwork or product screenshots were
-copied into Selia Speak.
+copied into DictaTap.

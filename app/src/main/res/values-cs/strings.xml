@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Selia Speak</string>
+    <string name="app_name">DictaTap</string>
     <string name="introduction_title">Mluvte. Klávesnici si nechte.</string>
     <string name="introduction_body">Diktujte do právě otevřené aplikace. Rozpoznávání řeči běží přímo v telefonu.</string>
     <string name="introduction_steps">Vyberte jazyk a model. Jednou ho stáhněte. Klepnutím na plovoucí mikrofon spusťte nahrávání a dalším klepnutím ho dokončete.</string>
@@ -19,7 +19,7 @@
     <string name="review_accessibility">Zkontrolovat přístup plovoucího mikrofonu</string>
     <string name="permission_denied_help">Pokud se Android na přístup k mikrofonu znovu nezeptá, povolte ho v nastavení aplikace.</string>
     <string name="open_app_settings">Otevřít nastavení aplikace</string>
-    <string name="settings_unavailable">Tuto obrazovku nelze otevřít. Otevřete Selia Speak v nastavení Androidu.</string>
+    <string name="settings_unavailable">Tuto obrazovku nelze otevřít. Otevřete DictaTap v nastavení Androidu.</string>
     <string name="settings_error">Nastavení nelze načíst nebo uložit. Zkontrolujte nainstalované modely a znovu vyberte model.</string>
     <string name="status_choose_model">Vyberte model</string>
     <string name="status_microphone">Povolte přístup k mikrofonu</string>
@@ -99,12 +99,12 @@
     <string name="choose_language">Vybrat jazyk</string>
     <string name="search_languages">Hledat jazyk</string>
     <string name="privacy_terms">Soukromí, podmínky a odstranění dat</string>
-    <string name="accessibility_name">Plovoucí mikrofon Selia Speak</string>
+    <string name="accessibility_name">Plovoucí mikrofon DictaTap</string>
     <string name="accessibility_description">Lokální diktování s bezpečným vložením do aktivního textového pole.</string>
     <string name="accessibility_disclosure_title">Než povolíte plovoucí mikrofon</string>
-    <string name="accessibility_disclosure_field_access">Selia Speak čte aktivní textové pole a jeho výběr, aby mohl diktovaný text bezpečně vrátit na stejné místo.</string>
+    <string name="accessibility_disclosure_field_access">DictaTap čte aktivní textové pole a jeho výběr, aby mohl diktovaný text bezpečně vrátit na stejné místo.</string>
     <string name="accessibility_disclosure_recording">Mikrofon poslouchá pouze po klepnutí nebo podržení plovoucího tlačítka.</string>
-    <string name="accessibility_disclosure_insertion">Selia Speak vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
+    <string name="accessibility_disclosure_insertion">DictaTap vloží nebo upraví diktovaný text v ověřeném poli. Neodesílá zprávy ani formuláře.</string>
     <string name="accessibility_disclosure_secure_fields">Pole označená aplikací jako hesla, čísla nebo telefonní čísla jsou blokována. Některé aplikace typ pole neuvádějí.</string>
     <string name="accessibility_disclosure_network">Zvuk i diktovaný text se zpracovávají v tomto telefonu. Internet slouží ke stažení ověřených souborů modelů.</string>
     <string name="accessibility_disclosure_consent">Rozumím tomuto použití přístupu pro usnadnění a souhlasím s ním.</string>
@@ -123,12 +123,12 @@
     <string name="copy_result">Kopírovat</string>
     <string name="dictation_processing">Lokální model stále zpracovává přepis.</string>
     <string name="dictation_model_required">Nejdříve vyberte a nainstalujte model.</string>
-    <string name="dictation_microphone_required">Povolte mikrofon v Selia Speak.</string>
+    <string name="dictation_microphone_required">Povolte mikrofon v DictaTap.</string>
     <string name="dictation_microphone_failed">Mikrofon nelze spustit. Zkontrolujte oprávnění a zkuste to znovu.</string>
     <string name="dictation_failed">Diktování selhalo. Zkontrolujte model a zkuste to znovu.</string>
-    <string name="dictation_settings_invalid">Nastavení diktování není platné. Otevřete Selia Speak a znovu vyberte model.</string>
+    <string name="dictation_settings_invalid">Nastavení diktování není platné. Otevřete DictaTap a znovu vyberte model.</string>
     <string name="dictation_semantic_failed">Lokální oprava textu selhala. Původní přepis lze zkopírovat.</string>
-    <string name="dictation_model_invalid">Model se nepodařilo ověřit. Nainstalujte ho znovu v Selia Speak.</string>
+    <string name="dictation_model_invalid">Model se nepodařilo ověřit. Nainstalujte ho znovu v DictaTap.</string>
     <string name="dictation_start">Spustit lokální diktování</string>
     <string name="dictation_finish">Dokončit nahrávání</string>
     <string name="dictation_local_processing">Zpracovávání v telefonu</string>

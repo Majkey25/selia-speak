@@ -1,4 +1,4 @@
-# Selia Speak contract
+# DictaTap contract
 
 ## Primary flow
 
