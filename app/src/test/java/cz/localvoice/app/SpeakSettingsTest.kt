@@ -1854,6 +1854,30 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun firstSelectionRequiresTheDownloadAndCannotOverwriteAConcurrentChoice() {
+        val shown = SpeakSettings.load(context)
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.FASTCONFORMER_CZECH_MODEL_ID))
+        assertFailsWith<IllegalStateException> { SpeakSettings.selectFirstModel(context, shown, model, "cs") }
+        assertEquals(shown, SpeakSettings.load(context))
+        markModelInstalled(model.id)
+        assertFailsWith<IllegalArgumentException> { SpeakSettings.selectFirstModel(context, shown, model, "en") }
+        val selected = SpeakSettings.selectFirstModel(context, shown, model, "cs")
+        assertEquals(shown.copy(activeModelId = model.id, language = "cs", enabled = true), selected)
+        val paused = SpeakSettings.setDictationEnabled(context, false)
+        assertFailsWith<DictationSettingsChangedException> { SpeakSettings.selectFirstModel(context, shown, model, "cs") }
+        assertEquals(paused, SpeakSettings.load(context))
+    }
+
+    @Test
+    fun firstSelectionUsesLanguageForMatchingOnlyWhenTheModelDetectsItAutomatically() {
+        val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
+        markModelInstalled(model.id)
+        val selected = SpeakSettings.selectFirstModel(context, SpeakSettings.load(context), model, "cs")
+        assertEquals(model.id, selected.activeModelId)
+        assertNull(selected.language)
+    }
+
+    @Test
     fun dashboardControlsKeepNewerRoutesAndModelSelection() {
         val english = "zipformer-en-streaming"
         val bilingual = ModelCatalog.ORUKEET_MODEL_ID

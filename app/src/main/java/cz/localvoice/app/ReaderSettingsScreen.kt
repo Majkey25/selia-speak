@@ -138,6 +138,10 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     if (activeName == null && (config.packId != null && library != null || config.nativeVoice != null && android != null)) {
         ReaderWarning(stringResource(R.string.reader_settings_missing))
     }
+    if (activeName != null) {
+        ReaderPreview(config, activeName, pack) { save(config.copy(speed = it)) }
+        HorizontalDivider()
+    }
 
     val languages = remember(android, locale) {
         readerLanguages(LocalVoices.downloadable.flatMap { it.languages } + android.orEmpty().map { it.language } +
@@ -167,7 +171,6 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     val pocket = PocketCatalog.forLanguage(current.code)
     if (pocket != null) {
         download(pocket, pocket.languages)
-        if (pack == pocket) ReaderPreview(config, activeName, pack) { save(config.copy(speed = it)) }
     }
     ReaderHeading(R.string.pocket_title)
     if (imports == null && library != null) ReaderWarning(stringResource(R.string.pocket_inaccessible))
@@ -198,9 +201,9 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     }
     if (packs.isEmpty()) ReaderDetail(stringResource(R.string.reader_settings_no_packs))
     for ((option, tags) in packs) download(option, tags)
-    if (pocket == null || pack != pocket) {
+    if (activeName == null) {
         HorizontalDivider()
-        ReaderPreview(config, activeName, pack) { save(config.copy(speed = it)) }
+        ReaderSpeed(config.speed) { save(config.copy(speed = it)) }
     }
 }
 
@@ -272,19 +275,24 @@ internal fun ReaderSwitch(
 }
 
 @Composable
-private fun ReaderPreview(config: ReaderConfig, name: String?, pack: LocalVoicePack?, onSpeed: (Float) -> Unit) {
-    val context = LocalContext.current
+private fun ReaderSpeed(speed: Float, onSpeed: (Float) -> Unit) {
     val locale = LocalConfiguration.current.locales[0]
     val numbers = remember(locale) { NumberFormat.getNumberInstance(locale) }
     ReaderHeading(R.string.reader_settings_speed)
     FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (rate in listOf(0.75f, 1f, 1.25f, 1.5f)) {
-            FilterChip(selected = config.speed == rate, onClick = { onSpeed(rate) },
+            FilterChip(selected = speed == rate, onClick = { onSpeed(rate) },
                 label = { Text(stringResource(R.string.reader_settings_rate, numbers.format(rate))) })
         }
     }
-    if (name == null) return
+}
+
+@Composable
+private fun ReaderPreview(config: ReaderConfig, name: String, pack: LocalVoicePack?, onSpeed: (Float) -> Unit) {
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
     Text(stringResource(R.string.reader_settings_selected, readerLanguageName(config.language, locale), name))
+    ReaderSpeed(config.speed, onSpeed)
     var playing by remember(config, name) { mutableStateOf(false) }
     var failed by remember(config, name) { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
