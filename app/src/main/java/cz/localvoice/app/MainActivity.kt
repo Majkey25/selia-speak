@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var browserRole by mutableStateOf(ModelRole.ASR)
     private var browseLiveModels = false
     private var speechModelQueryOnOpen = ""
+    private var starterLanguageOnOpen: String? = null
     private var showDisclosure by mutableStateOf(false)
     private var languageRequest by mutableStateOf<LanguageRequest?>(null)
     private var catalogSearch by mutableStateOf<ModelSearch?>(null)
@@ -197,6 +198,7 @@ class MainActivity : ComponentActivity() {
             ModelRole.entries.firstOrNull { it.name == saved }?.let { browserRole = it }
         }
         browseLiveModels = savedInstanceState?.getBoolean("browse_live_models") == true
+        starterLanguageOnOpen = savedInstanceState?.getString("starter_language")
         val memory = ActivityManager.MemoryInfo()
         getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         totalRamBytes = memory.totalMem
@@ -286,6 +288,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("setup_language", setupLanguage)
         outState.putString("browser_role", browserRole.name)
         outState.putBoolean("browse_live_models", browseLiveModels)
+        outState.putString("starter_language", starterLanguageOnOpen)
         super.onSaveInstanceState(outState)
     }
 
@@ -394,7 +397,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openModels(role: ModelRole = ModelRole.ASR, liveOnly: Boolean = false, speechQuery: String = "") {
+    private fun openModels(
+        role: ModelRole = ModelRole.ASR, liveOnly: Boolean = false, speechQuery: String = "",
+        starterLanguage: String? = null,
+    ) {
+        starterLanguageOnOpen = starterLanguage
         browserRole = role
         browseLiveModels = liveOnly
         speechModelQueryOnOpen = speechQuery
@@ -403,13 +410,16 @@ class MainActivity : ComponentActivity() {
         refreshLibrary()
     }
 
-    private fun chooseModel(model: ModelSpec, direct: Boolean = false) {
+    private fun chooseModel(model: ModelSpec, direct: Boolean = false, starterLanguage: String? = null) {
         val displayed = config
         fun select(language: String?) = persist {
             if (direct) SpeakSettings.useCatalogModelDirectly(this, displayed, model, language)
             else SpeakSettings.selectCatalogModel(this, model, language)
         }
-        if (model.role == ModelRole.ASR && !model.autoLanguage &&
+        if (starterLanguage != null && !direct && displayed.activeModelId == null &&
+            model.role == ModelRole.ASR && starterLanguage in model.languages) {
+            persist { SpeakSettings.selectFirstModel(this, displayed, model, starterLanguage) }
+        } else if (model.role == ModelRole.ASR && !model.autoLanguage &&
             SpeakSettings.suggestedModelLanguage(model, displayed.language) == null) {
             languageRequest = LanguageRequest(model.languages, null, false, onPick = ::select)
         } else {
@@ -752,15 +762,15 @@ class MainActivity : ComponentActivity() {
                 val displayed = config
                 persist { SpeakSettings.selectFirstModel(this, displayed, selected, requireNotNull(code)) }
             },
-            onBrowse = { openModels() },
+            onBrowse = { openModels(starterLanguage = code) },
         )
-        if (code != null && model != null && model.id !in installedIds && downloads[model.id] == null) {
+        if (code != null && model != null) {
             if (model.benchmarks.none { it.language == code }) {
                 Text(getString(R.string.starter_unmeasured), style = MaterialTheme.typography.bodySmall)
             }
             val measured = remember(code, totalRamBytes) { measuredStarter(code, totalRamBytes) }
-            if (measured != null && measured.id != model.id) {
-                TextButton(onClick = { openModels(speechQuery = measured.name) },
+            if (measured != null && measured.id != model.id && downloads[model.id] == null) {
+                TextButton(onClick = { openModels(speechQuery = measured.name, starterLanguage = code) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(getString(R.string.measured_alternative, measured.name, size(measured.totalBytes)))
                 }
@@ -1434,7 +1444,9 @@ class MainActivity : ComponentActivity() {
         var query by rememberSaveable(browserRole) {
             mutableStateOf(if (browserRole == ModelRole.ASR) speechModelQueryOnOpen else "")
         }
-        var languages by rememberSaveable(browserRole) { mutableStateOf(emptySet<String>()) }
+        var languages by rememberSaveable(browserRole) {
+            mutableStateOf(if (browserRole == ModelRole.ASR) setOfNotNull(starterLanguageOnOpen) else emptySet())
+        }
         var showLanguageFilter by rememberSaveable(browserRole) { mutableStateOf(false) }
         val language = languages.singleOrNull()
         var maxBytes by rememberSaveable(browserRole) { mutableStateOf<Long?>(null) }
@@ -1713,7 +1725,9 @@ class MainActivity : ComponentActivity() {
                     else -> R.string.select_model
                 }
                 val select: @Composable (Modifier) -> Unit = { modifier ->
-                    Button(onClick = { chooseModel(model) }, enabled = !selected && !settingsBusy && memoryFits,
+                    Button(onClick = {
+                        chooseModel(model, starterLanguage = language?.takeIf { it == starterLanguageOnOpen })
+                    }, enabled = !selected && !settingsBusy && memoryFits,
                         modifier = modifier.heightIn(min = 48.dp)) {
                         ActionLabel(selectLabel, model.name, R.drawable.ic_check)
                     }

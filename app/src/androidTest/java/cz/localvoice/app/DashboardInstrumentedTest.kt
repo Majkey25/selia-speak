@@ -243,6 +243,10 @@ class DashboardInstrumentedTest {
         val installed = ModelCatalog.asrModels.filter(ModelRepository(context)::isInstalled).map { it.id }.toSet()
         val model = checkNotNull(starterModel("cs", installed, Long.MAX_VALUE))
         ui.onNodeWithText(model.name).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(text(R.string.choose_model)).performScrollTo().performClick()
+        ui.onNode(choose).performScrollTo().assertIsDisplayed()
+        ui.activityRule.scenario.recreate()
+        ui.onNode(choose).performScrollTo().assertIsDisplayed()
         assertEquals(before, SpeakSettings.load(context))
     }
 
