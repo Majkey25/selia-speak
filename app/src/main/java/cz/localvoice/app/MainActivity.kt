@@ -123,11 +123,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: ModelRepository
     private var config by mutableStateOf(SpeakConfig())
     private var installedIds by mutableStateOf<Set<String>>(emptySet())
+    private var libraryLoaded by mutableStateOf(false)
+    private var libraryReadFailed by mutableStateOf(false)
     private var partialDownloads by mutableStateOf<Map<String, Long>>(emptyMap())
     private var modelErrors by mutableStateOf<Map<String, String>>(emptyMap())
     private var screen by mutableStateOf(Screen.WELCOME)
     private var introductionStep by mutableIntStateOf(0)
     private var microphoneGranted by mutableStateOf(false)
+    private var microphoneDenials by mutableIntStateOf(0)
     private var accessibilityEnabled by mutableStateOf(false)
     private var disclosureAccepted by mutableStateOf(false)
     // Android 13+ blocks accessibility for apps installed from a file until App info allows restricted settings.
@@ -136,7 +139,9 @@ class MainActivity : ComponentActivity() {
             packageManager.getInstallSourceInfo(packageName).installingPackageName != "com.android.vending"
     }
     private var settingsBusy by mutableStateOf(true)
+    private var settingsLoaded by mutableStateOf(false)
     private var cloudEntries by mutableStateOf<Map<CloudTask, CloudSettings.Metadata>>(emptyMap())
+    private var refreshingCloud by mutableStateOf(true)
     private var cloudRevision by mutableIntStateOf(0)
     private var cloudRead: Job? = null
     private val cloudListener: (CloudTask) -> Unit = { runOnUiThread { refreshCloudProfiles() } }
@@ -147,9 +152,12 @@ class MainActivity : ComponentActivity() {
     private var browserRole by mutableStateOf(ModelRole.ASR)
     private var browseLiveModels = false
     private var speechModelQueryOnOpen = ""
+    private var starterLanguageOnOpen: String? = null
     private var showDisclosure by mutableStateOf(false)
     private var languageRequest by mutableStateOf<LanguageRequest?>(null)
     private var catalogSearch by mutableStateOf<ModelSearch?>(null)
+    private var setupLanguage by mutableStateOf<String?>(null)
+    private var setupLanguages by mutableStateOf<List<LanguageOption>?>(null)
     private var totalRamBytes = 0L
     private var testMode by mutableStateOf(false)
     private var testModeObserver: AutoCloseable? = null
@@ -162,6 +170,8 @@ class MainActivity : ComponentActivity() {
     private var trialCaptureRelease: Job? = null
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphoneDenials = if (granted) 0 else (microphoneDenials + 1).coerceAtMost(2)
+        UserSettings.saveMicrophoneDenials(this, microphoneDenials)
         refreshState()
         if (!granted && trialChoice != null) trialState = ModelTrialState.Failed(R.string.permission_denied_help)
     }
@@ -179,13 +189,16 @@ class MainActivity : ComponentActivity() {
         testMode = UserSettings.testModeEnabled(this)
         screen = if (UserSettings.isOnboardingDone(this)) Screen.DASHBOARD else Screen.WELCOME
         savedInstanceState?.getString("screen")?.let { saved ->
-            Screen.entries.firstOrNull { it.name == saved && (testMode || it != Screen.PRACTICE) }?.let { screen = it }
+            Screen.entries.firstOrNull { it.name == saved }?.let { screen = it }
         }
         introductionStep = savedInstanceState?.getInt("introduction_step", 0) ?: 0
+        microphoneDenials = UserSettings.microphoneDenials(this)
+        setupLanguage = savedInstanceState?.getString("setup_language")
         savedInstanceState?.getString("browser_role")?.let { saved ->
             ModelRole.entries.firstOrNull { it.name == saved }?.let { browserRole = it }
         }
         browseLiveModels = savedInstanceState?.getBoolean("browse_live_models") == true
+        starterLanguageOnOpen = savedInstanceState?.getString("starter_language")
         val memory = ActivityManager.MemoryInfo()
         getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         totalRamBytes = memory.totalMem
@@ -218,7 +231,7 @@ class MainActivity : ComponentActivity() {
                     Screen.WELCOME -> Introduction()
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
-                    Screen.READER -> Page(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud, back = true) {
+                    Screen.READER, Screen.WELCOME_READER -> Page(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud, back = true) {
                         ReaderSettingsScreen(onAccess = ::reviewAccessibility, accessReady = floatingReady())
                     }
                     Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_cloud, back = true) {
@@ -272,8 +285,10 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("screen", screen.name)
         outState.putInt("introduction_step", introductionStep)
+        outState.putString("setup_language", setupLanguage)
         outState.putString("browser_role", browserRole.name)
         outState.putBoolean("browse_live_models", browseLiveModels)
+        outState.putString("starter_language", starterLanguageOnOpen)
         super.onSaveInstanceState(outState)
     }
 
@@ -281,6 +296,10 @@ class MainActivity : ComponentActivity() {
         if (!::repository.isInitialized) return
         microphoneGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        if (microphoneGranted && microphoneDenials != 0) {
+            microphoneDenials = 0
+            UserSettings.saveMicrophoneDenials(this, 0)
+        }
         val component = ComponentName(this, VoiceAccessibilityService::class.java)
         accessibilityEnabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             .orEmpty().splitToSequence(':').any { ComponentName.unflattenFromString(it) == component }
@@ -299,6 +318,7 @@ class MainActivity : ComponentActivity() {
                 config = SpeakConfig()
                 message = getString(R.string.settings_error)
             } finally {
+                settingsLoaded = true
                 settingsBusy = false
             }
         }
@@ -306,22 +326,26 @@ class MainActivity : ComponentActivity() {
 
     private fun returnToDashboard() {
         if (screen == Screen.CLOUD) refreshCloudProfiles()
-        screen = Screen.DASHBOARD
+        screen = if (screen == Screen.WELCOME_READER) Screen.WELCOME else Screen.DASHBOARD
     }
 
     private fun refreshCloudProfiles() {
         cloudRevision++
         cloudRead?.cancel()
+        // Keep open editors mounted while checking whether the previous processing label is still valid.
+        refreshingCloud = true
         cloudRead = lifecycleScope.launch {
             cloudEntries = withContext(Dispatchers.IO) {
                 val store = CloudSettings(this@MainActivity)
                 CloudTask.entries.associateWith(store::metadata)
             }
+            refreshingCloud = false
         }
     }
 
     private fun refreshLibrary() {
         libraryJob?.cancel()
+        libraryReadFailed = false
         libraryJob = lifecycleScope.launch {
             try {
                 val (installed, partial) = withContext(Dispatchers.IO) {
@@ -338,10 +362,13 @@ class MainActivity : ComponentActivity() {
                 }
                 installedIds = installed
                 partialDownloads = partial
+                libraryLoaded = true
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                message = getString(R.string.library_read_error)
+                // Keep the last complete catalog. A failed scan cannot establish readiness.
+                libraryLoaded = false
+                libraryReadFailed = true
             }
         }
     }
@@ -370,7 +397,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openModels(role: ModelRole = ModelRole.ASR, liveOnly: Boolean = false, speechQuery: String = "") {
+    private fun openModels(
+        role: ModelRole = ModelRole.ASR, liveOnly: Boolean = false, speechQuery: String = "",
+        starterLanguage: String? = null,
+    ) {
+        starterLanguageOnOpen = starterLanguage
         browserRole = role
         browseLiveModels = liveOnly
         speechModelQueryOnOpen = speechQuery
@@ -379,13 +410,16 @@ class MainActivity : ComponentActivity() {
         refreshLibrary()
     }
 
-    private fun chooseModel(model: ModelSpec, direct: Boolean = false) {
+    private fun chooseModel(model: ModelSpec, direct: Boolean = false, starterLanguage: String? = null) {
         val displayed = config
         fun select(language: String?) = persist {
             if (direct) SpeakSettings.useCatalogModelDirectly(this, displayed, model, language)
             else SpeakSettings.selectCatalogModel(this, model, language)
         }
-        if (model.role == ModelRole.ASR && !model.autoLanguage &&
+        if (starterLanguage != null && !direct && displayed.activeModelId == null &&
+            model.role == ModelRole.ASR && starterLanguage in model.languages) {
+            persist { SpeakSettings.selectFirstModel(this, displayed, model, starterLanguage) }
+        } else if (model.role == ModelRole.ASR && !model.autoLanguage &&
             SpeakSettings.suggestedModelLanguage(model, displayed.language) == null) {
             languageRequest = LanguageRequest(model.languages, null, false, onPick = ::select)
         } else {
@@ -501,6 +535,14 @@ class MainActivity : ComponentActivity() {
         downloads.start(repository, model, partialDownloads[model.id] ?: 0L)
     }
 
+    private fun downloadError(model: ModelSpec): String? {
+        val failure = if (model.id in installedIds) null else downloads.failure(model.id)
+        if (failure == null) return modelErrors[model.id]
+        return failure.missingBytes?.let {
+            getString(R.string.download_storage_error, model.name, (it + 999_999L) / 1_000_000L)
+        } ?: getString(R.string.download_error, model.name)
+    }
+
     // The first GPU initialization compiles kernels into the model cache. Gemma 4 E2B took about 60 s on
     // the Huawei, later starts about 6 s. Doing it here keeps that wait out of the first dictation.
     private fun prepareCleanupModel(model: ModelSpec) {
@@ -579,20 +621,25 @@ class MainActivity : ComponentActivity() {
             introductionStep = 0
         }
         BackHandler(enabled = introductionStep != 0, onBack = back)
-        Page(getString(R.string.app_name), R.drawable.ic_waveform) {
-            val forward = introductionStep != 0
-            key(introductionStep) {
+        key(introductionStep) {
+            Page(getString(R.string.app_name), R.drawable.ic_waveform) {
+                val forward = introductionStep != 0
                 val motion = if (animateStep) Modifier.setupStepEntrance(forward) else Modifier
                 Column(motion.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (forward) IntroductionPermissions(back)
                     else {
                         Heading(getString(R.string.introduction_title), MaterialTheme.typography.headlineLarge)
                         Text(getString(R.string.introduction_body))
-                        Text(getString(R.string.introduction_steps))
-                        Spacer(Modifier.height(16.dp))
+                        Text(getString(R.string.introduction_steps), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Primary(getString(R.string.continue_setup), R.drawable.ic_play) {
                             animateStep = true
                             introductionStep = 1
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Heading(getString(R.string.reader_settings_title), icon = R.drawable.ic_read_aloud)
+                        Text(getString(R.string.setup_reader_help), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Secondary(getString(R.string.setup_reader_action), R.drawable.ic_read_aloud) {
+                            screen = Screen.WELCOME_READER
                         }
                     }
                 }
@@ -636,125 +683,191 @@ class MainActivity : ComponentActivity() {
         return accessibilityEnabled && disclosureAccepted && serviceConnected
     }
 
-    private val defaultModelReady: Boolean
-        get() = config.activeModelId != null && (config.activeModelId in installedIds ||
-            config.routingEnabled && (config.enabled || !config.requiresDefaultModelFiles))
+    @Composable
+    private fun readiness(): DictationReadiness? {
+        val connected by ServiceConnection.connected.collectAsState()
+        if (!libraryLoaded || !settingsLoaded || cloudEntries.isEmpty()) return null
+        return dictationReadiness(config, installedIds, cloudEntries, microphoneGranted,
+            accessibilityEnabled && disclosureAccepted, connected)
+    }
+
+    private fun followStep(state: DictationReadiness) {
+        when (state.step) {
+            DictationStep.CLOUD -> screen = Screen.CLOUD
+            DictationStep.MODEL -> openModels()
+            DictationStep.MICROPHONE -> requestMicrophone()
+            DictationStep.ACCESS, DictationStep.DISCONNECTED -> reviewAccessibility()
+            DictationStep.DETECTOR -> openModels(ModelRole.LANGUAGE_DETECTOR)
+            DictationStep.ROUTE -> openModels(speechQuery = ModelCatalog.byId(state.missingRouteId)?.name.orEmpty())
+            DictationStep.CLEANUP -> openModels(ModelRole.SEMANTIC)
+            DictationStep.PAUSED -> persist { SpeakSettings.setDictationEnabled(this, true) }
+            DictationStep.READY -> screen = Screen.PRACTICE
+        }
+    }
+
+    private fun needsMicrophoneSettings() =
+        microphoneDenials >= 2 && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+
+    private fun requestMicrophone() {
+        if (needsMicrophoneSettings()) openAppDetails() else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun stepAction(step: DictationStep): String =
+        getString(if (step == DictationStep.MICROPHONE && needsMicrophoneSettings()) R.string.open_app_settings else step.action)
+
+    private fun processingLabel(): String {
+        if (refreshingCloud) return getString(R.string.setup_checking)
+        val cloudSpeech = cloudEntries[CloudTask.TRANSCRIPTION]?.active == true
+        val cloudCleanup = cloudEntries[CloudTask.CLEANUP]?.active == true
+        return getString(when {
+            cloudSpeech && cloudCleanup -> R.string.processing_cloud_both
+            cloudSpeech -> R.string.processing_cloud_audio
+            cloudCleanup -> R.string.processing_cloud_text
+            else -> R.string.processing_local
+        })
+    }
 
     @Composable
-    private fun dictationStep(): NextStep {
-        val serviceConnected by ServiceConnection.connected.collectAsState()
-        val localSpeech = cloudEntries[CloudTask.TRANSCRIPTION]?.active != true
-        val missingRouteModel = if (localSpeech && config.routingEnabled) config.routes.values.firstOrNull { it !in installedIds }
-            else null
-        val permissions: () -> Unit = { screen = Screen.PERMISSIONS }
-        return when {
-            cloudEntries.values.any { it.unreadable } ->
-                NextStep(R.string.status_cloud_unreadable, R.string.cloud_unreadable,
-                    R.string.cloud_settings, R.drawable.ic_cloud) { screen = Screen.CLOUD }
-            localSpeech && !defaultModelReady ->
-                NextStep(R.string.status_choose_model, R.string.status_choose_model_detail,
-                R.string.choose_model, R.drawable.ic_models) { openModels() }
-            !microphoneGranted -> NextStep(R.string.status_microphone, R.string.status_microphone_detail,
-                R.string.review_permissions, R.drawable.ic_mic, permissions)
-            !accessibilityEnabled || !disclosureAccepted -> NextStep(R.string.status_accessibility,
-                R.string.status_accessibility_detail, R.string.review_permissions, R.drawable.ic_shield, permissions)
-            !serviceConnected -> NextStep(R.string.status_service_disconnected,
-                R.string.status_service_disconnected_detail, R.string.review_permissions, R.drawable.ic_shield, permissions)
-            localSpeech && config.routingEnabled && config.detectorModelId !in installedIds ->
-                NextStep(R.string.status_detector_missing, R.string.status_model_restore_detail,
-                    R.string.choose_detector, R.drawable.ic_language) {
-                    openModels(ModelRole.LANGUAGE_DETECTOR)
-                }
-            missingRouteModel != null ->
-                NextStep(R.string.status_route_model_missing, R.string.status_route_model_restore_detail,
-                    R.string.choose_model, R.drawable.ic_models) {
-                    openModels(speechQuery = ModelCatalog.byId(missingRouteModel)?.name.orEmpty())
-                }
-            cloudEntries[CloudTask.CLEANUP]?.active != true && config.semanticEnabled && config.semanticModelId !in installedIds ->
-                NextStep(R.string.status_cleanup_missing, R.string.status_model_restore_detail,
-                    R.string.install_semantic, R.drawable.ic_edit) {
-                    openModels(ModelRole.SEMANTIC)
-                }
-            !config.enabled -> NextStep(R.string.status_paused, R.string.status_paused_detail,
-                R.string.resume_dictation, R.drawable.ic_play) { persist { SpeakSettings.setDictationEnabled(this, true) } }
-            else -> NextStep(R.string.status_ready, R.string.status_ready_detail,
-                R.string.stop_dictation, R.drawable.ic_pause) { persist { SpeakSettings.setDictationEnabled(this, false) } }
+    private fun SetupStatus() {
+        if (libraryReadFailed) {
+            Text(getString(R.string.library_read_error), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = ::refreshLibrary, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(getString(R.string.retry_library))
+            }
+        } else {
+            Text(getString(R.string.setup_checking))
         }
+    }
+
+    @Composable
+    private fun FirstModelSetup() {
+        val code = (setupLanguage ?: config.language ?: resources.configuration.locales[0].language)
+            .takeIf { it in ModelCatalog.languages }
+        val model = remember(code, installedIds) { code?.let { starterModel(it, installedIds, totalRamBytes) } }
+        FirstSpeechModel(
+            language = code?.let(::languageName),
+            model = model,
+            installed = model != null && model.id in installedIds,
+            progress = model?.let { downloads[it.id] },
+            partial = model?.let { partialDownloads[it.id] },
+            error = model?.let(::downloadError),
+            enabled = !settingsBusy && !refreshingCloud,
+            formatSize = ::size,
+            onLanguage = {
+                languageRequest = LanguageRequest(ModelCatalog.languages, code, false) { setupLanguage = it }
+            },
+            onDownload = ::download,
+            onCancel = { downloads.cancel(it.id) },
+            onSelect = { selected ->
+                val displayed = config
+                persist { SpeakSettings.selectFirstModel(this, displayed, selected, requireNotNull(code)) }
+            },
+            // A suggested device language is not a request to filter the entire catalog.
+            onBrowse = { openModels(starterLanguage = setupLanguage) },
+        )
+        if (code != null && model != null) {
+            if (model.benchmarks.none { it.language == code }) {
+                Text(getString(R.string.starter_unmeasured), style = MaterialTheme.typography.bodySmall)
+            }
+            val measured = remember(code, totalRamBytes) { measuredStarter(code, totalRamBytes) }
+            if (measured != null && measured.id != model.id && downloads[model.id] == null) {
+                TextButton(onClick = { openModels(speechQuery = measured.name, starterLanguage = code) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(getString(R.string.measured_alternative, measured.name, size(measured.totalBytes)))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ReaderAction() {
+        Secondary(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud) { screen = Screen.READER }
     }
 
     @Composable
     private fun Dashboard() {
         val active = ModelCatalog.byId(config.activeModelId)
-        val step = dictationStep()
-        val ready = step.title == R.string.status_ready
+        val state = readiness()
         val cloudSpeech = cloudEntries[CloudTask.TRANSCRIPTION]?.activeProfile
-        val modelReady = cloudSpeech != null || defaultModelReady && (!config.routingEnabled ||
-            config.detectorModelId in installedIds && config.routes.values.all { it in installedIds })
-        val floatingReady = floatingReady()
         var advanced by rememberSaveable { mutableStateOf(false) }
         Page(getString(R.string.app_name), R.drawable.ic_waveform) {
+            if (state == null) {
+                SetupStatus()
+                if (settingsLoaded && config.enabled) {
+                    Secondary(getString(R.string.stop_dictation), R.drawable.ic_pause, !settingsBusy && !refreshingCloud) {
+                        persist { SpeakSettings.setDictationEnabled(this@MainActivity, false) }
+                    }
+                }
+                ReaderAction()
+                Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
+                Secondary(getString(R.string.cloud_settings), R.drawable.ic_cloud) { screen = Screen.CLOUD }
+                return@Page
+            }
+            val step = state.step
+            val ready = step == DictationStep.READY
+            val trial = active?.takeIf { cloudSpeech == null && it.id in installedIds &&
+                (it.minRamBytes == null || it.minRamBytes <= totalRamBytes) }
             Section {
-                val statusColor = if (ready) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(painterResource(if (ready) R.drawable.ic_check else step.icon), null, Modifier.size(24.dp),
-                        tint = statusColor)
-                    Text(getString(step.title), Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
-                        color = statusColor, style = MaterialTheme.typography.headlineSmall)
+                DictationStatus(state, if (ready) processingLabel() else null)
+                if (step == DictationStep.MODEL && active == null) FirstModelSetup()
+                else Primary(stepAction(step), step.icon, !settingsBusy && !refreshingCloud) { followStep(state) }
+                if (step == DictationStep.MICROPHONE && needsMicrophoneSettings()) {
+                    Text(getString(R.string.permission_denied_help), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
                 }
-                Text(getString(step.detail))
-                // The checklist shows how far setup is. It is hidden once the three requirements are met.
-                if (!(modelReady && microphoneGranted && floatingReady)) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val modelLabel = if (cloudSpeech != null) R.string.cloud_transcription else R.string.active_model
-                    Status(getString(modelLabel), R.drawable.ic_models, modelReady, R.string.check_done, R.string.check_needed)
-                    Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted,
-                        R.string.check_done, R.string.check_needed)
-                    Status(getString(R.string.floating_microphone), R.drawable.ic_shield, floatingReady,
-                        R.string.check_done, R.string.check_needed)
+                if (step == DictationStep.ACCESS && !accessibilityEnabled && restrictedSettingsPossible) {
+                    Text(getString(R.string.restricted_settings_help), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = ::openAppDetails, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(getString(R.string.open_app_settings))
+                    }
                 }
-                if (!ready) Primary(getString(step.action), step.icon, !settingsBusy, step.run)
-                if (testMode) {
-                    if (ready) Primary(getString(R.string.try_dictation), R.drawable.ic_mic) { screen = Screen.PRACTICE }
-                    else Secondary(getString(R.string.open_practice), R.drawable.ic_keyboard) { screen = Screen.PRACTICE }
+                if (trial != null && !state.floatingReady) LocalTrialAction(trial)
+                if (testMode && !ready) {
+                    Secondary(getString(R.string.open_practice), R.drawable.ic_keyboard) { screen = Screen.PRACTICE }
                 }
-                // Pausing means nothing until the floating microphone can run.
-                if (config.enabled && floatingReady) TextButton(onClick = { persist { SpeakSettings.setDictationEnabled(this@MainActivity, false) } },
-                    enabled = !settingsBusy,
-                    modifier = Modifier.heightIn(min = 48.dp)) {
-                    IconLabel(getString(R.string.stop_dictation), R.drawable.ic_pause)
+                if (config.enabled && state.floatingReady) TextButton(
+                    onClick = { persist { SpeakSettings.setDictationEnabled(this@MainActivity, false) } },
+                    enabled = !settingsBusy && !refreshingCloud, modifier = Modifier.heightIn(min = 48.dp),
+                ) { IconLabel(getString(R.string.stop_dictation), R.drawable.ic_pause) }
+            }
+            ReaderAction()
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = { screen = Screen.PERMISSIONS }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    IconLabel(getString(R.string.permissions), R.drawable.ic_shield)
                 }
-                Text(getString(R.string.microphone_idle), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { screen = Screen.APPEARANCE }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    IconLabel(getString(R.string.appearance_title), R.drawable.ic_contrast)
+                }
             }
             if (cloudSpeech != null) Section {
                 Heading(getString(R.string.cloud_transcription), icon = R.drawable.ic_waveform)
                 Text(cloudSpeech.model, style = MaterialTheme.typography.titleLarge)
                 Text(cloudSpeech.baseUrl)
-            } else Section {
+            } else if (active != null) Section {
                 val modelTitle = if (config.routingEnabled) R.string.default_speech_model else R.string.active_model
                 Heading(getString(modelTitle), icon = R.drawable.ic_models)
-                Text(active?.name ?: getString(R.string.no_model), style = MaterialTheme.typography.titleLarge)
-                if (active != null) {
-                    Text(if (config.routingEnabled) getString(R.string.routing_mode)
+                Text(active.name, style = MaterialTheme.typography.titleLarge)
+                Text(if (config.routingEnabled) getString(R.string.routing_mode)
                     else config.language?.let(::languageName) ?: getString(R.string.automatic_language))
-                    val mode = modeText(active)
-                    Text(getString(mode), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    when (mode) {
-                        R.string.mode_batch -> {
-                            if (config.routingEnabled) Text(getString(R.string.live_preview_route_needed),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { openModels(liveOnly = true) }) {
-                                IconLabel(getString(R.string.browse_live_models), R.drawable.ic_waveform)
-                            }
+                val mode = modeText(active)
+                Text(getString(mode), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when (mode) {
+                    R.string.mode_batch -> {
+                        if (config.routingEnabled) Text(getString(R.string.live_preview_route_needed),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { openModels(liveOnly = true) }) {
+                            IconLabel(getString(R.string.browse_live_models), R.drawable.ic_waveform)
                         }
-                        R.string.mode_live_off -> TextButton(
-                            enabled = !settingsBusy,
-                            onClick = { persist { SpeakSettings.setLivePreview(this@MainActivity, true) } },
-                        ) { IconLabel(getString(R.string.enable_live_preview), R.drawable.ic_waveform) }
                     }
-                    Text(getString(R.string.installed_count, installedIds.count { ModelCatalog.byId(it)?.role == ModelRole.ASR }),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    R.string.mode_live_off -> TextButton(
+                        enabled = !settingsBusy,
+                        onClick = { persist { SpeakSettings.setLivePreview(this@MainActivity, true) } },
+                    ) { IconLabel(getString(R.string.enable_live_preview), R.drawable.ic_waveform) }
                 }
-                if (active != null && (config.routingEnabled || active.id in installedIds)) {
+                Text(getString(R.string.installed_count, installedIds.count { ModelCatalog.byId(it)?.role == ModelRole.ASR }),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (trial != null && state.floatingReady) LocalTrialAction(trial)
+                if (config.routingEnabled || active.id in installedIds) {
                     val changeModel = if (config.routingEnabled) R.string.change_default_speech_model else R.string.change_model
                     Secondary(getString(changeModel), R.drawable.ic_models) { openModels() }
                 }
@@ -765,12 +878,9 @@ class MainActivity : ComponentActivity() {
                 Text(cloudCleanup.model, style = MaterialTheme.typography.titleLarge)
                 Text(cloudCleanup.baseUrl)
             } else Section { TextCleanup() }
-            if (step.action != R.string.cloud_settings) {
+            if (step != DictationStep.CLOUD) {
                 Secondary(getString(R.string.cloud_settings), R.drawable.ic_cloud) { screen = Screen.CLOUD }
             }
-            Secondary(getString(R.string.permissions), R.drawable.ic_shield) { screen = Screen.PERMISSIONS }
-            Secondary(getString(R.string.appearance_title), R.drawable.ic_contrast) { screen = Screen.APPEARANCE }
-            Secondary(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud) { screen = Screen.READER }
             Column {
                 TextButton(onClick = { advanced = !advanced }, modifier = Modifier.heightIn(min = 48.dp)) {
                     IconLabel(getString(if (advanced) R.string.hide_advanced else R.string.advanced_settings),
@@ -778,6 +888,14 @@ class MainActivity : ComponentActivity() {
                 }
                 ExpandDetails(advanced, 12.dp) { Section { AdvancedSettings(active) } }
             }
+        }
+    }
+
+    @Composable
+    private fun LocalTrialAction(model: ModelSpec) {
+        TextButton(onClick = { openModelTrial(model, config.language) }, enabled = !settingsBusy,
+            modifier = Modifier.heightIn(min = 48.dp)) {
+            IconLabel(getString(R.string.try_local_model, model.name), R.drawable.ic_play)
         }
     }
 
@@ -879,19 +997,19 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Practice() {
-        val step = dictationStep()
+        val state = readiness()
         var overLimit by remember { mutableStateOf(false) }
         Page(getString(R.string.try_dictation), R.drawable.ic_mic, back = true) {
-            if (step.title == R.string.status_ready) {
-                listOf(R.string.practice_step_field, R.string.practice_step_record, R.string.practice_step_finish)
-                    .forEach { Text(getString(it)) }
-                ModelCatalog.byId(config.activeModelId)?.let {
-                    Text(getString(modeText(it)), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            if (state == null) {
+                SetupStatus()
+            } else if (state.step == DictationStep.READY) {
+                Text(processingLabel(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(getString(R.string.practice_steps))
             } else {
+                val step = state.step
                 Heading(getString(step.title))
                 Text(getString(step.detail))
-                Primary(getString(step.action), step.icon, !settingsBusy, step.run)
+                Primary(stepAction(step), step.icon, !settingsBusy && !refreshingCloud) { followStep(state) }
             }
             OutlinedTextField(practiceText, { next ->
                 if (next.length > MAX_FIELD_CHARS) overLimit = true
@@ -899,7 +1017,7 @@ class MainActivity : ComponentActivity() {
                     practiceText = next
                     overLimit = false
                 }
-            }, Modifier.fillMaxWidth(), minLines = 6, maxLines = 10, isError = overLimit,
+            }, Modifier.fillMaxWidth(), enabled = state != null, minLines = 4, maxLines = 10, isError = overLimit,
                 label = { Text(getString(R.string.dictation_field)) })
             if (overLimit) Text(getString(R.string.practice_too_long, MAX_FIELD_CHARS),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
@@ -908,6 +1026,14 @@ class MainActivity : ComponentActivity() {
             Secondary(getString(R.string.clear_test_text), R.drawable.ic_delete, practiceText.isNotEmpty()) {
                 practiceText = ""
                 overLimit = false
+            }
+            if (state?.step == DictationStep.READY) {
+                if (cloudEntries[CloudTask.TRANSCRIPTION]?.active != true) {
+                    ModelCatalog.byId(config.activeModelId)?.let {
+                        Text(getString(modeText(it)), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text(getString(R.string.practice_replace), style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -1062,8 +1188,10 @@ class MainActivity : ComponentActivity() {
         val reviewAccess: () -> Unit = ::reviewAccessibility
         Text(getString(R.string.permission_explanation))
         Status(getString(R.string.microphone_permission), R.drawable.ic_mic, microphoneGranted)
-        if (!microphoneGranted) Primary(getString(R.string.allow_microphone), R.drawable.ic_mic) {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        if (!microphoneGranted) {
+            Primary(stepAction(DictationStep.MICROPHONE), R.drawable.ic_mic, action = ::requestMicrophone)
+            if (needsMicrophoneSettings()) Text(getString(R.string.permission_denied_help),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Status(getString(R.string.floating_microphone), R.drawable.ic_shield, floatingReady,
             missingText = if (notRunning) R.string.not_running else R.string.not_enabled)
@@ -1074,9 +1202,7 @@ class MainActivity : ComponentActivity() {
         } else Secondary(getString(R.string.review_accessibility), R.drawable.ic_shield, action = reviewAccess)
         if (!accessibilityEnabled && restrictedSettingsPossible) Text(getString(R.string.restricted_settings_help),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        if (!microphoneGranted) Text(getString(R.string.permission_denied_help),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = ::openAppDetails) {
+        if (!needsMicrophoneSettings()) TextButton(onClick = ::openAppDetails) {
             IconLabel(getString(R.string.open_app_settings), R.drawable.ic_settings)
         }
     }
@@ -1319,7 +1445,9 @@ class MainActivity : ComponentActivity() {
         var query by rememberSaveable(browserRole) {
             mutableStateOf(if (browserRole == ModelRole.ASR) speechModelQueryOnOpen else "")
         }
-        var languages by rememberSaveable(browserRole) { mutableStateOf(emptySet<String>()) }
+        var languages by rememberSaveable(browserRole) {
+            mutableStateOf(if (browserRole == ModelRole.ASR) setOfNotNull(starterLanguageOnOpen) else emptySet())
+        }
         var showLanguageFilter by rememberSaveable(browserRole) { mutableStateOf(false) }
         val language = languages.singleOrNull()
         var maxBytes by rememberSaveable(browserRole) { mutableStateOf<Long?>(null) }
@@ -1574,12 +1702,7 @@ class MainActivity : ComponentActivity() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (model.id == "qwen3-06b-editing") Text(getString(R.string.semantic_small_limit),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            val downloadError = if (installed) null else downloads.failure(model.id)?.let { failure ->
-                failure.missingBytes?.let {
-                    getString(R.string.download_storage_error, model.name, (it + 999_999L) / 1_000_000L)
-                } ?: getString(R.string.download_error, model.name)
-            }
-            (downloadError ?: modelErrors[model.id])?.let {
+            downloadError(model)?.let {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
             }
             if (!memoryFits) Text(getString(R.string.memory_incompatible), color = MaterialTheme.colorScheme.error)
@@ -1603,7 +1726,9 @@ class MainActivity : ComponentActivity() {
                     else -> R.string.select_model
                 }
                 val select: @Composable (Modifier) -> Unit = { modifier ->
-                    Button(onClick = { chooseModel(model) }, enabled = !selected && !settingsBusy && memoryFits,
+                    Button(onClick = {
+                        chooseModel(model, starterLanguage = language?.takeIf { it == starterLanguageOnOpen })
+                    }, enabled = !selected && !settingsBusy && memoryFits,
                         modifier = modifier.heightIn(min = 48.dp)) {
                         ActionLabel(selectLabel, model.name, R.drawable.ic_check)
                     }
@@ -1798,12 +1923,19 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LanguageDialog(request: LanguageRequest) {
         var query by remember(request) { mutableStateOf("") }
-        val languageNames = remember(request) {
-            languageOptions(request.languages, resources.configuration.locales[0])
+        val locale = resources.configuration.locales[0]
+        // The first-use picker spans the entire catalog, including more than a thousand languages.
+        val languageNames = if (request.languages === ModelCatalog.languages) {
+            if (setupLanguages == null) LaunchedEffect(locale) {
+                setupLanguages = withContext(Dispatchers.Default) { languageOptions(ModelCatalog.languages, locale) }
+            }
+            setupLanguages
+        } else remember(request) {
+            languageOptions(request.languages, locale)
         }
         val languages = remember(languageNames, query) {
             val key = query.searchKey()
-            languageNames.filter { key in it.aliases }
+            languageNames.orEmpty().filter { key in it.aliases }.sortedBy { it.code != key }
         }
         val pick: (String?) -> Unit = { language ->
             if (languageRequest === request) {
@@ -1816,9 +1948,11 @@ class MainActivity : ComponentActivity() {
             icon = { SpeakIcon(R.drawable.ic_language, 24.dp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(query, { query = it.take(80) }, singleLine = true,
+                    OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true,
                         leadingIcon = { SpeakIcon(R.drawable.ic_search) }, label = { Text(getString(R.string.search_languages)) })
                     LazyColumn(Modifier.heightIn(max = 360.dp), state = key(query) { rememberLazyListState() }) {
+                        if (languageNames == null) item { Text(getString(R.string.setup_languages_loading)) }
+                        else if (languages.isEmpty()) item { Text(getString(R.string.reader_settings_no_languages)) }
                         if (request.allowAutomatic) item {
                             TextButton(onClick = { pick(null) },
                                 modifier = Modifier.fillMaxWidth().semantics { selected = request.selected == null }) {
@@ -1828,7 +1962,7 @@ class MainActivity : ComponentActivity() {
                         }
                         items(languages, key = { it.code }) { (code, name) ->
                             TextButton(onClick = { pick(code) },
-                                modifier = Modifier.fillMaxWidth().semantics { selected = code == request.selected }) {
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { selected = code == request.selected }) {
                                 if (code == request.selected) IconLabel(name, R.drawable.ic_check, fontWeight = FontWeight.Bold)
                                 else Text(name)
                             }
@@ -1863,10 +1997,9 @@ class MainActivity : ComponentActivity() {
         label: String, @DrawableRes icon: Int, ready: Boolean,
         readyText: Int = R.string.allowed, missingText: Int = R.string.not_enabled,
     ) {
-        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            SpeakIcon(icon)
-            Text(label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        FlowRow(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            IconLabel(label, icon, fontWeight = FontWeight.Medium)
             Text(getString(if (ready) readyText else missingText), fontWeight = FontWeight.Medium,
                 color = if (ready) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -2015,8 +2148,7 @@ class MainActivity : ComponentActivity() {
         val languages: Set<String>, val selected: String?, val allowAutomatic: Boolean,
         val fromModelTrial: Boolean = false, val onPick: (String?) -> Unit,
     )
-    private class NextStep(val title: Int, val detail: Int, val action: Int, @param:DrawableRes val icon: Int, val run: () -> Unit)
-    private enum class Screen { WELCOME, DASHBOARD, MODELS, CLOUD, READER, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
+    private enum class Screen { WELCOME, WELCOME_READER, DASHBOARD, MODELS, CLOUD, READER, PERMISSIONS, PRACTICE, APPEARANCE, PLACEMENT, DEVELOPER_OPTIONS }
     private enum class ModelSort { SIZE, ERROR, SPEED }
 
     private sealed interface ModelTrialState {

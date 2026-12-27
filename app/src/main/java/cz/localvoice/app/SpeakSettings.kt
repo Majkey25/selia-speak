@@ -165,6 +165,18 @@ object SpeakSettings {
             }
         }
 
+    internal fun selectFirstModel(
+        context: Context, displayed: SpeakConfig, model: ModelSpec, language: String,
+    ): SpeakConfig = editStoredConfig(context, repairInvalid = true) { saved ->
+        require(model.role == ModelRole.ASR && language in model.languages)
+        val cloud = CloudSettings(context)
+        if (saved != displayed || saved.activeModelId != null || cloud.active(CloudTask.TRANSCRIPTION) != null ||
+            CloudTask.entries.any { cloud.metadata(it).unreadable }) {
+            throw DictationSettingsChangedException()
+        }
+        saved.withSpeechModel(model, language.takeIf { model.manualLanguage })
+    }
+
     internal fun useCatalogModelDirectly(
         context: Context, displayed: SpeakConfig, model: ModelSpec, language: String?,
     ): SpeakConfig = editStoredConfig(context) { saved ->

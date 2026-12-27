@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalContext
@@ -150,7 +153,13 @@ class DashboardInstrumentedTest {
     @Test fun practiceTextSurvivesNavigationAndClearsWithoutBeingSavedOnRecreation() {
         prepareTestMode(false)
         openDashboard()
-        ui.onNode(practiceAction()).assertDoesNotExist()
+        val ready = ui.onAllNodesWithText(text(R.string.status_ready)).fetchSemanticsNodes().isNotEmpty()
+        if (ready) {
+            openPractice()
+            ui.onNodeWithText(text(R.string.practice_steps)).assertExists()
+            assertEmptyPractice()
+            goBack()
+        } else ui.onNode(practiceAction()).assertDoesNotExist()
         openDeveloperOptions()
         testModeSwitch().assertIsOff().performClick().assertIsOn()
         ui.activityRule.scenario.recreate()
@@ -159,8 +168,10 @@ class DashboardInstrumentedTest {
         val needsSetup = ui.onAllNodesWithText(text(R.string.open_practice)).fetchSemanticsNodes().isNotEmpty()
         openPractice()
         if (needsSetup) {
-            ui.onNode((hasText(text(R.string.choose_model)) or hasText(text(R.string.review_permissions)) or
-                hasText(text(R.string.resume_dictation)) or hasText(text(R.string.choose_detector)) or
+            ui.onNode((hasText(text(R.string.choose_model)) or hasText(text(R.string.allow_microphone)) or
+                hasText(text(R.string.open_app_settings)) or hasText(text(R.string.review_accessibility)) or
+                hasText(text(R.string.resume_dictation)) or
+                hasText(text(R.string.choose_detector)) or hasText(text(R.string.cloud_settings)) or
                 hasText(text(R.string.install_semantic))) and hasClickAction()).assertExists()
         }
         ui.onNodeWithText(text(R.string.clear_test_text)).assertIsNotEnabled()
@@ -188,6 +199,101 @@ class DashboardInstrumentedTest {
         ui.runOnIdle { UserSettings.setTestMode(activity, true) }
         openPractice()
         assertEmptyPractice()
+    }
+
+    @Test fun readAloudOpensWithoutChangingDictationOrAcceptingAccessAndReturnsToTheSameEntry() {
+        val context = ui.activity.applicationContext
+        val onboarded = UserSettings.isOnboardingDone(context)
+        val consent = UserSettings.accessibilityDisclosureAccepted(context)
+        val before = SpeakSettings.load(context)
+        val reader = ReaderSettings.load(context)
+        val action = text(if (onboarded) R.string.reader_settings_title else R.string.setup_reader_action)
+        val open = hasText(action) and hasClickAction()
+        ui.waitUntil(5_000) { ui.onAllNodes(open).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(open).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.reader_settings_switch)).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(text(R.string.allow_microphone)).assertDoesNotExist()
+        goBack()
+        ui.onNode(open).assertExists()
+        assertEquals(onboarded, UserSettings.isOnboardingDone(context))
+        assertEquals(consent, UserSettings.accessibilityDisclosureAccepted(context))
+        assertEquals(before, SpeakSettings.load(context))
+        assertEquals(reader, ReaderSettings.load(context))
+    }
+
+    @Test fun setupLanguageFiltersTheFirstModelWithoutDownloadingOrChangingSettings() {
+        val context = ui.activity.applicationContext
+        val before = SpeakSettings.load(context)
+        assumeTrue(before.activeModelId == null && CloudSettings(context).active(CloudTask.TRANSCRIPTION) == null)
+        openDashboard()
+        val picker = hasText(text(R.string.setup_language).substringBefore('%').trim(), substring = true) or
+            hasText(text(R.string.choose_language))
+        ui.onNode(picker and hasClickAction()).performScrollTo().performClick()
+        ui.onNode(hasSetTextAction()).performTextReplacement("cestina")
+        val display = context.resources.configuration.locales[0]
+        val language = Locale.forLanguageTag("cs").getDisplayName(display).replaceFirstChar { it.titlecase(display) }
+        val choose = hasText(language) and hasClickAction()
+        ui.waitUntil(15_000) { ui.onAllNodes(choose).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(choose).performScrollTo().performClick()
+        val selected = context.getString(R.string.setup_language, language)
+        ui.onNodeWithText(selected).performScrollTo().assertIsDisplayed()
+        ui.activityRule.scenario.recreate()
+        openDashboard()
+        ui.onNodeWithText(selected).performScrollTo().assertIsDisplayed()
+        val installed = ModelCatalog.asrModels.filter(ModelRepository(context)::isInstalled).map { it.id }.toSet()
+        val model = checkNotNull(starterModel("cs", installed, Long.MAX_VALUE))
+        ui.onNodeWithText(model.name).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(text(R.string.choose_model)).performScrollTo().performClick()
+        ui.onNode(choose).performScrollTo().assertIsDisplayed()
+        ui.activityRule.scenario.recreate()
+        ui.onNode(choose).performScrollTo().assertIsDisplayed()
+        assertEquals(before, SpeakSettings.load(context))
+    }
+
+    @Test fun firstModelCanResumeAndNeedsExplicitSelectionBeforeDictationIsReady() {
+        val model = checkNotNull(starterModel("cs", emptySet(), 4_000_000_000L))
+        val display = ui.activity.resources.configuration.locales[0]
+        val language = Locale.forLanguageTag("cs").getDisplayName(display).replaceFirstChar { it.titlecase(display) }
+        var progress by mutableStateOf<ModelDownloads.Progress?>(null)
+        var installed by mutableStateOf(false)
+        var config by mutableStateOf(SpeakConfig())
+        val partial = model.totalBytes / 2
+        val before = SpeakSettings.load(ui.activity)
+        val processing = text(R.string.processing_local)
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                SpeakTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        val state = dictationReadiness(config, if (installed) setOf(model.id) else emptySet(),
+                            emptyMap(), microphoneGranted = true, accessGranted = true, connected = true)
+                        DictationStatus(state, processing)
+                        if (state.step == DictationStep.MODEL) FirstSpeechModel(
+                            language, model, installed, progress, partial, null, enabled = true,
+                            formatSize = { "$it B" },
+                            onLanguage = { error("Language should be locked during transfer") },
+                            onDownload = { progress = ModelDownloads.Progress(partial, it.totalBytes) },
+                            onCancel = { progress = null },
+                            onSelect = { config = SpeakConfig(activeModelId = it.id, language = "cs", enabled = true) },
+                            onBrowse = { error("No catalog needed for first use") },
+                        )
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText(ui.activity.getString(R.string.setup_progress, 2)).assertExists()
+        ui.onNodeWithText(model.name).performScrollTo().assertIsDisplayed()
+        val resume = ui.onNodeWithText(text(R.string.resume_download))
+        resume.performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithText(ui.activity.getString(R.string.setup_language, language)).assertIsNotEnabled()
+        ui.onNodeWithText(text(R.string.cancel_download)).performScrollTo().performClick()
+        resume.performScrollTo().performClick()
+        ui.runOnIdle { installed = true; progress = null }
+        ui.onNodeWithText(text(R.string.status_ready)).assertDoesNotExist()
+        ui.onNodeWithText(text(R.string.setup_installed)).assertExists()
+        ui.onNodeWithText(text(R.string.setup_use_model)).performScrollTo().performClick()
+        ui.onNodeWithText(text(R.string.status_ready)).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(text(R.string.processing_local)).assertExists()
+        assertEquals(before, SpeakSettings.load(ui.activity))
     }
 
     @Test fun downloadFailureWhileStoppedStillShowsRequiredSpaceAfterRecreation() {
@@ -2418,7 +2524,7 @@ class DashboardInstrumentedTest {
     @Test fun tryingAnInstalledModelDoesNotChangeDictationSettings() {
         prepareTestMode(false)
         openDashboard()
-        ui.onNode(practiceAction()).assertDoesNotExist()
+        ui.onNodeWithText(text(R.string.open_practice)).assertDoesNotExist()
         val before = SpeakSettings.load(ui.activity)
         val repository = ModelRepository(ui.activity)
         val arguments = InstrumentationRegistry.getArguments()
@@ -2667,6 +2773,12 @@ class DashboardInstrumentedTest {
             openDashboard()
             ui.onNode(hasText(text(R.string.permissions)) and hasClickAction()).performScrollTo().performClick()
             ui.onNode(hasText(text(R.string.floating_microphone)) and hasText(text(R.string.allowed))).assertDoesNotExist()
+            if (ui.activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                val microphoneAction = if (UserSettings.microphoneDenials(ui.activity) >= 2 &&
+                    !ui.activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+                ) R.string.open_app_settings else R.string.allow_microphone
+                ui.onNode(hasText(text(microphoneAction)) and hasClickAction()).performScrollTo().assertIsEnabled()
+            }
             // Android settings can list the service as on while it is unbound; that state names its recovery.
             val service = ComponentName(ui.activity, VoiceAccessibilityService::class.java)
             val enabled = Settings.Secure.getString(ui.activity.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
@@ -2708,6 +2820,9 @@ class DashboardInstrumentedTest {
     }
 
     private fun expandAdvanced() {
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText(text(R.string.appearance_title)).fetchSemanticsNodes().isNotEmpty()
+        }
         if (ui.onAllNodesWithText(text(R.string.hide_advanced)).fetchSemanticsNodes().isEmpty()) {
             ui.onNodeWithText(text(R.string.advanced_settings)).performScrollTo().performClick()
         }
@@ -2747,6 +2862,7 @@ class DashboardInstrumentedTest {
     private fun openPractice() = ui.onNode(practiceAction()).performScrollTo().performClick()
 
     private fun assertEmptyPractice() {
+        ui.waitUntil(5_000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         ui.onNode(hasSetTextAction()).assert(
             SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")),
         )

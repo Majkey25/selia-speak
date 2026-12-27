@@ -3,6 +3,10 @@
 [GitHub releases](https://github.com/Majkey25/selia-speak/releases) include a
 signed APK, checksum and release notes.
 
+## DictaTap 1.2.0 - 2026-12-27
+
+- Choose reading aloud or dictation during setup. You can try reading without microphone access. Language selection now carries over to the list of speech models.
+
 ## DictaTap 1.1.1 - 2026-12-26
 
 - Selia Speak is now DictaTap. Look for DictaTap in the launcher and Android accessibility settings.

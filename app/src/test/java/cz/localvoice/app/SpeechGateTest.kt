@@ -28,6 +28,27 @@ private fun FloatArray.fillTone(start: Int, endExclusive: Int, amplitude: Float)
 class SpeechGateTest {
     private val gate = SpeechGate()
 
+    @Test fun shortFinalFramesUseTheirActualDuration() = runBlocking<Unit> {
+        val rate = 16_000
+        for (count in listOf(2_240, 2_242, 2_496, 2_559, 2_560)) {
+            val samples = FloatArray(1_600) + tone(count, 0.1f)
+            val bounds = gate.findSpeechRange(samples, rate)
+            var remaining: FloatArray? = samples
+            suspend fun nextChunk(): FloatArray? = remaining.also { remaining = null }
+            if (count < 2_560) {
+                assertNull(bounds, "Accepted $count samples")
+                assertFailsWith<IllegalArgumentException> { gate.readLanguagePrefix(rate) { nextChunk() } }
+            } else {
+                assertTrue(bounds != null)
+                assertContentEquals(samples, gate.readLanguagePrefix(rate) { nextChunk() })
+            }
+        }
+        // 155 ms at 22,050 Hz needs 3,418 samples, partway through the eighth frame.
+        val odd = SpeechGate(minimumSpeechMs = 155)
+        assertNull(odd.findSpeechRange(tone(3_417, 0.1f), 22_050))
+        assertTrue(odd.findSpeechRange(tone(3_418, 0.1f), 22_050) != null)
+    }
+
     @Test fun capturedSpeechRangeMatchesTheOrdinaryGateAndStopsOnCancellation() = runBlocking<Unit> {
         val samples = FloatArray(24_001).apply { fillTone(3_200, 19_200, 0.02f) }
         assertEquals(gate.speechRange(samples, AudioCapture.SAMPLE_RATE), gate.findCapturedSpeechRange(samples))

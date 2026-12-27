@@ -25,8 +25,8 @@ android {
         minSdk = 28
         targetSdk = 36
         // Keep version codes increasing across preview and stable channels.
-        versionCode = 145
-        versionName = "1.1.1"
+        versionCode = 146
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a")
