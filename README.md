@@ -16,8 +16,8 @@ per-minute fee.
 any language supported by your installed model, regardless of the interface
 language. Optional cloud transcription and cleanup are both off by default.
 
-> **Version 1.1.1** renames Selia Speak to DictaTap. Install the update over
-> your current app to keep your downloaded models, voices and settings.
+> **Version 1.2.0** separates reading aloud from dictation during setup.
+> Your downloaded models, voices and settings stay in place.
 > [What changed](CHANGELOG.md)
 
 <p align="center">
