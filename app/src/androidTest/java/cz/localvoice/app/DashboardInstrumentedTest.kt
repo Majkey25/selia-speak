@@ -2769,6 +2769,12 @@ class DashboardInstrumentedTest {
             openDashboard()
             ui.onNode(hasText(text(R.string.permissions)) and hasClickAction()).performScrollTo().performClick()
             ui.onNode(hasText(text(R.string.floating_microphone)) and hasText(text(R.string.allowed))).assertDoesNotExist()
+            if (ui.activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                val microphoneAction = if (UserSettings.microphoneDenials(ui.activity) >= 2 &&
+                    !ui.activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+                ) R.string.open_app_settings else R.string.allow_microphone
+                ui.onNode(hasText(text(microphoneAction)) and hasClickAction()).performScrollTo().assertIsEnabled()
+            }
             // Android settings can list the service as on while it is unbound; that state names its recovery.
             val service = ComponentName(ui.activity, VoiceAccessibilityService::class.java)
             val enabled = Settings.Secure.getString(ui.activity.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)

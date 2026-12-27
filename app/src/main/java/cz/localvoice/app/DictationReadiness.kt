@@ -81,5 +81,8 @@ private fun compatibleStarters(language: String, totalRamBytes: Long) = ModelCat
     language in it.languages && (it.minRamBytes == null || it.minRamBytes <= totalRamBytes)
 }
 
-internal fun measuredStarter(language: String, totalRamBytes: Long): ModelSpec? =
-    recommendedSpeechModel(compatibleStarters(language, totalRamBytes), language)?.let(ModelCatalog::byId)
+internal fun measuredStarter(language: String, totalRamBytes: Long): ModelSpec? {
+    val compatible = compatibleStarters(language, totalRamBytes)
+    return recommendedSpeechModel(compatible, language)?.let(ModelCatalog::byId)
+        ?: compatible.singleOrNull { model -> model.benchmarks.any { it.language == language } }
+}

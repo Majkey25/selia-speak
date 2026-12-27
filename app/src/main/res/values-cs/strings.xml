@@ -211,7 +211,8 @@
     <string name="discard_download">Odstranit staženou část</string>
     <string name="library_read_error">Nepodařilo se načíst nainstalované modely.</string>
     <string name="retry_library">Zkusit znovu</string>
-    <string name="measured_alternative">Nejnižší naměřená chybovost pro tento jazyk · %1$s (%2$s)</string>
+    <string name="starter_unmeasured">Pro tento model a jazyk chybí zveřejněné údaje o chybovosti.</string>
+    <string name="measured_alternative">Otestováno pro tento jazyk · %1$s (%2$s)</string>
     <string name="route_language_unsupported">Vybraný detektor tento jazyk nerozpozná. Odeberte přiřazení nebo vyberte jiný detektor.</string>
     <string name="route_model_missing">Nainstalujte tento model pro přepis nebo odeberte přiřazení.</string>
     <string name="action_for_subject">%1$s, %2$s</string>

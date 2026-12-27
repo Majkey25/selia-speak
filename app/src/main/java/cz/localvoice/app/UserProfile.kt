@@ -38,6 +38,13 @@ object UserSettings {
     private const val LEGACY_OVERLAY_X = "overlay_x"
     private const val LEGACY_OVERLAY_Y = "overlay_y"
     private const val TEST_MODE = "developer_test_mode"
+    private const val MICROPHONE_DENIALS = "microphone_denials"
+
+    internal fun microphoneDenials(context: Context): Int = preferences(context).getInt(MICROPHONE_DENIALS, 0)
+
+    internal fun saveMicrophoneDenials(context: Context, count: Int) {
+        preferences(context).edit().putInt(MICROPHONE_DENIALS, count).apply()
+    }
     private val styles = setOf(CASUAL, BALANCED, PROFESSIONAL, CUSTOM, VERBATIM)
     private val supportedLanguageTags = listOf("en-US", "cs-CZ", "de-DE", "fr-FR", "es-ES")
     private val supportedLanguages = supportedLanguageTags.map { Locale.forLanguageTag(it).language }.toSet()

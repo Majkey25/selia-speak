@@ -211,7 +211,8 @@
     <string name="discard_download">Discard download</string>
     <string name="library_read_error">Could not read the installed models.</string>
     <string name="retry_library">Check again</string>
-    <string name="measured_alternative">Lowest measured error for this language · %1$s (%2$s)</string>
+    <string name="starter_unmeasured">No published error rate for this model in this language.</string>
+    <string name="measured_alternative">Tested in this language · %1$s (%2$s)</string>
     <string name="route_language_unsupported">The selected detector cannot identify this language. Remove this route or choose another detector.</string>
     <string name="route_model_missing">Install this speech model or remove this route.</string>
     <string name="action_for_subject">%1$s, %2$s</string>

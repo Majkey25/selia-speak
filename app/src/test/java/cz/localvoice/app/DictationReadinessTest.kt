@@ -22,6 +22,9 @@ class DictationReadinessTest {
         assertNull(starterModel("not-a-language", emptySet(), memory))
         assertEquals(ModelCatalog.ORUKEET_MODEL_ID, measuredStarter("cs", memory)?.id)
         assertNull(measuredStarter("not-a-language", memory))
+        for (language in listOf("de", "fr", "es")) {
+            assertEquals(ModelCatalog.PARAKEET_V3_MODEL_ID, measuredStarter(language, 8_000_000_000L)?.id)
+        }
     }
 
     @Test fun accessRequiresBothConsentAndBindingAndNeverOverridesPause() {
