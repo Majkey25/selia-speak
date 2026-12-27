@@ -77,7 +77,7 @@ class SpeechGate(
         require(sampleRate > 0 && startInclusive >= 0 && endExclusive in 1..samples.size && startInclusive < endExclusive) {
             "Invalid audio"
         }
-        val frames = SpeechFrames(samplesPerFrame(sampleRate), startSample = startInclusive)
+        val frames = SpeechFrames(sampleRate, startSample = startInclusive)
         frames.accept(samples, endExclusive, checkpoint, startInclusive)
         frames.finishFrame()
         if (frames.speechStart < 0) return null
@@ -135,7 +135,7 @@ class SpeechGate(
         require(sampleRate > 0) { "Invalid sample rate" }
         val chunks = ArrayDeque<FloatArray>()
         val frameSize = samplesPerFrame(sampleRate)
-        val frames = SpeechFrames(frameSize, watchQuiet = recoverQuietPrefix != null)
+        val frames = SpeechFrames(sampleRate, watchQuiet = recoverQuietPrefix != null)
         val padding = paddingSamples(sampleRate)
         val previewLead = sampleRate * 2L
         // A quiet opening can precede the onset used to choose a language.
@@ -221,7 +221,7 @@ class SpeechGate(
     ): FloatArray? {
         require(sampleRate > 0 && windowSamples > 0) { "Invalid routing window" }
         val window = FloatArray(windowSamples)
-        val frames = SpeechFrames(samplesPerFrame(sampleRate))
+        val frames = SpeechFrames(sampleRate)
         var copied = 0
         var chunk = prefix
         val padding = paddingSamples(sampleRate)
@@ -244,7 +244,7 @@ class SpeechGate(
     ) {
         private val frameSize = samplesPerFrame(sampleRate)
         private val pauseSamples = sampleRate * LANGUAGE_PAUSE_MS / 1_000
-        private val frames = SpeechFrames(frameSize)
+        private val frames = SpeechFrames(sampleRate)
         private val frame = FloatArray(frameSize)
         private var samplesRead = 0
         private var paused = false
@@ -307,7 +307,7 @@ class SpeechGate(
         private val maximum = sampleRate * 6
         private val leadIn = paddingSamples(sampleRate, quietOnset = true) + requiredFrames * frameSize.toLong()
         private val chunks = ArrayDeque<FloatArray>()
-        private var frames = SpeechFrames(frameSize)
+        private var frames = SpeechFrames(sampleRate)
         private var size = 0
         private var bufferStart = 0
         private var consumed = 0
@@ -355,7 +355,7 @@ class SpeechGate(
                 if (offset == phrase.size) break
             }
             chunks.clear()
-            frames = SpeechFrames(frameSize)
+            frames = SpeechFrames(sampleRate)
             consumed += size
             size = 0
             bufferStart = 0
@@ -370,8 +370,10 @@ class SpeechGate(
     }
 
     private inner class SpeechFrames(
-        private val frameSize: Int, private val watchQuiet: Boolean = false, startSample: Int = 0,
+        sampleRate: Int, private val watchQuiet: Boolean = false, startSample: Int = 0,
     ) {
+        private val frameSize = samplesPerFrame(sampleRate)
+        private val minimumSamples = (sampleRate.toLong() * minimumSpeechMs + 999) / 1_000
         private var position = startSample
         private var frameSamples = 0
         private var sum = 0.0
@@ -411,6 +413,12 @@ class SpeechGate(
             }
         }
 
+        // The last frame can be short. Count only the samples actually captured.
+        private fun onset(frames: Int): Int {
+            val samples = (frames - 1) * frameSize + frameSamples
+            return if (samples >= minimumSamples) position - samples else -1
+        }
+
         fun finishFrame() {
             if (frameSamples == 0) return
             // Only the last 40 ms of an otherwise clear onset can use the lower threshold.
@@ -420,15 +428,13 @@ class SpeechGate(
             val rms = sqrt((energy / frameSamples - mean * mean).coerceAtLeast(0.0))
             if (watchQuiet && speechStart < 0 && quietSpeechStart < 0) {
                 quietRun = if (rms >= QUIET_SPEECH_RMS) quietRun + 1 else 0
-                if (quietRun >= requiredFrames) quietSpeechStart = position - frameSamples - (quietRun - 1) * frameSize
+                if (quietRun > 0) quietSpeechStart = onset(quietRun)
             }
             if (rms >= threshold) {
                 runFrames++
                 if (speechStart < 0) {
                     if (rms < minimumRms) quietOnset = true
-                    if (runFrames >= requiredFrames) {
-                        speechStart = position - frameSamples - (runFrames - 1) * frameSize
-                    }
+                    speechStart = onset(runFrames)
                 }
                 if (speechStart >= 0) lastActiveEnd = position
             } else {
