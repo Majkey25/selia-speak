@@ -762,7 +762,8 @@ class MainActivity : ComponentActivity() {
                 val displayed = config
                 persist { SpeakSettings.selectFirstModel(this, displayed, selected, requireNotNull(code)) }
             },
-            onBrowse = { openModels(starterLanguage = code) },
+            // A suggested device language is not a request to filter the entire catalog.
+            onBrowse = { openModels(starterLanguage = setupLanguage) },
         )
         if (code != null && model != null) {
             if (model.benchmarks.none { it.language == code }) {
