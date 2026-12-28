@@ -45,11 +45,13 @@ internal class PocketTokenizer(data: ByteArray, private val english: Boolean) {
             symbols += text.substring(cursor, end)
             cursor = end
         }
-        while (symbols.size > 1) {
+        fun candidate(index: Int) = pieces[symbols[index] + symbols[index + 1]]
+        val pairs = MutableList(symbols.lastIndex) { candidate(it) }
+        while (pairs.isNotEmpty()) {
             var best = -1
             var score = Float.NEGATIVE_INFINITY
-            for (i in 0 until symbols.lastIndex) {
-                val pair = pieces[symbols[i] + symbols[i + 1]] ?: continue
+            for (i in pairs.indices) {
+                val pair = pairs[i] ?: continue
                 if (pair.score > score) {
                     score = pair.score
                     best = i
@@ -57,6 +59,10 @@ internal class PocketTokenizer(data: ByteArray, private val english: Boolean) {
             }
             if (best < 0) break
             symbols[best] = symbols[best] + symbols.removeAt(best + 1)
+            // Only the two neighbors can form new pairs with the merged symbol.
+            pairs.removeAt(best)
+            if (best > 0) pairs[best - 1] = candidate(best - 1)
+            if (best < pairs.size) pairs[best] = candidate(best)
         }
         val ids = mutableListOf<Int>()
         for (symbol in symbols) {
