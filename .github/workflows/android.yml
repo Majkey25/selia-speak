@@ -7,6 +7,17 @@ on:
 permissions:
   contents: read
 
+# Supersede only earlier checks of the same PR or unprotected development branch.
+# Release pushes, tags and manual retries keep their own runs.
+concurrency:
+  group: >-
+    android-${{ github.run_attempt == '1' &&
+      (github.event_name == 'pull_request' ||
+       (!github.ref_protected && (startsWith(github.ref, 'refs/heads/feat/') ||
+         startsWith(github.ref, 'refs/heads/perf/') || startsWith(github.ref, 'refs/heads/improve/') ||
+         startsWith(github.ref, 'refs/heads/fix/')))) && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   python-types:
     runs-on: ubuntu-latest
