@@ -479,7 +479,8 @@ object SpeakSettings {
             val detectorLanguages = ModelCatalog.byId(config.detectorModelId)?.languages.orEmpty()
             throw MissingLanguageRouteException(detectedLanguage?.takeIf { it in detectorLanguages }, routedId, fallback?.id)
         }
-        check(isInstalled(active)) { "The selected language model is not installed" }
+        // A failed preview verification may have invalidated the model before final decoding.
+        if (!isInstalled(active)) throw ModelIntegrityException()
         return RecognitionChoice(active, config.language)
     }
 
