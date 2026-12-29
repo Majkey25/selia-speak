@@ -80,7 +80,7 @@ internal class ScreenReader(
         service.windows.firstOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
 
     private fun open() {
-        if (!available() || job?.isCompleted == false || ReaderPlayback.busy) return
+        if (!available() || job?.isActive == true) return
         targetId = targetWindow()?.id
         if (targetId == null) toast(R.string.reader_unavailable) else select(Mode.MENU)
     }
@@ -125,7 +125,8 @@ internal class ScreenReader(
                         check(config.language in it.languages && config.speaker in it.speakers.indices)
                     }
                 }
-                if (pack?.isImported == true && (!available() || targetWindow()?.id != window.id)) return@launch
+                check(ReaderPlayback.awaitIdle())
+                if (!available() || targetWindow()?.id != window.id) return@launch
                 // API 35 requires foreground status for audio focus when another app is on screen.
                 if (Build.VERSION.SDK_INT >= 35) startPlaybackNotification()
                 try {
@@ -177,10 +178,16 @@ internal class ScreenReader(
         timeout = null
         targetId = null
         job?.cancel()
+        job = null
         controls.show(if (hide) Mode.HIDDEN else Mode.IDLE)
     }
 
     fun resize() {
+        if (controls.mode == Mode.PLAYING && available() && targetWindow()?.id == targetId) {
+            controls.show(Mode.HIDDEN)
+            if (!controls.show(Mode.PLAYING)) cancel()
+            return
+        }
         dismiss(hide = true)
         refresh()
     }

@@ -125,6 +125,9 @@ class PocketStoreTest {
             "2.5 percent" to "two point five percent",
             "It rose 2.5." to "It rose two point five.",
             "12,000,000 users" to "twelve million users",
+            "150,000,000" to "one hundred fifty million",
+            "1,200,000,000" to "one billion two hundred million",
+            "2,003,000,007" to "two billion three million seven",
             "Rooms 1, 2" to "Rooms one, two",
         )) assertEquals(spoken, pocketNumbers(written, "en"))
     }

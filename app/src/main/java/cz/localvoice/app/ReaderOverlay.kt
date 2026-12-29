@@ -52,6 +52,7 @@ internal class ReaderOverlay(
             size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT,
         )
+        if (next == Mode.PLAYING) params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         val content = when (next) {
             Mode.MENU -> menu()
             Mode.PICK -> picker()

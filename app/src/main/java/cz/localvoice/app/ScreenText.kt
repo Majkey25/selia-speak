@@ -165,6 +165,7 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
             (tap != null || label.length > LOCATED_TEXT_MIN_CHARS || '\n' in label || node.isScrollable)
         if (!located || locationRequests >= MAX_LOCATION_REQUESTS) return label.limit(MAX_UNLOCATED_CHARS)
 
+        val visible = java.util.BitSet()
         var first = -1
         var last = -1
         var tapped = -1
@@ -194,6 +195,10 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                 val box = boxes[i] as? RectF ?: continue
                 if (box.isEmpty || !block.clip.containsCenterOf(box)) continue
                 val index = offset + i
+                visible.set(index)
+                // Providers may supply a box for only one half of a supplementary character.
+                if (label[index].isLowSurrogate() && index > 0 && label[index - 1].isHighSurrogate()) visible.set(index - 1)
+                if (label[index].isHighSurrogate() && index + 1 < label.length && label[index + 1].isLowSurrogate()) visible.set(index + 1)
                 if (first < 0) first = index
                 last = index
                 if (tap == null || tapped >= 0) continue
@@ -217,12 +222,24 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
         if (tap != null) {
             from = if (tapped >= 0) tapped else nearest
             if (from < 0) return null
-            while (from > first && !label[from - 1].isWhitespace()) from--
+            while (from > first && visible[from - 1] && !label[from - 1].isWhitespace()) from--
         }
         var to = last + 1
         if (from > 0 && label[from].isLowSurrogate() && label[from - 1].isHighSurrogate()) from--
         if (to < label.length && label[to - 1].isHighSurrogate() && label[to].isLowSurrogate()) to++
-        return label.substring(from, to)
+        if (visible.nextClearBit(from) >= to) return label.substring(from, to)
+        // A horizontally scrolled block can hide words between two visible lines.
+        // Preserve separators even when the provider gives whitespace no box.
+        return buildString {
+            var gap = false
+            for (i in from until to) {
+                if (visible[i] || label[i].isWhitespace()) {
+                    if (gap) append(' ')
+                    append(label[i])
+                    gap = false
+                } else gap = true
+            }
+        }
     }
 }
 

@@ -267,6 +267,18 @@ class ScreenTextTest {
         }
     }
 
+    @Test fun hiddenLineEndingsAreNotReadBetweenVisibleWords() {
+        val text = "one hidden\ntwo hidden"
+        val positions = boxes(text, 0, 0, perLine = 11)
+        fun content() = window(node(text, 0, 0, 3 * CHAR_WIDTH, 2 * LINE_HEIGHT) {
+            isScrollable = true
+        }.laidOut(positions))
+        assertEquals("one\ntwo", read(content()))
+        for (i in positions.indices) if (i % 11 >= 3) positions[i] = null
+        assertEquals("one\ntwo", read(content(), Point(CHAR_WIDTH, 10)))
+        assertEquals("two", read(content(), Point(CHAR_WIDTH, LINE_HEIGHT + 10)))
+    }
+
     @Test fun aTextWithNoVisibleCharacterIsNotRead() {
         // Only the padding above the first line is on screen.
         val root = window(

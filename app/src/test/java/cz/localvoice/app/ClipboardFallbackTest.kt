@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import java.time.Duration
 import kotlin.test.assertEquals
@@ -50,6 +51,13 @@ class ClipboardFallbackTest {
             clipboard.setPrimaryClip(ClipData.newPlainText("existing", "untouched"))
             service.offerCopy("edited", "uncorrected")
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val outside = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, -100f, -100f, 0)
+            try {
+                dialog.dispatchTouchEvent(outside)
+            } finally {
+                outside.recycle()
+            }
+            assertTrue(dialog.isShowing)
             restrictions.deny = true
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
             looper.idle()

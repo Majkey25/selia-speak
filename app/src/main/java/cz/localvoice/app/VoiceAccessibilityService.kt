@@ -2815,6 +2815,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         state = value
         if (previous != value) reader?.refresh()
         if (!::bubble.isInitialized) return
+        bubble.keepScreenOn = value == State.LISTENING
         // A release can only finish the action that was pressed. Hold to dictate spans Ready and Listening.
         if (value != previous && value != State.LISTENING) bubbleDrag.cancelGesture()
         // A short tick confirms that the microphone started or stopped.
@@ -2882,6 +2883,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 }
             }
             .create()
+        dialog.setCanceledOnTouchOutside(false)
         copyDialog = dialog
         dialog.setOnDismissListener {
             if (copyDialog === dialog) {

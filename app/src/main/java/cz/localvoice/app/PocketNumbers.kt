@@ -32,12 +32,14 @@ private fun csDay(day: Int): String = when {
     else -> "třicátého prvního"
 }
 
-// Three groups that start with three digits are usually a phone number, which is read digit by digit.
-private fun joinGroups(grouped: String, millions: (Int) -> String): String {
+// Three space-separated triples are usually a Czech phone number.
+private fun joinCzechGroups(grouped: String): String {
     val number = grouped.filter(Char::isDigit)
     if (number.length !in 7..8) return number
     val rest = number.takeLast(6).toInt()
-    return millions(number.dropLast(6).toInt()) + if (rest == 0) "" else " $rest"
+    val count = number.dropLast(6).toInt()
+    val millions = if (count == 1) "milion" else if (count < 5) "$count miliony" else "$count milionů"
+    return millions + if (rest == 0) "" else " $rest"
 }
 
 private fun expandCzech(text: String): String {
@@ -45,9 +47,7 @@ private fun expandCzech(text: String): String {
         val month = match.groupValues.drop(2).firstNotNullOfOrNull(String::toIntOrNull)?.let { csMonths[it - 1] + " " }.orEmpty()
         "${csDay(match.groupValues[1].toInt())} $month"
     }.trimEnd()
-    val joined = csGrouped.replace(dated) { match ->
-        joinGroups(match.value) { if (it == 1) "milion" else if (it < 5) "$it miliony" else "$it milionů" }
-    }
+    val joined = csGrouped.replace(dated) { joinCzechGroups(it.value) }
     return csDecimal.replace(joined) { match ->
         val (whole, fraction) = match.destructured
         when (val value = whole.toInt()) {
@@ -59,8 +59,16 @@ private fun expandCzech(text: String): String {
     }.replace(percent, " procent")
 }
 
+private val scales = listOf("", " thousand", " million", " billion", " trillion")
+
 private fun expandEnglish(text: String): String {
-    val joined = enGrouped.replace(text) { match -> joinGroups(match.value) { "$it million" } }
+    val joined = enGrouped.replace(text) { match ->
+        val groups = match.value.split(',')
+        if (groups.size > scales.size) return@replace match.value.replace(",", "")
+        groups.mapIndexedNotNull { i, group ->
+            group.toInt().takeIf { it != 0 }?.let { "$it" + scales[groups.lastIndex - i] }
+        }.joinToString(" ")
+    }
     return enDecimal.replace(joined, "$1 point $2").replace(percent, " percent")
 }
 
