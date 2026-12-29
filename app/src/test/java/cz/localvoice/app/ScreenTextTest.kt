@@ -287,6 +287,13 @@ class ScreenTextTest {
         assertEquals("now", read(root))
     }
 
+    @Test fun aCollapsedSuffixIsNotSpoken() {
+        val text = "visible hidden"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in 7 until text.length) positions[i]?.apply { right = left }
+        assertEquals("visible", read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
     @Test fun zeroWidthAccentsStayAttachedToTheirVisibleLetters() {
         val text = "re\u0301sume\u0301s"
         val positions = boxes(text, 0, 0, perLine = text.length)

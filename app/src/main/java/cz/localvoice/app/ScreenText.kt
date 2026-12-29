@@ -195,7 +195,8 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                 val index = offset + i
                 if (!block.clip.containsCenterOf(box)) continue
                 // A combining mark can share the previous glyph without adding any width.
-                if (box.isEmpty && !(box.width() == 0f && box.height() > 0f && index > 0 && visible[index - 1])) continue
+                if (box.isEmpty && !(box.width() == 0f && box.height() > 0f && index > 0 &&
+                        visible[index - 1] && label[index].isCombiningMark())) continue
                 visible.set(index)
                 // Providers may supply a box for only one half of a supplementary character.
                 if (label[index].isLowSurrogate() && index > 0 && label[index - 1].isHighSurrogate()) visible.set(index - 1)
@@ -259,7 +260,12 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
     }
 }
 
-private fun Char.isWordPart(): Boolean = isDigit() || category == CharCategory.NON_SPACING_MARK ||
+private fun Char.isCombiningMark(): Boolean = when (category) {
+    CharCategory.NON_SPACING_MARK, CharCategory.COMBINING_SPACING_MARK, CharCategory.ENCLOSING_MARK -> true
+    else -> false
+}
+
+private fun Char.isWordPart(): Boolean = isDigit() || isCombiningMark() ||
     (isLetter() && Character.UnicodeScript.of(code) == Character.UnicodeScript.LATIN)
 
 private fun isProtected(node: AccessibilityNodeInfo): Boolean {

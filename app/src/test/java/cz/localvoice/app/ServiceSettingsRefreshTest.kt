@@ -811,9 +811,7 @@ class ServiceSettingsRefreshTest {
     @Test
     fun failedOrukeetPreparationStopsCaptureAndAllowsRetryAfterTheRecorderReleases() {
         val model = requireNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
-        // Only startup's installed-size check runs. The ready marker disappears before verification.
-        val ready = markInstalled(model)
-        val stamp = ready.readText(Charsets.US_ASCII)
+        markInstalled(model)
         SpeakSettings.save(context, SpeakConfig(activeModelId = model.id, enabled = true))
         UserSettings.acceptAccessibilityDisclosure(context)
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
@@ -857,21 +855,26 @@ class ServiceSettingsRefreshTest {
         try {
             AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
             val mic = requireNotNull(bubble(service))
-            // Hold the shared recognition slot until the recorder starts. Otherwise verification
-            // can race ahead and start hashing the entire sparse model before the marker is gone.
-            val recognition = DictationRecognition(context).nativeWork
-            assertTrue(recognition.tryLock())
-            try {
-                assertTrue(mic.performClick())
-                awaitMain { mic.contentDescription == context.getString(R.string.dictation_finish) }
-                assertTrue(readStarted.await(5, TimeUnit.SECONDS))
-                assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
-                assertTrue(ready.delete())
-                allowSpeech.countDown()
-                assertTrue(readerDraining.await(5, TimeUnit.SECONDS))
-            } finally {
-                recognition.unlock()
+            // Fail verification after recording starts, without racing the installed-size check
+            // or hashing the entire sparse model. Keep the retry in preparation until teardown.
+            val firstVerification = AtomicBoolean(true)
+            check(ModelRepository.observeVerificationForTest == null)
+            ModelRepository.observeVerificationForTest = { spec, _ ->
+                if (spec == model) {
+                    if (firstVerification.getAndSet(false)) {
+                        check(readerDraining.await(5, TimeUnit.SECONDS))
+                    } else {
+                        check(allowRetryExit.await(5, TimeUnit.SECONDS))
+                    }
+                    throw ModelIntegrityException()
+                }
             }
+            assertTrue(mic.performClick())
+            awaitMain { mic.contentDescription == context.getString(R.string.dictation_finish) }
+            assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
+            allowSpeech.countDown()
+            assertTrue(readerDraining.await(5, TimeUnit.SECONDS))
 
             val failure = context.getString(R.string.dictation_model_invalid)
             awaitMain { ShadowToast.getTextOfLatestToast() == failure }
@@ -879,7 +882,6 @@ class ServiceSettingsRefreshTest {
             assertEquals(context.getString(R.string.dictation_start), mic.contentDescription)
             assertEquals("Keep my draft", target.root?.text)
 
-            ready.writeText(stamp, Charsets.US_ASCII)
             assertTrue(mic.performClick())
             assertEquals(context.getString(R.string.dictation_processing), ShadowToast.getTextOfLatestToast())
             allowReaderExit.countDown()
@@ -892,6 +894,7 @@ class ServiceSettingsRefreshTest {
             assertTrue(retryReading.await(5, TimeUnit.SECONDS))
             assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
         } finally {
+            ModelRepository.observeVerificationForTest = null
             allowSpeech.countDown()
             allowReaderExit.countDown()
             allowRetryExit.countDown()
