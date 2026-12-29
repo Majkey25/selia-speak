@@ -212,7 +212,7 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                         // Only a virama (Unicode combining class 9) joins the next consonant.
                         val virama = previous.isCombiningMark() && android.icu.lang.UCharacter.getCombiningClass(previous.code) == 9
                         val pair = visible[index - 1] && (virama ||
-                            previous == 'f' && char in "fil" || previous == 'ل' && char in "اآأإ")
+                            previous == 'f' && char in "fil" || label.formsLamAlef(index, visible))
                         val triple = index >= 2 && visible[index - 2] && label[index - 2] == 'f' &&
                             previous == 'f' && char in "il"
                         if (!pair && !triple) continue
@@ -283,6 +283,14 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
             }
         }
     }
+}
+
+private fun String.formsLamAlef(index: Int, visible: java.util.BitSet): Boolean {
+    if (this[index] !in "اآأإ") return false
+    // Vowel marks can sit between the two letters of the same visible glyph.
+    var base = index - 1
+    while (base > 0 && visible[base] && this[base].isCombiningMark()) base--
+    return visible[base] && this[base] == 'ل'
 }
 
 private fun Char.isCombiningMark(): Boolean = when (category) {

@@ -321,6 +321,8 @@ class ScreenTextTest {
             "श्री गणेश" to listOf(1, 2, 3, 7),
             "प्रेम" to listOf(1, 2, 3),
             "أهلاً بك" to listOf(3, 4),
+            "أهلًا" to listOf(3, 4),
+            "لَا" to listOf(1, 2),
             "de\u00adfi\u00adni\u00adtion" to listOf(2, 4, 5, 8),
             "Schiff\u00adfahrt" to listOf(5, 6),
         )) {
