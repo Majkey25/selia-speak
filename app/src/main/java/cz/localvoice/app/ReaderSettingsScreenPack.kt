@@ -76,6 +76,7 @@ internal fun ReaderPackCard(
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 LocalVoices.remove(context, pack)
+                if (transfers.packId == pack.id) transfers.clearFailure()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

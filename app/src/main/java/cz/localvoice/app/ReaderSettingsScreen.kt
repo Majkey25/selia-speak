@@ -82,7 +82,9 @@ internal fun ReaderSettingsScreen(transfers: ReaderTransfers, onAccess: () -> Un
         }
     }
     LaunchedEffect(revision, transfers.revision) {
+        library = null
         config = ReaderSettings.load(context)
+        if (transfers.consumeImport(config.packId)) filter = null
         imports = withContext(Dispatchers.IO) {
             try {
                 PocketStore(context).list()

@@ -44,6 +44,8 @@ internal class ScreenReader(
     private val power = service.getSystemService(PowerManager::class.java)
     private var targetId: Int? = null
     private var job: Job? = null
+    private var scanning = false
+    private var notificationOwner: Job? = null
     private var timeout: Job? = null
     private var closed = false
     private val stopAction = service.packageName + ".STOP_READING"
@@ -101,6 +103,7 @@ internal class ScreenReader(
         val bounds = Rect().also(window::getBoundsInScreen)
         if (!controls.show(Mode.PLAYING)) return cancel()
         val blocked = excluded()
+        scanning = true
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val text = runInterruptible(Dispatchers.IO) {
@@ -115,6 +118,7 @@ internal class ScreenReader(
                     }
                 }
                 ensureActive()
+                scanning = false
                 if (!available() || targetWindow()?.id != window.id) return@launch
                 if (text.isBlank()) return@launch toast(R.string.reader_unavailable)
                 val pack = config.packId?.let { id ->
@@ -128,12 +132,18 @@ internal class ScreenReader(
                 check(ReaderPlayback.awaitIdle())
                 if (!available() || targetWindow()?.id != window.id) return@launch
                 // API 35 requires foreground status for audio focus when another app is on screen.
-                if (Build.VERSION.SDK_INT >= 35) startPlaybackNotification()
+                if (Build.VERSION.SDK_INT >= 35) {
+                    startPlaybackNotification()
+                    notificationOwner = coroutineContext[Job]
+                }
                 try {
                     ReaderPlayback.speak(service, text, config.language, config.nativeVoice, pack,
                         config.speaker, config.speed)
                 } finally {
-                    if (Build.VERSION.SDK_INT >= 35) service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                    if (Build.VERSION.SDK_INT >= 35 && notificationOwner === coroutineContext[Job]) {
+                        notificationOwner = null
+                        service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -183,7 +193,7 @@ internal class ScreenReader(
     }
 
     fun resize() {
-        if (controls.mode == Mode.PLAYING && available() && targetWindow()?.id == targetId) {
+        if (!scanning && controls.mode == Mode.PLAYING && available() && targetWindow()?.id == targetId) {
             controls.show(Mode.HIDDEN)
             if (!controls.show(Mode.PLAYING)) cancel()
             return

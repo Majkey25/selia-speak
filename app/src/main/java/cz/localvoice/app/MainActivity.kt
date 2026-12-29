@@ -208,6 +208,7 @@ class MainActivity : ComponentActivity() {
             if (!settingsBusy && !refreshingCloud && downloads.pendingCleanupModels.isNotEmpty()) {
                 LaunchedEffect(downloads.pendingCleanupModels) {
                     lifecycle.withStarted {
+                        if (refreshingCloud || settingsBusy) return@withStarted
                         downloads.takeCleanupModels().firstOrNull { shouldPrepareCleanup(it) }
                             ?.let(::prepareCleanupModel)
                     }
@@ -327,7 +328,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun returnToDashboard() {
-        if (screen == Screen.READER || screen == Screen.WELCOME_READER) readerTransfers.cancel()
+        if (screen == Screen.READER || screen == Screen.WELCOME_READER) {
+            readerTransfers.cancel()
+            readerTransfers.clearFailure()
+        }
         if (screen == Screen.CLOUD) refreshCloudProfiles()
         screen = if (screen == Screen.WELCOME_READER) Screen.WELCOME else Screen.DASHBOARD
     }
@@ -338,11 +342,15 @@ class MainActivity : ComponentActivity() {
         // Keep open editors mounted while checking whether the previous processing label is still valid.
         refreshingCloud = true
         cloudRead = lifecycleScope.launch {
+            val wasCloudCleanup = cloudEntries[CloudTask.CLEANUP]?.active == true
             cloudEntries = withContext(Dispatchers.IO) {
                 val store = CloudSettings(this@MainActivity)
                 CloudTask.entries.associateWith(store::metadata)
             }
             refreshingCloud = false
+            if (wasCloudCleanup) ModelCatalog.semanticModels.firstOrNull {
+                it.id in installedIds && shouldPrepareCleanup(it)
+            }?.let(::prepareCleanupModel)
         }
     }
 
@@ -384,7 +392,7 @@ class MainActivity : ComponentActivity() {
             var reloadSettings = false
             try {
                 config = withContext(Dispatchers.IO) { save() }
-                if (prepare != null && shouldPrepareCleanup(prepare)) prepareCleanupModel(prepare)
+                if (prepare != null) prepareCleanupModel(prepare)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -547,7 +555,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shouldPrepareCleanup(model: ModelSpec): Boolean =
-        config.semanticEnabled && config.semanticModelId == model.id && !refreshingCloud &&
+        config.semanticEnabled && config.semanticModelId == model.id &&
             cloudEntries[CloudTask.CLEANUP]?.let { !it.active && !it.unreadable } == true
 
     // The first GPU initialization compiles kernels into the model cache. Gemma 4 E2B took about 60 s on
@@ -562,15 +570,18 @@ class MainActivity : ComponentActivity() {
                 // that cannot share memory with this model can be open in split screen.
                 while (true) {
                     lifecycle.withStarted {}
+                    cloudRead?.join()
                     val seen = NativeModelGate.version
                     var blocked = false
                     val finished = SemanticEngine.processWork.withLock {
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
+                        if (refreshingCloud) return@withLock false
                         if (!shouldPrepareCleanup(model)) return@withLock true
                         val lease = repository.acquireVerified(model)
                         failed = lease == null
                         lease?.use {
                             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
+                            if (refreshingCloud) return@withLock false
                             if (!shouldPrepareCleanup(model)) return@withLock true
                             if (!NativeModelGate.tryReserveCleanup(model, totalRamBytes)) {
                                 blocked = true
@@ -936,7 +947,7 @@ class MainActivity : ComponentActivity() {
         SettingSwitch(R.string.enable_semantic,
             if (installed == null && !config.semanticEnabled) R.string.semantic_install_first else R.string.semantic_resource_help,
             R.drawable.ic_edit, config.semanticEnabled, installed != null || config.semanticEnabled) {
-            persist { SpeakSettings.setTextCleanupEnabled(this, it) }
+            persist(prepare = if (it) installed else null) { SpeakSettings.setTextCleanupEnabled(this, it) }
         }
         if (config.semanticEnabled && installed != null) {
             val speechIds = if (config.routingEnabled) {
@@ -1263,7 +1274,7 @@ class MainActivity : ComponentActivity() {
 
         var displayed by remember { mutableStateOf<SpeakConfig?>(null) }
         val title = getString(R.string.bilingual_recording)
-        Secondary(title, R.drawable.ic_language, !settingsBusy) { displayed = config }
+        Secondary(title, R.drawable.ic_language, !settingsBusy && !refreshingCloud) { displayed = config }
         displayed?.let { confirmed ->
             AlertDialog(
                 onDismissRequest = { displayed = null },
@@ -1274,7 +1285,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.verticalScroll(rememberScrollState()))
                 },
                 confirmButton = {
-                    TextButton(enabled = !settingsBusy, onClick = {
+                    TextButton(enabled = !settingsBusy && !refreshingCloud, onClick = {
                         displayed = null
                         if (installed) persist { SpeakSettings.useOrukeetForCzechAndEnglish(this@MainActivity, confirmed) }
                         else openModels(speechQuery = model.name)
@@ -1296,7 +1307,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else Text(getString(R.string.choose_model_first))
-        if (!refreshingCloud && cloudEntries[CloudTask.TRANSCRIPTION]?.let { !it.active && !it.unreadable } == true) {
+        if (cloudEntries[CloudTask.TRANSCRIPTION]?.let { !it.active && !it.unreadable } == true) {
             BilingualDictationSetup()
         }
         val liveHelp = when {

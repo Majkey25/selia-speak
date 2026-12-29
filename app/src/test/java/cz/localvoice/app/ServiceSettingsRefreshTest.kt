@@ -857,13 +857,21 @@ class ServiceSettingsRefreshTest {
         try {
             AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
             val mic = requireNotNull(bubble(service))
-            assertTrue(mic.performClick())
-            awaitMain { mic.contentDescription == context.getString(R.string.dictation_finish) }
-            assertTrue(readStarted.await(5, TimeUnit.SECONDS))
-            assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
-            assertTrue(ready.delete())
-            allowSpeech.countDown()
-            assertTrue(readerDraining.await(5, TimeUnit.SECONDS))
+            // Hold the shared recognition slot until the recorder starts. Otherwise verification
+            // can race ahead and start hashing the entire sparse model before the marker is gone.
+            val recognition = DictationRecognition(context).nativeWork
+            assertTrue(recognition.tryLock())
+            try {
+                assertTrue(mic.performClick())
+                awaitMain { mic.contentDescription == context.getString(R.string.dictation_finish) }
+                assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+                assertEquals(context.getString(R.string.dictation_finish), mic.contentDescription)
+                assertTrue(ready.delete())
+                allowSpeech.countDown()
+                assertTrue(readerDraining.await(5, TimeUnit.SECONDS))
+            } finally {
+                recognition.unlock()
+            }
 
             val failure = context.getString(R.string.dictation_model_invalid)
             awaitMain { ShadowToast.getTextOfLatestToast() == failure }

@@ -21,7 +21,7 @@ private val csDate = Regex("""(?<![\d.])$DAY\.(?:$GAP?$MONTH\.$GAP?(?=\d{4}(?!\d
 private val csGrouped = Regex("""(?<![\d,.])(?<!\d$GAP)[1-9]\d{0,2}(?:$GAP\d{3})+(?!\d)""")
 private val enGrouped = Regex("""(?<![\d,.])[1-9]\d{0,2}(?:,\d{3})+(?!\d)""")
 private val csDecimal = Regex("""(?<![\d,.])(\d{1,6}),(\d{1,3})(?!\d|,\d)""")
-private val enDecimal = Regex("""(?<![\d,.])(\d{1,6})\.(\d{1,6})(?!\d|\.\d)""")
+private val enDecimal = Regex("""(?<![\d,.])([1-9]\d{0,2}(?:,\d{3})+|\d{1,6})\.(\d{1,6})(?!\d|\.\d)""")
 private val percent = Regex("""(?<=\d)$GAP?%""")
 
 private fun csDay(day: Int): String = when {
@@ -62,14 +62,14 @@ private fun expandCzech(text: String): String {
 private val scales = listOf("", " thousand", " million", " billion", " trillion")
 
 private fun expandEnglish(text: String): String {
-    val joined = enGrouped.replace(text) { match ->
+    val decimals = enDecimal.replace(text.replace(percent, " percent"), "$1 point $2")
+    return enGrouped.replace(decimals) { match ->
         val groups = match.value.split(',')
         if (groups.size > scales.size) return@replace match.value.replace(",", "")
         groups.mapIndexedNotNull { i, group ->
             group.toInt().takeIf { it != 0 }?.let { "$it" + scales[groups.lastIndex - i] }
         }.joinToString(" ")
     }
-    return enDecimal.replace(joined, "$1 point $2").replace(percent, " percent")
 }
 
 internal fun pocketNumbers(source: String, tag: String): String {

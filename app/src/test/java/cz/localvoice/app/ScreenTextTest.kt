@@ -279,6 +279,21 @@ class ScreenTextTest {
         assertEquals("two", read(content(), Point(CHAR_WIDTH, LINE_HEIGHT + 10)))
     }
 
+    @Test fun onlyCompleteWordsSurviveHorizontalClipping() {
+        val text = "repay now payment"
+        val root = window(node(text, 2 * CHAR_WIDTH, 0, 13 * CHAR_WIDTH, LINE_HEIGHT) {
+            isScrollable = true
+        }.laidOut(boxes(text, 0, 0, perLine = text.length)))
+        assertEquals("now", read(root))
+    }
+
+    @Test fun zeroWidthAccentsStayAttachedToTheirVisibleLetters() {
+        val text = "re\u0301sume\u0301s"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in text.indices) if (text[i] == '\u0301') positions[i]?.apply { right = left }
+        assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
     @Test fun aTextWithNoVisibleCharacterIsNotRead() {
         // Only the padding above the first line is on screen.
         val root = window(

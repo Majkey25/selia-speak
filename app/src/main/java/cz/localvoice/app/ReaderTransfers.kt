@@ -32,8 +32,19 @@ internal class ReaderTransfers : ViewModel() {
         private set
     var revision by mutableIntStateOf(0)
         private set
+    private var importedId: String? = null
 
     fun cancel() = job?.cancel()
+
+    fun clearFailure() {
+        failure = null
+    }
+
+    fun consumeImport(selectedId: String?): Boolean {
+        val selected = importedId != null && importedId == selectedId
+        importedId = null
+        return selected
+    }
 
     fun install(context: Context, pack: LocalVoicePack, speaker: Int, expected: ReaderConfig) {
         val app = context.applicationContext
@@ -52,7 +63,8 @@ internal class ReaderTransfers : ViewModel() {
             val pack = app.contentResolver.importPocket(PocketStore(app), uri, language)
             currentCoroutineContext().ensureActive()
             val tag = language.takeIf { it in pack.languages } ?: pack.languages.first()
-            ReaderSettings.selectLocal(app, expected, pack.id, tag, 0)
+            val saved = ReaderSettings.selectLocal(app, expected, pack.id, tag, 0)
+            if (saved.packId == pack.id && saved.language == tag) importedId = pack.id
         }
     }
 

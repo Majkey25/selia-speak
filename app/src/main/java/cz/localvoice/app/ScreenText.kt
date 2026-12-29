@@ -191,10 +191,11 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                 break
             }
             for (i in 0 until length) {
-                // Apps give no box, or an empty one, to a character that is scrolled away.
                 val box = boxes[i] as? RectF ?: continue
-                if (box.isEmpty || !block.clip.containsCenterOf(box)) continue
                 val index = offset + i
+                if (!block.clip.containsCenterOf(box)) continue
+                // A combining mark can share the previous glyph without adding any width.
+                if (box.isEmpty && !(box.width() == 0f && box.height() > 0f && index > 0 && visible[index - 1])) continue
                 visible.set(index)
                 // Providers may supply a box for only one half of a supplementary character.
                 if (label[index].isLowSurrogate() && index > 0 && label[index - 1].isHighSurrogate()) visible.set(index - 1)
@@ -227,6 +228,21 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
         var to = last + 1
         if (from > 0 && label[from].isLowSurrogate() && label[from - 1].isHighSurrogate()) from--
         if (to < label.length && label[to - 1].isHighSurrogate() && label[to].isLowSurrogate()) to++
+        // Do not speak a different word when the viewport clips part of a Latin word or number.
+        // Scripts such as Chinese can be read one visible character at a time.
+        var index = from
+        while (index < to) {
+            if (!label[index].isWordPart()) {
+                index++
+                continue
+            }
+            val start = index
+            while (index < to && label[index].isWordPart()) index++
+            if ((start == from && from > 0 && label[from - 1].isWordPart()) ||
+                (index == to && to < label.length && label[to].isWordPart()) ||
+                visible.nextClearBit(start) < index
+            ) visible.clear(start, index)
+        }
         if (visible.nextClearBit(from) >= to) return label.substring(from, to)
         // A horizontally scrolled block can hide words between two visible lines.
         // Preserve separators even when the provider gives whitespace no box.
@@ -242,6 +258,9 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
         }
     }
 }
+
+private fun Char.isWordPart(): Boolean = isDigit() || category == CharCategory.NON_SPACING_MARK ||
+    (isLetter() && Character.UnicodeScript.of(code) == Character.UnicodeScript.LATIN)
 
 private fun isProtected(node: AccessibilityNodeInfo): Boolean {
     if (node.isPassword) return true
