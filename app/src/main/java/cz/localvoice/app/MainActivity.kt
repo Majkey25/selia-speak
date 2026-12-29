@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
     private val cloudListener: (CloudTask) -> Unit = { runOnUiThread { refreshCloudProfiles() } }
     private var message by mutableStateOf<String?>(null)
     private val downloads by viewModels<ModelDownloads>()
+    private val readerTransfers by viewModels<ReaderTransfers>()
     private var preparingCleanupIds by mutableStateOf<Set<String>>(emptySet())
     private var libraryJob: Job? = null
     private var browserRole by mutableStateOf(ModelRole.ASR)
@@ -156,6 +157,7 @@ class MainActivity : ComponentActivity() {
     private var showDisclosure by mutableStateOf(false)
     private var languageRequest by mutableStateOf<LanguageRequest?>(null)
     private var catalogSearch by mutableStateOf<ModelSearch?>(null)
+    private val catalogLanguages = mutableMapOf<ModelRole, List<LanguageOption>>()
     private var setupLanguage by mutableStateOf<String?>(null)
     private var setupLanguages by mutableStateOf<List<LanguageOption>?>(null)
     private var totalRamBytes = 0L
@@ -203,10 +205,11 @@ class MainActivity : ComponentActivity() {
         getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         totalRamBytes = memory.totalMem
         setContent {
-            if (!settingsBusy && downloads.pendingCleanupModels.isNotEmpty()) {
+            if (!settingsBusy && !refreshingCloud && downloads.pendingCleanupModels.isNotEmpty()) {
                 LaunchedEffect(downloads.pendingCleanupModels) {
                     lifecycle.withStarted {
-                        downloads.takeCleanupModels().firstOrNull { it.id == config.semanticModelId }
+                        if (refreshingCloud || settingsBusy) return@withStarted
+                        downloads.takeCleanupModels().firstOrNull { shouldPrepareCleanup(it) }
                             ?.let(::prepareCleanupModel)
                     }
                 }
@@ -232,7 +235,7 @@ class MainActivity : ComponentActivity() {
                     Screen.DASHBOARD -> dashboardState.SaveableStateProvider(Screen.DASHBOARD.name) { Dashboard() }
                     Screen.MODELS -> ModelBrowser()
                     Screen.READER, Screen.WELCOME_READER -> Page(getString(R.string.reader_settings_title), R.drawable.ic_read_aloud, back = true) {
-                        ReaderSettingsScreen(onAccess = ::reviewAccessibility, accessReady = floatingReady())
+                        ReaderSettingsScreen(readerTransfers, onAccess = ::reviewAccessibility, accessReady = floatingReady())
                     }
                     Screen.CLOUD -> Page(getString(R.string.cloud_settings), R.drawable.ic_cloud, back = true) {
                         CloudSettingsScreen(cloudRevision, ::openUrl)
@@ -325,6 +328,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun returnToDashboard() {
+        if (screen == Screen.READER || screen == Screen.WELCOME_READER) {
+            readerTransfers.cancel()
+            readerTransfers.clearFailure()
+        }
         if (screen == Screen.CLOUD) refreshCloudProfiles()
         screen = if (screen == Screen.WELCOME_READER) Screen.WELCOME else Screen.DASHBOARD
     }
@@ -335,11 +342,15 @@ class MainActivity : ComponentActivity() {
         // Keep open editors mounted while checking whether the previous processing label is still valid.
         refreshingCloud = true
         cloudRead = lifecycleScope.launch {
+            val wasCloudCleanup = cloudEntries[CloudTask.CLEANUP]?.active == true
             cloudEntries = withContext(Dispatchers.IO) {
                 val store = CloudSettings(this@MainActivity)
                 CloudTask.entries.associateWith(store::metadata)
             }
             refreshingCloud = false
+            if (wasCloudCleanup) ModelCatalog.semanticModels.firstOrNull {
+                it.id in installedIds && shouldPrepareCleanup(it)
+            }?.let(::prepareCleanupModel)
         }
     }
 
@@ -373,7 +384,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun persist(save: () -> SpeakConfig) {
+    private fun persist(prepare: ModelSpec? = null, save: () -> SpeakConfig) {
         if (settingsBusy) return
         settingsBusy = true
         message = null
@@ -381,6 +392,7 @@ class MainActivity : ComponentActivity() {
             var reloadSettings = false
             try {
                 config = withContext(Dispatchers.IO) { save() }
+                if (prepare != null) prepareCleanupModel(prepare)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -412,7 +424,7 @@ class MainActivity : ComponentActivity() {
 
     private fun chooseModel(model: ModelSpec, direct: Boolean = false, starterLanguage: String? = null) {
         val displayed = config
-        fun select(language: String?) = persist {
+        fun select(language: String?) = persist(prepare = model.takeIf { it.role == ModelRole.SEMANTIC }) {
             if (direct) SpeakSettings.useCatalogModelDirectly(this, displayed, model, language)
             else SpeakSettings.selectCatalogModel(this, model, language)
         }
@@ -424,7 +436,6 @@ class MainActivity : ComponentActivity() {
             languageRequest = LanguageRequest(model.languages, null, false, onPick = ::select)
         } else {
             select(null)
-            if (model.role == ModelRole.SEMANTIC) prepareCleanupModel(model)
         }
     }
 
@@ -543,6 +554,10 @@ class MainActivity : ComponentActivity() {
         } ?: getString(R.string.download_error, model.name)
     }
 
+    private fun shouldPrepareCleanup(model: ModelSpec): Boolean =
+        config.semanticEnabled && config.semanticModelId == model.id &&
+            cloudEntries[CloudTask.CLEANUP]?.let { !it.active && !it.unreadable } == true
+
     // The first GPU initialization compiles kernels into the model cache. Gemma 4 E2B took about 60 s on
     // the Huawei, later starts about 6 s. Doing it here keeps that wait out of the first dictation.
     private fun prepareCleanupModel(model: ModelSpec) {
@@ -555,14 +570,19 @@ class MainActivity : ComponentActivity() {
                 // that cannot share memory with this model can be open in split screen.
                 while (true) {
                     lifecycle.withStarted {}
+                    cloudRead?.join()
                     val seen = NativeModelGate.version
                     var blocked = false
                     val finished = SemanticEngine.processWork.withLock {
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
+                        if (refreshingCloud) return@withLock false
+                        if (!shouldPrepareCleanup(model)) return@withLock true
                         val lease = repository.acquireVerified(model)
                         failed = lease == null
                         lease?.use {
                             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@withLock false
+                            if (refreshingCloud) return@withLock false
+                            if (!shouldPrepareCleanup(model)) return@withLock true
                             if (!NativeModelGate.tryReserveCleanup(model, totalRamBytes)) {
                                 blocked = true
                                 return@withLock false
@@ -927,7 +947,7 @@ class MainActivity : ComponentActivity() {
         SettingSwitch(R.string.enable_semantic,
             if (installed == null && !config.semanticEnabled) R.string.semantic_install_first else R.string.semantic_resource_help,
             R.drawable.ic_edit, config.semanticEnabled, installed != null || config.semanticEnabled) {
-            persist { SpeakSettings.setTextCleanupEnabled(this, it) }
+            persist(prepare = if (it) installed else null) { SpeakSettings.setTextCleanupEnabled(this, it) }
         }
         if (config.semanticEnabled && installed != null) {
             val speechIds = if (config.routingEnabled) {
@@ -1254,7 +1274,7 @@ class MainActivity : ComponentActivity() {
 
         var displayed by remember { mutableStateOf<SpeakConfig?>(null) }
         val title = getString(R.string.bilingual_recording)
-        Secondary(title, R.drawable.ic_language, !settingsBusy) { displayed = config }
+        Secondary(title, R.drawable.ic_language, !settingsBusy && !refreshingCloud) { displayed = config }
         displayed?.let { confirmed ->
             AlertDialog(
                 onDismissRequest = { displayed = null },
@@ -1265,7 +1285,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.verticalScroll(rememberScrollState()))
                 },
                 confirmButton = {
-                    TextButton(enabled = !settingsBusy, onClick = {
+                    TextButton(enabled = !settingsBusy && !refreshingCloud, onClick = {
                         displayed = null
                         if (installed) persist { SpeakSettings.useOrukeetForCzechAndEnglish(this@MainActivity, confirmed) }
                         else openModels(speechQuery = model.name)
@@ -1287,7 +1307,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else Text(getString(R.string.choose_model_first))
-        BilingualDictationSetup()
+        if (cloudEntries[CloudTask.TRANSCRIPTION]?.let { !it.active && !it.unreadable } == true) {
+            BilingualDictationSetup()
+        }
         val liveHelp = when {
             active == null || supportsLivePreview(active) -> R.string.live_preview_help
             config.routingEnabled -> R.string.live_preview_route_needed
@@ -1495,17 +1517,13 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
         val visible = when (effectiveSort) {
-            ModelSort.SIZE -> matching.sortedWith(compareBy<ModelSpec> { it.id != recommendedId }.thenBy(ModelSpec::totalBytes))
+            ModelSort.SIZE -> matching.sortedBy(ModelSpec::totalBytes)
             ModelSort.ERROR -> matching.sortedBy { ranking[it.id]?.errorRate ?: Double.POSITIVE_INFINITY }
             ModelSort.SPEED ->
                 matching.sortedBy { ranking[it.id]?.decodeSpeed?.secondsPer30Seconds ?: Double.POSITIVE_INFINITY }
         }
         if (showLanguageFilter) {
-            val available = remember(browserRole) {
-                ModelCatalog.models.filter { it.role == browserRole }
-                    .flatMap { it.languages + it.languageVariants }.toSet()
-            }
-            CatalogLanguageDialog(available, languages, onDismiss = { showLanguageFilter = false }) { selected ->
+            CatalogLanguageDialog(browserRole, languages, onDismiss = { showLanguageFilter = false }) { selected ->
                 languages = selected
                 showLanguageFilter = false
             }
@@ -1878,14 +1896,24 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun CatalogLanguageDialog(
-        available: Set<String>, current: Set<String>, onDismiss: () -> Unit, onApply: (Set<String>) -> Unit,
+        role: ModelRole, current: Set<String>, onDismiss: () -> Unit, onApply: (Set<String>) -> Unit,
     ) {
         var query by rememberSaveable { mutableStateOf("") }
         var selected by rememberSaveable(current) { mutableStateOf(current) }
-        val options = remember(available) { languageOptions(available, resources.configuration.locales[0]) }
+        var options by remember(role) { mutableStateOf(catalogLanguages[role]) }
+        if (options == null) LaunchedEffect(role) {
+            val locale = resources.configuration.locales[0]
+            val prepared = withContext(Dispatchers.Default) {
+                val codes = ModelCatalog.models.filter { it.role == role }
+                    .flatMap { it.languages + it.languageVariants }.toSet()
+                languageOptions(codes, locale)
+            }
+            catalogLanguages[role] = prepared
+            options = prepared
+        }
         val matching = remember(options, query) {
             val key = query.searchKey()
-            options.filter { key in it.aliases }
+            options.orEmpty().filter { key in it.aliases }
         }
         val resultsState = key(query) { rememberLazyListState() }
         AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.safeDrawingPadding().dialogEntrance(),
@@ -1902,6 +1930,8 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth()) { Text(getString(R.string.all_languages)) }
                         }
+                        if (options == null) item { Text(getString(R.string.setup_languages_loading)) }
+                        else if (matching.isEmpty()) item { Text(getString(R.string.reader_settings_no_languages)) }
                         items(matching, key = { it.code }) { (code, name) ->
                             val checked = code in selected
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox,

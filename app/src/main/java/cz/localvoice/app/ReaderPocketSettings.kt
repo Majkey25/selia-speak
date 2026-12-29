@@ -23,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,22 +33,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicReference
-import java.util.zip.ZipException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
-private suspend fun ContentResolver.importPocket(
+internal suspend fun ContentResolver.importPocket(
     store: PocketStore, uri: Uri, language: String,
 ): LocalVoicePack = coroutineScope {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
@@ -92,6 +88,7 @@ internal fun ReaderPocketSettings(
     language: String,
     config: ReaderConfig,
     idle: Boolean,
+    transfers: ReaderTransfers,
     onChange: (Boolean) -> Unit,
     onUpdate: () -> Unit,
     onSelect: (LocalVoicePack) -> Unit,
@@ -101,38 +98,18 @@ internal fun ReaderPocketSettings(
     val locale = LocalConfiguration.current.locales[0]
     val scope = rememberCoroutineScope()
     val store = remember(context) { PocketStore(context) }
-    val select by rememberUpdatedState(onSelect)
     var error by remember { mutableStateOf<Int?>(null) }
-    var importing by remember { mutableStateOf<Job?>(null) }
     var confirm by remember { mutableStateOf<LocalVoicePack?>(null) }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        onChange(true)
         error = null
-        importing = scope.launch {
-            try {
-                val pack = context.contentResolver.importPocket(store, uri, language)
-                select(pack)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = when (e) {
-                    is MissingPocketModel -> R.string.pocket_model_required
-                    is IllegalArgumentException, is ZipException, is EOFException -> R.string.pocket_invalid
-                    else -> R.string.pocket_inaccessible
-                }
-            } finally {
-                importing = null
-                onChange(false)
-                onUpdate()
-            }
-        }
+        transfers.importVoice(context, uri, language, config)
     }
 
     ReaderDetail(stringResource(R.string.pocket_help))
-    if (importing != null) {
+    if (transfers.busy && transfers.packId == null) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
-        TextButton(onClick = { importing?.cancel() }) { Text(stringResource(R.string.cancel)) }
+        TextButton(onClick = { transfers.cancel() }) { Text(stringResource(R.string.cancel)) }
     } else {
         OutlinedButton(
             onClick = {
@@ -146,7 +123,7 @@ internal fun ReaderPocketSettings(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.pocket_add)) }
     }
-    error?.let { ReaderWarning(stringResource(it)) }
+    (error ?: transfers.failure?.takeIf { transfers.packId == null })?.let { ReaderWarning(stringResource(it)) }
 
     for (pack in packs.filter { language in it.languages }) {
         val active = pack.id == config.packId && config.language == language

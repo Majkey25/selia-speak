@@ -158,7 +158,12 @@ object SpeakSettings {
     internal fun selectCatalogModel(context: Context, model: ModelSpec, language: String? = null): SpeakConfig =
         editStoredConfig(context, repairInvalid = true) { saved ->
             when (model.role) {
-                ModelRole.ASR -> saved.withSpeechModel(model, language ?: suggestedModelLanguage(model, saved.language))
+                ModelRole.ASR -> {
+                    val cloud = CloudSettings(context).metadata(CloudTask.TRANSCRIPTION)
+                    if (cloud.unreadable) throw DictationSettingsChangedException()
+                    val selected = saved.withSpeechModel(model, language ?: suggestedModelLanguage(model, saved.language))
+                    if (cloud.active) selected.copy(enabled = saved.enabled) else selected
+                }
                 ModelRole.LANGUAGE_DETECTOR -> saved.copy(detectorModelId = model.id)
                 ModelRole.SEMANTIC -> saved.copy(semanticEnabled = true, semanticModelId = model.id)
                 ModelRole.FORMATTER -> error("The formatter is enabled by installation")
@@ -253,7 +258,9 @@ object SpeakSettings {
     internal fun useOrukeetForCzechAndEnglish(context: Context, displayed: SpeakConfig): SpeakConfig =
         editStoredConfig(context) { saved ->
             val model = checkNotNull(ModelCatalog.byId(ModelCatalog.ORUKEET_MODEL_ID))
-            if (saved.activeModelId != displayed.activeModelId || saved.language != displayed.language ||
+            val cloud = CloudSettings(context).metadata(CloudTask.TRANSCRIPTION)
+            if (cloud.active || cloud.unreadable ||
+                saved.activeModelId != displayed.activeModelId || saved.language != displayed.language ||
                 saved.routingEnabled != displayed.routingEnabled || !ModelRepository(context).isInstalled(model)) {
                 throw DictationSettingsChangedException()
             }
@@ -472,7 +479,8 @@ object SpeakSettings {
             val detectorLanguages = ModelCatalog.byId(config.detectorModelId)?.languages.orEmpty()
             throw MissingLanguageRouteException(detectedLanguage?.takeIf { it in detectorLanguages }, routedId, fallback?.id)
         }
-        check(isInstalled(active)) { "The selected language model is not installed" }
+        // A failed preview verification may have invalidated the model before final decoding.
+        if (!isInstalled(active)) throw ModelIntegrityException()
         return RecognitionChoice(active, config.language)
     }
 

@@ -62,7 +62,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
+internal fun ReaderSettingsScreen(transfers: ReaderTransfers, onAccess: () -> Unit, accessReady: Boolean) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -72,7 +72,7 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     var imports by remember { mutableStateOf<List<LocalVoicePack>?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var pendingChoice by remember { mutableStateOf<ReaderConfig?>(null) }
-    val changing = pendingChoice != null
+    val changing = pendingChoice != null || transfers.busy
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -81,7 +81,10 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
             android = ReaderPlayback.voices(context)
         }
     }
-    LaunchedEffect(revision) {
+    LaunchedEffect(revision, transfers.revision) {
+        library = null
+        config = ReaderSettings.load(context)
+        if (transfers.consumeImport(config.packId)) filter = null
         imports = withContext(Dispatchers.IO) {
             try {
                 PocketStore(context).list()
@@ -157,12 +160,15 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
         ReaderPackCard(
             option, library?.get(option.id), !changing, tags, config,
             requiredByProfile = imports.orEmpty().any { it.requiredPackId == option.id },
+            transfers = transfers,
             onSelect = { tag, speaker -> selectLocal(option, tag, speaker) },
             onStart = { removing ->
                 // Removing the current voice must not switch filters and dispose its operation.
                 filter = current.code
-                pendingChoice = config
-                if (removing) clearRemovedVoice(option.id)
+                if (removing) {
+                    pendingChoice = config
+                    clearRemovedVoice(option.id)
+                }
             },
             onFinish = { pendingChoice = null; library = null; revision++ },
         )
@@ -175,6 +181,7 @@ internal fun ReaderSettingsScreen(onAccess: () -> Unit, accessReady: Boolean) {
     ReaderHeading(R.string.pocket_title)
     if (imports == null && library != null) ReaderWarning(stringResource(R.string.pocket_inaccessible))
     ReaderPocketSettings(imports.orEmpty(), current.code, config, !changing && imports != null,
+        transfers = transfers,
         onChange = { pendingChoice = if (it) config else null },
         onUpdate = { revision++ },
         onSelect = { option ->
@@ -304,6 +311,7 @@ private fun ReaderPreview(config: ReaderConfig, name: String, pack: LocalVoicePa
         }
         LaunchedEffect(config) {
             try {
+                check(ReaderPlayback.awaitIdle())
                 ReaderPlayback.speak(context, readerSample(config.language), config.language, config.nativeVoice,
                     pack, config.speaker, config.speed)
             } catch (e: CancellationException) {

@@ -187,7 +187,7 @@ internal class LocalVoiceStore(
                 val offset = if (status == HttpURLConnection.HTTP_PARTIAL) requested else 0L
                 if (status == HttpURLConnection.HTTP_PARTIAL &&
                     request.getHeaderField("Content-Range") != "bytes $offset-${file.size - 1}/${file.size}"
-                ) throw InvalidVoiceBody("Invalid voice download range")
+                ) throw IOException("Invalid voice download range")
                 receive(request, partial, existing, offset, file, onProgress) { job?.ensureActive() }
             } catch (error: InvalidVoiceBody) {
                 Files.deleteIfExists(partial.toPath())
@@ -208,7 +208,7 @@ internal class LocalVoiceStore(
         active: () -> Unit,
     ) {
         val length = request.contentLengthLong
-        if (length != -1L && length != file.size - offset) throw InvalidVoiceBody("Unexpected voice download size")
+        if (length != -1L && length != file.size - offset) throw IOException("Unexpected voice download size")
         var written = offset
         request.inputStream.use { input ->
             partial.componentOutput(existing, offset).buffered().use { output ->

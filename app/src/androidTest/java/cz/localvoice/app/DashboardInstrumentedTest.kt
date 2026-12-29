@@ -2459,7 +2459,9 @@ class DashboardInstrumentedTest {
         val locale = ui.activity.resources.configuration.locales[0]
         val english = Locale.ENGLISH.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
         ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages))).performTextReplacement(english)
-        ui.onNode(hasText(english) and hasClickAction() and !hasSetTextAction()).performScrollTo().performClick()
+        val englishOption = hasText(english) and hasClickAction() and !hasSetTextAction()
+        ui.waitUntil(15_000) { ui.onAllNodes(englishOption).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(englishOption).performScrollTo().performClick()
         ui.onNodeWithText(text(R.string.catalog_apply_languages)).performClick()
         val model = requireNotNull(ModelCatalog.byId("orukeet-v0-1-0-int8"))
         val result = model.benchmarks.single { it.language == "en" && it.sourceUrl.contains("/datasets/google/fleurs/") }
@@ -2484,6 +2486,9 @@ class DashboardInstrumentedTest {
         ui.onNodeWithText(text(R.string.all_languages)).performScrollTo().performClick()
         val locale = ui.activity.resources.configuration.locales[0]
         val search = ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages)))
+        search.performTextReplacement("no-such-language")
+        val noMatches = hasText(text(R.string.reader_settings_no_languages))
+        ui.waitUntil(15_000) { ui.onAllNodes(noMatches).fetchSemanticsNodes().isNotEmpty() }
         fun findLanguage(code: String): SemanticsNodeInteraction {
             val name = Locale.forLanguageTag(code).getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
             search.performTextReplacement(name)
@@ -2503,7 +2508,9 @@ class DashboardInstrumentedTest {
         ui.activityRule.scenario.recreate()
         val english = Locale.forLanguageTag("en").getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
         ui.onNode(hasSetTextAction() and hasText(text(R.string.search_languages))).assertTextContains(english)
-        ui.onNode(hasText(english) and hasClickAction() and !hasSetTextAction()).assertIsOff()
+        val englishOption = hasText(english) and hasClickAction() and !hasSetTextAction()
+        ui.waitUntil(15_000) { ui.onAllNodes(englishOption).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(englishOption).assertIsOff()
         ui.onNodeWithText(text(R.string.cancel)).performClick()
         results.assertExists()
         applied.assertExists()

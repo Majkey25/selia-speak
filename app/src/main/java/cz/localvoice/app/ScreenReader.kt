@@ -44,6 +44,7 @@ internal class ScreenReader(
     private val power = service.getSystemService(PowerManager::class.java)
     private var targetId: Int? = null
     private var job: Job? = null
+    private var scanning = false
     private var timeout: Job? = null
     private var closed = false
     private val stopAction = service.packageName + ".STOP_READING"
@@ -80,7 +81,7 @@ internal class ScreenReader(
         service.windows.firstOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
 
     private fun open() {
-        if (!available() || job?.isCompleted == false || ReaderPlayback.busy) return
+        if (!available() || job?.isActive == true) return
         targetId = targetWindow()?.id
         if (targetId == null) toast(R.string.reader_unavailable) else select(Mode.MENU)
     }
@@ -101,6 +102,7 @@ internal class ScreenReader(
         val bounds = Rect().also(window::getBoundsInScreen)
         if (!controls.show(Mode.PLAYING)) return cancel()
         val blocked = excluded()
+        scanning = true
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val text = runInterruptible(Dispatchers.IO) {
@@ -115,6 +117,7 @@ internal class ScreenReader(
                     }
                 }
                 ensureActive()
+                scanning = false
                 if (!available() || targetWindow()?.id != window.id) return@launch
                 if (text.isBlank()) return@launch toast(R.string.reader_unavailable)
                 val pack = config.packId?.let { id ->
@@ -125,14 +128,21 @@ internal class ScreenReader(
                         check(config.language in it.languages && config.speaker in it.speakers.indices)
                     }
                 }
-                if (pack?.isImported == true && (!available() || targetWindow()?.id != window.id)) return@launch
+                check(ReaderPlayback.awaitIdle())
+                if (!available() || targetWindow()?.id != window.id) return@launch
                 // API 35 requires foreground status for audio focus when another app is on screen.
-                if (Build.VERSION.SDK_INT >= 35) startPlaybackNotification()
+                if (Build.VERSION.SDK_INT >= 35) {
+                    startPlaybackNotification()
+                    notificationOwner = coroutineContext[Job]
+                }
                 try {
                     ReaderPlayback.speak(service, text, config.language, config.nativeVoice, pack,
                         config.speaker, config.speed)
                 } finally {
-                    if (Build.VERSION.SDK_INT >= 35) service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                    if (Build.VERSION.SDK_INT >= 35 && notificationOwner === coroutineContext[Job]) {
+                        notificationOwner = null
+                        service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -177,10 +187,16 @@ internal class ScreenReader(
         timeout = null
         targetId = null
         job?.cancel()
+        job = null
         controls.show(if (hide) Mode.HIDDEN else Mode.IDLE)
     }
 
     fun resize() {
+        if (!scanning && controls.mode == Mode.PLAYING && available() && targetWindow()?.id == targetId) {
+            controls.show(Mode.HIDDEN)
+            if (!controls.show(Mode.PLAYING)) cancel()
+            return
+        }
         dismiss(hide = true)
         refresh()
     }
@@ -198,5 +214,7 @@ internal class ScreenReader(
 
     companion object {
         private const val READING_NOTIFICATION = 514
+        // A voice change can replace the reader before the old playback finishes releasing.
+        private var notificationOwner: Job? = null
     }
 }

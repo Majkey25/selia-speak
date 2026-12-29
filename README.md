@@ -16,7 +16,7 @@ per-minute fee.
 any language supported by your installed model, regardless of the interface
 language. Optional cloud transcription and cleanup are both off by default.
 
-> **Version 1.2.1** uses less temporary memory to prepare Czech text for reading aloud.
+> **Version 1.2.2** improves language filtering, keeps voice downloads through screen changes and protects paused dictation and unsaved transcripts.
 > Your downloaded models, voices and settings stay in place.
 > [What changed](CHANGELOG.md)
 

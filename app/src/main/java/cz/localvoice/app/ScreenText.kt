@@ -165,6 +165,8 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
             (tap != null || label.length > LOCATED_TEXT_MIN_CHARS || '\n' in label || node.isScrollable)
         if (!located || locationRequests >= MAX_LOCATION_REQUESTS) return label.limit(MAX_UNLOCATED_CHARS)
 
+        val visible = java.util.BitSet()
+        var joinedEnd = -1
         var first = -1
         var last = -1
         var tapped = -1
@@ -190,10 +192,40 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                 break
             }
             for (i in 0 until length) {
-                // Apps give no box, or an empty one, to a character that is scrolled away.
                 val box = boxes[i] as? RectF ?: continue
-                if (box.isEmpty || !block.clip.containsCenterOf(box)) continue
                 val index = offset + i
+                if (!block.clip.containsCenterOf(box)) continue
+                // A font can give a whole cluster one box. Require a visible box after a run
+                // of zero-width letters unless the last letter completes a known ligature.
+                if (box.isEmpty) {
+                    if (box.width() != 0f || box.height() <= 0f || index == 0) continue
+                    if (!visible[index - 1] && joinedEnd != index) continue
+                    val char = label[index]
+                    val previous = label[index - 1]
+                    if (char.isCombiningMark() || char.category == CharCategory.FORMAT) {
+                        if (!visible[index - 1]) continue
+                    } else if (char.isLetter() && (previous.isLetter() || previous.isCombiningMark())) {
+                        joinedEnd = index + 1
+                        val next = label.getOrNull(joinedEnd)
+                        if (next != null && !next.isWhitespace() && !next.isCombiningMark() &&
+                            next.category != CharCategory.FORMAT) continue
+                        // Only a virama (Unicode combining class 9) joins the next consonant.
+                        val virama = previous.isCombiningMark() && android.icu.lang.UCharacter.getCombiningClass(previous.code) == 9
+                        val pair = visible[index - 1] && (virama ||
+                            previous == 'f' && char in "fil" || label.formsLamAlef(index, visible))
+                        val triple = index >= 2 && visible[index - 2] && label[index - 2] == 'f' &&
+                            previous == 'f' && char in "il"
+                        if (!pair && !triple) continue
+                        joinedEnd = index
+                    } else continue
+                }
+                if (joinedEnd == index) {
+                    visible.set(visible.previousSetBit(index - 1) + 1, index)
+                }
+                visible.set(index)
+                // Providers may supply a box for only one half of a supplementary character.
+                if (label[index].isLowSurrogate() && index > 0 && label[index - 1].isHighSurrogate()) visible.set(index - 1)
+                if (label[index].isHighSurrogate() && index + 1 < label.length && label[index + 1].isLowSurrogate()) visible.set(index + 1)
                 if (first < 0) first = index
                 last = index
                 if (tap == null || tapped >= 0) continue
@@ -217,14 +249,57 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
         if (tap != null) {
             from = if (tapped >= 0) tapped else nearest
             if (from < 0) return null
-            while (from > first && !label[from - 1].isWhitespace()) from--
+            while (from > first && visible[from - 1] && !label[from - 1].isWhitespace()) from--
         }
         var to = last + 1
         if (from > 0 && label[from].isLowSurrogate() && label[from - 1].isHighSurrogate()) from--
         if (to < label.length && label[to - 1].isHighSurrogate() && label[to].isLowSurrogate()) to++
-        return label.substring(from, to)
+        // Do not speak a different word when the viewport clips part of a Latin word or number.
+        // Scripts such as Chinese can be read one visible character at a time.
+        var index = from
+        while (index < to) {
+            if (!label[index].isWordPart()) {
+                index++
+                continue
+            }
+            val start = index
+            while (index < to && label[index].isWordPart()) index++
+            if ((start == from && from > 0 && label[from - 1].isWordPart()) ||
+                (index == to && to < label.length && label[to].isWordPart()) ||
+                visible.nextClearBit(start) < index
+            ) visible.clear(start, index)
+        }
+        if (visible.nextClearBit(from) >= to) return label.substring(from, to)
+        // A horizontally scrolled block can hide words between two visible lines.
+        // Preserve separators even when the provider gives whitespace no box.
+        return buildString {
+            var gap = false
+            for (i in from until to) {
+                if (visible[i] || label[i].isWhitespace()) {
+                    if (gap) append(' ')
+                    append(label[i])
+                    gap = false
+                } else gap = true
+            }
+        }
     }
 }
+
+private fun String.formsLamAlef(index: Int, visible: java.util.BitSet): Boolean {
+    if (this[index] !in "اآأإ") return false
+    // Vowel marks can sit between the two letters of the same visible glyph.
+    var base = index - 1
+    while (base > 0 && visible[base] && this[base].isCombiningMark()) base--
+    return visible[base] && this[base] == 'ل'
+}
+
+private fun Char.isCombiningMark(): Boolean = when (category) {
+    CharCategory.NON_SPACING_MARK, CharCategory.COMBINING_SPACING_MARK, CharCategory.ENCLOSING_MARK -> true
+    else -> false
+}
+
+private fun Char.isWordPart(): Boolean = isDigit() || isCombiningMark() ||
+    (isLetter() && Character.UnicodeScript.of(code) == Character.UnicodeScript.LATIN)
 
 private fun isProtected(node: AccessibilityNodeInfo): Boolean {
     if (node.isPassword) return true

@@ -23,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -38,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal enum class ReaderPackState { AVAILABLE, PARTIAL, INSTALLED, UNREADABLE }
@@ -47,6 +45,7 @@ internal enum class ReaderPackState { AVAILABLE, PARTIAL, INSTALLED, UNREADABLE 
 internal fun ReaderPackCard(
     pack: LocalVoicePack, state: ReaderPackState?, idle: Boolean, tags: List<String>, config: ReaderConfig,
     requiredByProfile: Boolean,
+    transfers: ReaderTransfers,
     onSelect: (String, Int) -> Unit, onStart: (removing: Boolean) -> Unit, onFinish: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -56,10 +55,8 @@ internal fun ReaderPackCard(
     val inUse = config.packId == pack.id
     val partial = state == ReaderPackState.PARTIAL
     val pocket = PocketCatalog.contains(pack)
-    val select by rememberUpdatedState(onSelect)
     var chosen by remember(pack.id) { mutableStateOf(0) }
     var job by remember { mutableStateOf<Job?>(null) }
-    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
@@ -72,22 +69,18 @@ internal fun ReaderPackCard(
         }
         onStart(removing)
         error = null
-        progress = if (removing) null else 0L to pack.bytes
+        if (!removing) {
+            transfers.install(context, pack, chosen, config)
+            return
+        }
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (removing) LocalVoices.remove(context, pack)
-                else {
-                    LocalVoices.install(context, pack) { current, total -> progress = current to total }
-                    ensureActive()
-                    if (pocket) select(tags.single(), chosen)
-                }
+                LocalVoices.remove(context, pack)
+                if (transfers.packId == pack.id) transfers.clearFailure()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: InsufficientModelStorage) {
-                error = resources.getString(R.string.download_storage_error, pack.name, (e.missingBytes + 999_999L) / 1_000_000L)
             } catch (_: Exception) {
-                error = if (removing) resources.getString(R.string.reader_settings_remove_error)
-                    else resources.getString(R.string.download_error, pack.name)
+                error = resources.getString(R.string.reader_settings_remove_error)
             } finally {
                 job = null
                 onFinish()
@@ -128,21 +121,21 @@ internal fun ReaderPackCard(
                 ReaderDetail(pack.languages.joinToString { readerLanguageName(it, locale) })
                 ReaderDetail(pack.speakers.joinToString())
             }
-            val download = progress
             when {
-                state == null || job != null && download == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                job != null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 state == ReaderPackState.UNREADABLE -> {
                     ReaderWarning(stringResource(R.string.reader_settings_storage_error))
                     TextButton(onClick = onFinish, enabled = idle) { PackAction(R.string.cloud_retry_read, pack.name) }
                 }
-                job != null && download != null -> {
-                    val (current, total) = download
+                transfers.busy && transfers.packId == pack.id -> {
+                    val (current, total) = transfers.progress ?: (0L to pack.bytes)
                     LinearProgressIndicator(progress = { (current.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth())
                     ReaderDetail(stringResource(R.string.download_progress, size(current), size(total)))
                     ReaderDetail(stringResource(R.string.reader_settings_keep_open))
-                    TextButton(onClick = { job?.cancel() }) { PackAction(R.string.cancel_download, pack.name) }
+                    TextButton(onClick = { transfers.cancel() }) { PackAction(R.string.cancel_download, pack.name) }
                 }
+                state == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 state == ReaderPackState.INSTALLED -> {
                     val selected = config.takeIf { inUse && it.language in tags && it.speaker in pack.speakers.indices }
                     var variant by remember(tags) { mutableStateOf(locale.toLanguageTag().takeIf { it in tags } ?: tags.first()) }
@@ -180,6 +173,9 @@ internal fun ReaderPackCard(
                 }
             }
             error?.let { ReaderWarning(it) }
+            if (transfers.packId == pack.id) transfers.failure?.let {
+                ReaderWarning(stringResource(it, pack.name, (transfers.missingBytes + 999_999L) / 1_000_000L))
+            }
         }
     }
     if (confirm) AlertDialog(

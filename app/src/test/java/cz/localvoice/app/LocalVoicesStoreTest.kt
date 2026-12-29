@@ -129,6 +129,26 @@ class LocalVoicesStoreTest {
     }
 
     @Test
+    fun invalidResumeHeadersKeepTheSavedPrefixForAnotherAttempt() = runBlocking<Unit> {
+        val store = store()
+        server.failAfter = 4_000
+        assertFailsWith<IOException> { store.install(pack) { _, _ -> } }
+        val partial = File(root, "test-voice/data/voices/!v/Mr serious.part")
+        server.failAfter = null
+        server.bodies["/second.bin"] = second.copyOf(9_000)
+        assertFailsWith<IOException> { store.install(pack) { _, _ -> } }
+        assertTrue(second.copyOf(4_000).contentEquals(partial.readBytes()))
+        server.honorRange = false
+        assertFailsWith<IOException> { store.install(pack) { _, _ -> } }
+        assertTrue(second.copyOf(4_000).contentEquals(partial.readBytes()))
+        server.bodies["/second.bin"] = second
+        server.honorRange = true
+        store.install(pack) { _, _ -> }
+        assertEquals("/second.bin" to "bytes=4000-", server.requests.last())
+        assertTrue(store.installed(pack))
+    }
+
+    @Test
     fun rejectedRangeKeepsTheLongerPartialAcrossASecondInterruption() = runBlocking<Unit> {
         val store = store()
         server.failAfter = 4_000

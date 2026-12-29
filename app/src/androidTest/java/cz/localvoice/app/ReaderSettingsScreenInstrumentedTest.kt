@@ -1,6 +1,7 @@
 package cz.localvoice.app
 
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +27,30 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ReaderSettingsScreenInstrumentedTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    private val transfers = ReaderTransfers()
+
+    @Test fun recreatingTheReaderKeepsItsTransferAndRunsItOnlyOnce() {
+        val finish = CompletableDeferred<Unit>()
+        var starts = 0
+        val active = ui.runOnIdle {
+            ViewModelProvider(ui.activity)[ReaderTransfers::class.java].also { owner ->
+                owner.start("sample") { starts++; finish.await() }
+            }
+        }
+        ui.activityRule.scenario.recreate()
+        ui.runOnIdle {
+            val restored = ViewModelProvider(ui.activity)[ReaderTransfers::class.java]
+            assertEquals(active, restored)
+            assertEquals(true, restored.busy)
+            restored.start("other") { starts++ }
+            assertEquals("sample", restored.packId)
+            finish.complete(Unit)
+        }
+        ui.waitUntil(5_000) { !active.busy }
+        assertEquals(1, starts)
+        assertEquals(1, active.revision)
+        assertEquals(null, active.failure)
+    }
 
     @Test fun enablingNeedsAUsableVoiceAndExplicitAgreementButTurningOffAlwaysWorks() {
         var usable by mutableStateOf(false)
@@ -106,6 +132,7 @@ class ReaderSettingsScreenInstrumentedTest {
         ui.setContent {
             SpeakTheme {
                 ReaderPackCard(pack, state, idle, pack.languages, config, requiredByProfile = shared,
+                    transfers = transfers,
                     onSelect = { tag, index -> config = config.copy(language = tag, speaker = index, packId = pack.id) },
                     onStart = { error("Unexpected download or removal") }, onFinish = {})
             }
@@ -140,6 +167,7 @@ class ReaderSettingsScreenInstrumentedTest {
         ui.setContent {
             SpeakTheme {
                 ReaderPackCard(pack, state, true, pack.languages, config, requiredByProfile = false,
+                    transfers = transfers,
                     onSelect = { tag, index -> config = ReaderConfig(language = tag, speaker = index, packId = pack.id) },
                     onStart = { error("Unexpected download or removal") }, onFinish = {})
             }

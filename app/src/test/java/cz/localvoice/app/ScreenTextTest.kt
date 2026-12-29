@@ -267,6 +267,78 @@ class ScreenTextTest {
         }
     }
 
+    @Test fun hiddenLineEndingsAreNotReadBetweenVisibleWords() {
+        val text = "one hidden\ntwo hidden"
+        val positions = boxes(text, 0, 0, perLine = 11)
+        fun content() = window(node(text, 0, 0, 3 * CHAR_WIDTH, 2 * LINE_HEIGHT) {
+            isScrollable = true
+        }.laidOut(positions))
+        assertEquals("one\ntwo", read(content()))
+        for (i in positions.indices) if (i % 11 >= 3) positions[i] = null
+        assertEquals("one\ntwo", read(content(), Point(CHAR_WIDTH, 10)))
+        assertEquals("two", read(content(), Point(CHAR_WIDTH, LINE_HEIGHT + 10)))
+    }
+
+    @Test fun onlyCompleteWordsSurviveHorizontalClipping() {
+        val text = "repay now payment"
+        val root = window(node(text, 2 * CHAR_WIDTH, 0, 13 * CHAR_WIDTH, LINE_HEIGHT) {
+            isScrollable = true
+        }.laidOut(boxes(text, 0, 0, perLine = text.length)))
+        assertEquals("now", read(root))
+    }
+
+    @Test fun aCollapsedSuffixIsNotSpoken() {
+        for ((text, cut, expected) in listOf(
+            Triple("visible hidden", 7, "visible"),
+            Triple("visible partialwifi", 11, "visible"),
+            Triple("visible wifi!", 11, "visible"),
+            Triple("visible हिन्दी", 10, "visible हि"),
+        )) {
+            val positions = boxes(text, 0, 0, perLine = text.length)
+            for (i in cut until text.length) positions[i]?.apply { right = left }
+            assertEquals(expected, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+        }
+    }
+
+    @Test fun aZeroWidthLetterInsideALigatureKeepsTheWholeWord() {
+        val text = "the first office file staff only wifi"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in 1 until text.length) {
+            if (text[i - 1] == 'f' && text[i] in "if") positions[i]?.apply { right = left }
+        }
+        assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
+    @Test fun joinedLettersStayIntactAtWordAndLineEndings() {
+        val text = "لا प्र infor\u00admation wifi"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in listOf(1, 4, 5, text.indexOf('\u00ad'), text.lastIndex)) positions[i]?.apply { right = left }
+        assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
+    @Test fun marksAndSoftHyphensCanFollowAnAlreadyJoinedLetter() {
+        for ((text, joined) in listOf(
+            "श्री गणेश" to listOf(1, 2, 3, 7),
+            "प्रेम" to listOf(1, 2, 3),
+            "أهلاً بك" to listOf(3, 4),
+            "أهلًا" to listOf(3, 4),
+            "لَا" to listOf(1, 2),
+            "de\u00adfi\u00adni\u00adtion" to listOf(2, 4, 5, 8),
+            "Schiff\u00adfahrt" to listOf(5, 6),
+        )) {
+            val positions = boxes(text, 0, 0, perLine = text.length)
+            for (i in joined) positions[i]?.apply { right = left }
+            assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+        }
+    }
+
+    @Test fun zeroWidthAccentsStayAttachedToTheirVisibleLetters() {
+        val text = "re\u0301sume\u0301s"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in text.indices) if (text[i] == '\u0301') positions[i]?.apply { right = left }
+        assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
     @Test fun aTextWithNoVisibleCharacterIsNotRead() {
         // Only the padding above the first line is on screen.
         val root = window(

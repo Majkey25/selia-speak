@@ -206,6 +206,7 @@ class ModelCatalogTest {
         val config = SpeakConfig(activeModelId = model.id, language = "cs")
         val installed = setOf(model.id)
         assertEquals(RecognitionChoice(model, "cs"), SpeakSettings.selectRecognition(config, null, installed))
+        assertFailsWith<ModelIntegrityException> { SpeakSettings.selectRecognition(config, null, emptySet()) }
         assertNull(SpeakSettings.automaticFallbackModel(config))
         assertFailsWith<IllegalArgumentException> {
             SpeakSettings.selectRecognition(config.copy(language = "en"), null, installed)

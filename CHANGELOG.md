@@ -3,6 +3,14 @@
 [GitHub releases](https://github.com/Majkey25/selia-speak/releases) include a
 signed APK, checksum and release notes.
 
+## DictaTap 1.2.2 - 2026-12-29
+
+- The language filter prepares names off the main thread and reuses them when reopened. Smallest first now sorts by download size, including recommended models.
+- Selecting a local model keeps cloud dictation paused. DictaTap skips preparation of unused text cleanup models.
+- Voice downloads and profile imports survive screen recreation. A rejected download range keeps the saved part for the next attempt.
+- Read aloud skips clipped words when character positions are available. English voices read comma-separated millions and billions as numbers.
+- Active reading and recording keep the display awake. Tapping outside the copy dialog no longer discards a transcript.
+
 ## DictaTap 1.2.1 - 2026-12-28
 
 - Read aloud reuses token matches while preparing Czech text, reducing temporary allocations between phrases.
