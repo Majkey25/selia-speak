@@ -288,16 +288,27 @@ class ScreenTextTest {
     }
 
     @Test fun aCollapsedSuffixIsNotSpoken() {
-        val text = "visible hidden"
-        val positions = boxes(text, 0, 0, perLine = text.length)
-        for (i in 7 until text.length) positions[i]?.apply { right = left }
-        assertEquals("visible", read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+        for (text in listOf("visible hidden", "visible partialwifi")) {
+            val positions = boxes(text, 0, 0, perLine = text.length)
+            val cut = if (text.endsWith("hidden")) 7 else 11
+            for (i in cut until text.length) positions[i]?.apply { right = left }
+            assertEquals("visible", read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+        }
     }
 
     @Test fun aZeroWidthLetterInsideALigatureKeepsTheWholeWord() {
-        val text = "the first office file"
+        val text = "the first office file staff only wifi"
         val positions = boxes(text, 0, 0, perLine = text.length)
-        for (i in text.indices) if (text[i] == 'i' || text[i] == 'f' && text.getOrNull(i - 1) == 'f') positions[i]?.apply { right = left }
+        for (i in 1 until text.length) {
+            if (text[i - 1] == 'f' && text[i] in "if") positions[i]?.apply { right = left }
+        }
+        assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
+    @Test fun joinedLettersStayIntactAtWordAndLineEndings() {
+        val text = "لا प्र infor\u00admation wifi"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in listOf(1, 4, 5, text.indexOf('\u00ad'), text.lastIndex)) positions[i]?.apply { right = left }
         assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
     }
 

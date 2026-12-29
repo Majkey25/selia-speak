@@ -195,17 +195,27 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                 val box = boxes[i] as? RectF ?: continue
                 val index = offset + i
                 if (!block.clip.containsCenterOf(box)) continue
-                // A combining mark can share the previous glyph. Accept zero-width letters in
-                // ligatures only between visible letters, never as a collapsed suffix.
+                // A font can give a whole cluster one box. Require a visible box after a run
+                // of zero-width letters unless the last letter completes a known ligature.
                 if (box.isEmpty) {
                     if (box.width() != 0f || box.height() <= 0f || index == 0) continue
                     if (!visible[index - 1] && joinedEnd != index) continue
-                    if (label[index].isLetter() && label[index - 1].isLetter()) {
+                    val char = label[index]
+                    val previous = label[index - 1]
+                    if (char.isCombiningMark() || char.category == CharCategory.FORMAT) {
+                        if (!visible[index - 1]) continue
+                    } else if (char.isLetter() && (previous.isLetter() || previous.isCombiningMark())) {
                         joinedEnd = index + 1
-                        continue
-                    }
-                    if (!label[index].isCombiningMark() || !visible[index - 1]) continue
-                } else if (joinedEnd == index && label[index].isLetter()) {
+                        if (joinedEnd < label.length && !label[joinedEnd].isWhitespace()) continue
+                        val terminal = visible[index - 1] && (previous.isCombiningMark() ||
+                            previous == 'f' && char in "fil" || previous == 'ل' && char in "اآأإ")
+                        val triple = index >= 2 && visible[index - 2] && label[index - 2] == 'f' &&
+                            previous == 'f' && char in "il"
+                        if (!terminal && !triple) continue
+                        joinedEnd = index
+                    } else continue
+                }
+                if (joinedEnd == index) {
                     visible.set(visible.previousSetBit(index - 1) + 1, index)
                 }
                 visible.set(index)
