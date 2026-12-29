@@ -45,7 +45,6 @@ internal class ScreenReader(
     private var targetId: Int? = null
     private var job: Job? = null
     private var scanning = false
-    private var notificationOwner: Job? = null
     private var timeout: Job? = null
     private var closed = false
     private val stopAction = service.packageName + ".STOP_READING"
@@ -215,5 +214,7 @@ internal class ScreenReader(
 
     companion object {
         private const val READING_NOTIFICATION = 514
+        // A voice change can replace the reader before the old playback finishes releasing.
+        private var notificationOwner: Job? = null
     }
 }

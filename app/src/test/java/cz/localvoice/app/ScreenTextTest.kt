@@ -294,6 +294,13 @@ class ScreenTextTest {
         assertEquals("visible", read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
     }
 
+    @Test fun aZeroWidthLetterInsideALigatureKeepsTheWholeWord() {
+        val text = "the first office file"
+        val positions = boxes(text, 0, 0, perLine = text.length)
+        for (i in text.indices) if (text[i] == 'i' || text[i] == 'f' && text.getOrNull(i - 1) == 'f') positions[i]?.apply { right = left }
+        assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+    }
+
     @Test fun zeroWidthAccentsStayAttachedToTheirVisibleLetters() {
         val text = "re\u0301sume\u0301s"
         val positions = boxes(text, 0, 0, perLine = text.length)

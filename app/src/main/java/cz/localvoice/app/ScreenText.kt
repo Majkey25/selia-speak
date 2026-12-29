@@ -166,6 +166,7 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
         if (!located || locationRequests >= MAX_LOCATION_REQUESTS) return label.limit(MAX_UNLOCATED_CHARS)
 
         val visible = java.util.BitSet()
+        var joinedEnd = -1
         var first = -1
         var last = -1
         var tapped = -1
@@ -194,9 +195,19 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                 val box = boxes[i] as? RectF ?: continue
                 val index = offset + i
                 if (!block.clip.containsCenterOf(box)) continue
-                // A combining mark can share the previous glyph without adding any width.
-                if (box.isEmpty && !(box.width() == 0f && box.height() > 0f && index > 0 &&
-                        visible[index - 1] && label[index].isCombiningMark())) continue
+                // A combining mark can share the previous glyph. Accept zero-width letters in
+                // ligatures only between visible letters, never as a collapsed suffix.
+                if (box.isEmpty) {
+                    if (box.width() != 0f || box.height() <= 0f || index == 0) continue
+                    if (!visible[index - 1] && joinedEnd != index) continue
+                    if (label[index].isLetter() && label[index - 1].isLetter()) {
+                        joinedEnd = index + 1
+                        continue
+                    }
+                    if (!label[index].isCombiningMark() || !visible[index - 1]) continue
+                } else if (joinedEnd == index && label[index].isLetter()) {
+                    visible.set(visible.previousSetBit(index - 1) + 1, index)
+                }
                 visible.set(index)
                 // Providers may supply a box for only one half of a supplementary character.
                 if (label[index].isLowSurrogate() && index > 0 && label[index - 1].isHighSurrogate()) visible.set(index - 1)
