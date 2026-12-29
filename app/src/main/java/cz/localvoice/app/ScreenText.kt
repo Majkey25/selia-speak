@@ -206,7 +206,12 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                         if (!visible[index - 1]) continue
                     } else if (char.isLetter() && (previous.isLetter() || previous.isCombiningMark())) {
                         joinedEnd = index + 1
-                        val pair = visible[index - 1] && (previous.isCombiningMark() ||
+                        val next = label.getOrNull(joinedEnd)
+                        if (next != null && !next.isWhitespace() && !next.isCombiningMark() &&
+                            next.category != CharCategory.FORMAT) continue
+                        // Only a virama (Unicode combining class 9) joins the next consonant.
+                        val virama = previous.isCombiningMark() && android.icu.lang.UCharacter.getCombiningClass(previous.code) == 9
+                        val pair = visible[index - 1] && (virama ||
                             previous == 'f' && char in "fil" || previous == 'ل' && char in "اآأإ")
                         val triple = index >= 2 && visible[index - 2] && label[index - 2] == 'f' &&
                             previous == 'f' && char in "il"

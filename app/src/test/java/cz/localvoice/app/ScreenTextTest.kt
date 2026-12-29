@@ -288,11 +288,15 @@ class ScreenTextTest {
     }
 
     @Test fun aCollapsedSuffixIsNotSpoken() {
-        for (text in listOf("visible hidden", "visible partialwifi")) {
+        for ((text, cut, expected) in listOf(
+            Triple("visible hidden", 7, "visible"),
+            Triple("visible partialwifi", 11, "visible"),
+            Triple("visible wifi!", 11, "visible"),
+            Triple("visible हिन्दी", 10, "visible हि"),
+        )) {
             val positions = boxes(text, 0, 0, perLine = text.length)
-            val cut = if (text.endsWith("hidden")) 7 else 11
             for (i in cut until text.length) positions[i]?.apply { right = left }
-            assertEquals("visible", read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+            assertEquals(expected, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
         }
     }
 
