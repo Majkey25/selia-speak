@@ -206,12 +206,11 @@ private class ScreenScan(root: AccessibilityNodeInfo, private val viewport: Rect
                         if (!visible[index - 1]) continue
                     } else if (char.isLetter() && (previous.isLetter() || previous.isCombiningMark())) {
                         joinedEnd = index + 1
-                        if (joinedEnd < label.length && !label[joinedEnd].isWhitespace()) continue
-                        val terminal = visible[index - 1] && (previous.isCombiningMark() ||
+                        val pair = visible[index - 1] && (previous.isCombiningMark() ||
                             previous == 'f' && char in "fil" || previous == 'ل' && char in "اآأإ")
                         val triple = index >= 2 && visible[index - 2] && label[index - 2] == 'f' &&
                             previous == 'f' && char in "il"
-                        if (!terminal && !triple) continue
+                        if (!pair && !triple) continue
                         joinedEnd = index
                     } else continue
                 }

@@ -312,6 +312,20 @@ class ScreenTextTest {
         assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
     }
 
+    @Test fun marksAndSoftHyphensCanFollowAnAlreadyJoinedLetter() {
+        for ((text, joined) in listOf(
+            "श्री गणेश" to listOf(1, 2, 3, 7),
+            "प्रेम" to listOf(1, 2, 3),
+            "أهلاً بك" to listOf(3, 4),
+            "de\u00adfi\u00adni\u00adtion" to listOf(2, 4, 5, 8),
+            "Schiff\u00adfahrt" to listOf(5, 6),
+        )) {
+            val positions = boxes(text, 0, 0, perLine = text.length)
+            for (i in joined) positions[i]?.apply { right = left }
+            assertEquals(text, read(window(row(text, 0, LINE_HEIGHT) { isScrollable = true }.laidOut(positions))))
+        }
+    }
+
     @Test fun zeroWidthAccentsStayAttachedToTheirVisibleLetters() {
         val text = "re\u0301sume\u0301s"
         val positions = boxes(text, 0, 0, perLine = text.length)
