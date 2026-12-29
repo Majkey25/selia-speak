@@ -3,6 +3,7 @@ package cz.localvoice.app
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 
 class SpeechGateTest {
     private val gate = SpeechGate()
@@ -25,6 +26,14 @@ class SpeechGateTest {
         assertFailsWith<IllegalArgumentException> {
             gate.trim(samples, 16_000)
         }
+    }
+
+    @Test
+    fun reusesInputWhenPaddingCoversEntireRecording() {
+        val samples = FloatArray(16_000)
+        samples.fill(0.1f, 1_600, 14_400)
+
+        assertSame(samples, gate.trim(samples, 16_000))
     }
 
     @Test

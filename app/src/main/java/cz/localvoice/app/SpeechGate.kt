@@ -13,6 +13,7 @@ class SpeechGate(
         }
     }
 
+    /** Returns [samples] itself when the padded speech spans the entire recording. */
     fun trim(samples: FloatArray, sampleRate: Int): FloatArray {
         require(sampleRate > 0 && samples.isNotEmpty()) { "Invalid audio" }
         require(samples.all { it.isFinite() }) { "Invalid audio samples" }
@@ -42,10 +43,9 @@ class SpeechGate(
         }
         require(speechStart >= 0) { "No speech detected" }
         val padding = sampleRate * paddingMs / 1_000
-        return samples.copyOfRange(
-            (speechStart - padding).coerceAtLeast(0),
-            (lastActiveEnd + padding).coerceAtMost(samples.size),
-        )
+        val start = (speechStart - padding).coerceAtLeast(0)
+        val end = (lastActiveEnd + padding).coerceAtMost(samples.size)
+        return if (start == 0 && end == samples.size) samples else samples.copyOfRange(start, end)
     }
 
     private companion object {
