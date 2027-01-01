@@ -22,6 +22,7 @@ data class SpeakConfig(
     val routingFallbackOnLanguageChange: Boolean = false,
     val correctionCue: String? = null,
     val spokenLineBreaks: Boolean = false,
+    val writingTools: Boolean = false,
 ) {
     internal fun hasStreamingRoute(isInstalled: (ModelSpec) -> Boolean): Boolean =
         routes.values.any { id -> ModelCatalog.byId(id)?.let { it.streaming && isInstalled(it) } == true }
@@ -104,6 +105,7 @@ object SpeakSettings {
                     "semantic_model" -> config.copy(semanticModelId = requireNotNull(reader.nullableSetting()))
                     "correction_cue" -> config.copy(correctionCue = reader.nullableSetting())
                     "spoken_line_breaks" -> config.copy(spokenLineBreaks = reader.booleanSetting())
+                    "writing_tools" -> config.copy(writingTools = reader.booleanSetting())
                     "routing_enabled" -> config.copy(routingEnabled = reader.booleanSetting())
                     "routing_automatic_fallback" -> config.copy(routingAutomaticFallback = reader.booleanSetting())
                     "routing_fallback_on_language_change" -> config.copy(routingFallbackOnLanguageChange = reader.booleanSetting())
@@ -126,7 +128,7 @@ object SpeakSettings {
             }
             reader.endObject()
             require(seen - setOf("semantic_model", "routing_automatic_fallback", "routing_fallback_model",
-                "routing_fallback_on_language_change", "correction_cue", "spoken_line_breaks") ==
+                "routing_fallback_on_language_change", "correction_cue", "spoken_line_breaks", "writing_tools") ==
                 setOf("version", "active_model", "language", "enabled", "live_preview",
                 "semantic_editing", "routing_enabled", "detector_model", "routes"))
             require(reader.peek() == JsonToken.END_DOCUMENT)
@@ -273,6 +275,9 @@ object SpeakSettings {
     internal fun setLivePreview(context: Context, enabled: Boolean): SpeakConfig =
         editStoredConfig(context) { it.copy(livePreview = enabled) }
 
+    internal fun setWritingTools(context: Context, enabled: Boolean): SpeakConfig =
+        editStoredConfig(context) { it.copy(writingTools = enabled) }
+
     internal fun setTextCleanupEnabled(context: Context, enabled: Boolean): SpeakConfig =
         editStoredConfig(context) { it.copy(semanticEnabled = enabled) }
 
@@ -363,6 +368,7 @@ object SpeakSettings {
         config.routingFallbackModelId?.let { json.put("routing_fallback_model", it) }
         config.correctionCue?.let { json.put("correction_cue", it) }
         if (config.spokenLineBreaks) json.put("spoken_line_breaks", true)
+        if (config.writingTools) json.put("writing_tools", true)
         check(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(CONFIGURATION_KEY, json.toString()).commit()) {
             "Dictation settings could not be saved. Try again."
         }

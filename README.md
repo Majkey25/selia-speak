@@ -16,7 +16,7 @@ per-minute fee.
 any language supported by your installed model, regardless of the interface
 language. Optional cloud transcription and cleanup are both off by default.
 
-> **Version 1.2.2** improves language filtering, keeps voice downloads through screen changes and protects paused dictation and unsaved transcripts.
+> **Version 1.3.0** adds an optional floating pencil for offline dictation, proofreading, rewriting and translation.
 > Your downloaded models, voices and settings stay in place.
 > [What changed](CHANGELOG.md)
 
@@ -63,6 +63,35 @@ The practice field is temporary.
   When it cannot safely insert a result, DictaTap can offer **Copy**.
 
 </details>
+
+## Write and edit offline
+
+Turn on **Offline writing tools** on the dashboard. With dictation enabled,
+tap the pencil beside the microphone in a supported text field. Drag the
+panel heading to move it. Collapse it to keep typing with your keyboard.
+
+- **Verbatim** inserts the local recognizer's words without a second editing
+  pass. **Natural speech** uses your local cleanup model for punctuation,
+  false starts and spoken corrections. Both use the usual Stop and Undo controls.
+- Select a passage or leave the cursor in a draft to edit the entire field.
+  Tap **Edit by voice** and say, for example, “Change Monday to Tuesday.”
+  Tap Stop. The spoken instruction stays out of the draft.
+- **Proofread** suggests corrections. When word boundaries match, you can
+  turn individual corrections off. You can also rephrase, change the tone,
+  shorten a draft or translate it into English or Czech.
+- Check the suggestion. **Replace selection** or **Replace entire field**
+  applies it. **Undo** restores the earlier text and selection. Changing the
+  target, text or selection closes the panel.
+
+**Fix spacing** works without an editing model. For other text edits and
+natural speech, download and select a model under **Text cleanup**. You can
+then turn automatic cleanup off for the regular microphone. Speech actions
+also need a local speech model. The pencil uses only local models even if
+you enabled cloud providers for the regular microphone.
+
+Edit up to 1,500 characters at once. A long voice instruction or multibyte
+text may require a smaller selection. Small models can miss corrections or
+change the meaning. Check names, numbers and dates before accepting.
 
 ## Choose a speech model
 
@@ -212,7 +241,7 @@ dictated. If the editor changes, use the offered copy action instead.
 
 ## How it works
 
-The two features share Android accessibility access. They have separate
+Dictation, writing tools and reading share Android accessibility access. They have separate
 controls and process different inputs.
 
 ### Dictation

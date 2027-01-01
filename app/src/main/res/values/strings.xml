@@ -309,4 +309,36 @@
     <string name="dictation_route_unconfigured">The detector selected %1$s. Check your language routes in Advanced settings.</string>
     <string name="dictation_route_model_missing">The %1$s model for %2$s is unavailable. Check it in Models.</string>
     <string name="dictation_route_fallback_missing">The fallback model %1$s is unavailable. Check it in Models.</string>
+
+    <string name="writing_tools">Offline writing tools</string>
+    <string name="writing_help">Show a pencil beside the microphone. Dictate, proofread or change the tone on this device. For AI edits, download a cleanup model.</string>
+    <string name="writing_disclosure">When you open writing tools, DictaTap uses the selection or the whole active field on this device. You review the suggested changes before replacing text.</string>
+    <string name="writing_title">Write offline</string>
+    <string name="writing_natural">Natural speech</string>
+    <string name="writing_verbatim">Verbatim</string>
+    <string name="writing_voice">Edit by voice</string>
+    <string name="writing_proofread">Proofread</string>
+    <string name="writing_spacing">Fix spacing</string>
+    <string name="writing_rephrase">Rephrase</string>
+    <string name="writing_professional">Professional</string>
+    <string name="writing_casual">Casual</string>
+    <string name="writing_concise">Concise</string>
+    <string name="writing_expressive">Expressive</string>
+    <string name="writing_english">To English</string>
+    <string name="writing_czech">To Czech</string>
+    <string name="writing_empty">Enter text to use the editing tools.</string>
+    <string name="writing_selection">Edit selection</string>
+    <string name="writing_field">Edit entire field</string>
+    <string name="writing_apply_selection">Replace selection</string>
+    <string name="writing_apply_field">Replace entire field</string>
+    <string name="writing_review">Check the suggestion before replacing text.</string>
+    <string name="writing_progress">Editing on this device…</string>
+    <string name="writing_missing">Download and select a local model under Text cleanup in DictaTap.</string>
+    <string name="writing_long">Select a shorter passage or use a shorter voice instruction.</string>
+    <string name="writing_same">No changes suggested.</string>
+    <string name="writing_error">No usable suggestion. Your draft is unchanged.</string>
+    <string name="writing_failed">The editor did not confirm the change. Check the field.</string>
+    <string name="writing_instruction">Say how to change the text, then tap Stop.</string>
+    <string name="writing_minimize">Minimize writing tools</string>
+    <string name="writing_choices">Choose which corrections to keep.</string>
 </resources>

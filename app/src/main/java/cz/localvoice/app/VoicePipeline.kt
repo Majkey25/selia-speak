@@ -707,6 +707,7 @@ internal class ShortenedDictation(val proposal: String) : IllegalStateException(
 class SemanticEngine(
     private val context: Context,
     private val model: ModelSpec = ModelCatalog.semanticModels.first(),
+    private val naturalSpeech: Boolean = false,
 ) {
     private data class EditedPrefix(
         val chunks: List<String>, val language: String, val text: String, val shortened: Boolean,
@@ -782,7 +783,7 @@ class SemanticEngine(
                 val activeEngine = getEngine()
                 coroutineContext.ensureActive()
                 checkpoint()
-                val config = draftConversationConfigFor(model)
+                val config = draftConversationConfigFor(model, naturalSpeech)
                 val response = activeEngine.createConversation(config).use { conversation ->
                     coroutineContext.ensureActive()
                     checkpoint()
@@ -795,6 +796,24 @@ class SemanticEngine(
         coroutineContext.ensureActive()
         return text
     }
+
+    internal suspend fun rewrite(action: WritingAction, source: String, spoken: String?): String =
+        withContext(Dispatchers.Default) {
+            val request = action.request(source, spoken)
+            val config = ConversationConfig(
+                systemInstruction = Contents.of(action.prompt()),
+                samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0, seed = 42),
+                maxOutputToken = 1_024,
+                thinkingConfig = ThinkingConfig(enableThinking = false),
+            )
+            nativeLock.withLock {
+                withCpuRetry {
+                    getEngine().createConversation(config).use { conversation ->
+                        WritingAction.result(conversation.generateText(request))
+                    }
+                }
+            }
+        }
 
     suspend fun edit(transcript: String, selection: String, profile: UserProfile): EditPlan =
         withContext(Dispatchers.Default) {
@@ -924,6 +943,7 @@ class SemanticEngine(
 
         private const val RETRACTION_RULE = "When the speaker retracts earlier words in spoken_input, for example never mind or " +
             "forget that, followed by just say or just write, keep only the words after the retraction."
+        private const val NATURAL_RULE = "Remove filler sounds, stutters and abandoned false starts. Keep intentional emphasis. "
         private const val DRAFT_PROMPT = """
 You edit speech transcribed by a recognizer. Return only a JSON object with string fields op and text.
 For ordinary speech, use op "append". Return the entire new passage, including every unchanged part. Requests addressed to the recipient, such as "Call me tomorrow", are ordinary speech. Only instructions explicitly about changing the dictation are edit commands. $RETRACTION_RULE
@@ -973,19 +993,21 @@ Join spelled letters that form a familiar acronym unless the speaker requests se
             Message.model("""{"op":"append","text":"#poznámka-2"}"""),
         )
 
+        private val smallPrompt = DRAFT_PROMPT.replace("/no_think", "$EXACT_QUOTE_RULE\n/no_think")
         private val smallDraftConversationConfig = draftConversationConfig.copy(
-            systemInstruction = Contents.of(DRAFT_PROMPT.replace("/no_think", "$EXACT_QUOTE_RULE\n/no_think")),
+            systemInstruction = Contents.of(smallPrompt),
             initialMessages = DRAFT_EXAMPLES + EXACT_QUOTE_EXAMPLES,
         )
 
         // Gemma has no /no_think switch. With the shared wording it dropped the slash from "/stop",
         // treated every "never mind" as a retraction, or kept "just write" in the result.
+        private val gemmaPrompt = DRAFT_PROMPT.replace("/no_think", EXACT_QUOTE_RULE).replace(
+            RETRACTION_RULE,
+            "When the speaker retracts earlier words in spoken_input, for example never mind or forget that, and then " +
+                "asks to just say or just write something, output only the requested words without the request.",
+        )
         private val gemmaDraftConversationConfig = draftConversationConfig.copy(
-            systemInstruction = Contents.of(DRAFT_PROMPT.replace("/no_think", EXACT_QUOTE_RULE).replace(
-                RETRACTION_RULE,
-                "When the speaker retracts earlier words in spoken_input, for example never mind or forget that, and then " +
-                    "asks to just say or just write something, output only the requested words without the request.",
-            )),
+            systemInstruction = Contents.of(gemmaPrompt),
             initialMessages = DRAFT_EXAMPLES + EXACT_QUOTE_EXAMPLES + listOf(
                 Message.user("""{"language":"en","draft_tail":"","earlier_characters":0,"spoken_input":"Never mind the traffic, I will be there by noon."}"""),
                 Message.model("""{"op":"append","text":"Never mind the traffic, I will be there by noon."}"""),
@@ -995,10 +1017,13 @@ Join spelled letters that form a familiar acronym unless the speaker requests se
             ),
         )
 
-        internal fun draftConversationConfigFor(model: ModelSpec): ConversationConfig = when {
-            model.family == ModelFamily.GEMMA -> gemmaDraftConversationConfig
-            model.id == "qwen3-06b-editing" -> smallDraftConversationConfig
-            else -> draftConversationConfig
+        internal fun draftConversationConfigFor(model: ModelSpec, natural: Boolean = false): ConversationConfig {
+            val (config, prompt) = when {
+                model.family == ModelFamily.GEMMA -> gemmaDraftConversationConfig to gemmaPrompt
+                model.id == "qwen3-06b-editing" -> smallDraftConversationConfig to smallPrompt
+                else -> draftConversationConfig to DRAFT_PROMPT
+            }
+            return if (natural) config.copy(systemInstruction = Contents.of(NATURAL_RULE + prompt)) else config
         }
 
         private const val SYSTEM_PROMPT = """

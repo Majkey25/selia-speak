@@ -851,6 +851,12 @@ class MainActivity : ComponentActivity() {
                 ) { IconLabel(getString(R.string.stop_dictation), R.drawable.ic_pause) }
             }
             ReaderAction()
+            SettingSwitch(R.string.writing_tools, R.string.writing_help, R.drawable.ic_edit, config.writingTools) {
+                persist { SpeakSettings.setWritingTools(this@MainActivity, it) }
+            }
+            if (config.writingTools && config.semanticModelId !in installedIds) {
+                Secondary(getString(R.string.install_semantic), R.drawable.ic_models) { openModels(ModelRole.SEMANTIC) }
+            }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 TextButton(onClick = { screen = Screen.PERMISSIONS }, modifier = Modifier.heightIn(min = 48.dp)) {
                     IconLabel(getString(R.string.permissions), R.drawable.ic_shield)
@@ -1240,6 +1246,7 @@ class MainActivity : ComponentActivity() {
                     Text(getString(R.string.accessibility_disclosure_field_access))
                     Text(getString(R.string.accessibility_disclosure_recording))
                     Text(getString(R.string.accessibility_disclosure_insertion))
+                    Text(getString(R.string.writing_disclosure))
                     Text(getString(R.string.accessibility_disclosure_secure_fields))
                     Text(getString(R.string.reader_disclosure))
                     Text(getString(R.string.accessibility_disclosure_network))
