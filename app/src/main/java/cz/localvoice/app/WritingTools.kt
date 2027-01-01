@@ -71,14 +71,14 @@ internal fun FieldSnapshot.writingReplacement(proposal: String, current: FieldFa
 }
 
 internal fun tidySpacing(source: String): String =
-    source.trim().replace(Regex(" {2,}"), " ").replace(Regex(" +(?=[,.;:!?])"), "")
+    source.trim().replace(Regex(" {2,}"), " ").replace(Regex(" +(?=[,.](?:\\s|$))"), "")
 
 /** Only offer independent choices when word boundaries still correspond. Otherwise review the whole edit. */
 internal class Proofreading(private val source: String, private val proposal: String) {
     private val words = Regex("\\S+")
     private val original = words.findAll(source).toList()
     private val revised = words.findAll(proposal).toList()
-    val changes = if (original.size == revised.size) {
+    val changes = if (original.size == revised.size && words.split(source) == words.split(proposal)) {
         original.indices.filter { original[it].value != revised[it].value }.takeIf { it.size in 2..12 }.orEmpty()
     } else emptyList()
     private val skipped = mutableSetOf<Int>()

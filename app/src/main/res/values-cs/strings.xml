@@ -311,7 +311,7 @@
     <string name="dictation_route_fallback_missing">Náhradní model %1$s není dostupný. Zkontrolujte ho v sekci Modely.</string>
 
     <string name="writing_tools">Nástroje pro psaní offline</string>
-    <string name="writing_help">Vedle mikrofonu se zobrazí tužka. Diktujte, opravujte chyby nebo měňte tón přímo v zařízení. Pro úpravy pomocí AI si stáhněte model pro úpravu textu.</string>
+    <string name="writing_help">Vedle mikrofonu se zobrazí tužka. Výběr nebo celé pole upravíte přímo v zařízení. Před nahrazením textu si změny prohlédnete.</string>
     <string name="writing_disclosure">Když otevřete nástroje pro psaní, DictaTap v zařízení zpracuje výběr nebo celé aktivní pole. Před nahrazením textu si můžete změny prohlédnout.</string>
     <string name="writing_title">Psaní offline</string>
     <string name="writing_natural">Přirozeně</string>

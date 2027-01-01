@@ -243,8 +243,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         reader?.cancel()
-        closeWritingPanel()
-        // Android can interrupt feedback while the user is still dictating.
+        // Android can interrupt feedback while the user is still dictating or reviewing an edit.
         dismissCopy()
         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "accessibility feedback interrupted")
     }
@@ -2413,12 +2412,13 @@ class VoiceAccessibilityService : AccessibilityService() {
         val config = configuration ?: return
         val source = panel.target.writingSource.trim()
         if (writingJob?.isActive == true) return
+        if (cleanupDrain?.isCompleted == false || retiredServiceScope?.isCompleted == false) {
+            return panel.menu(R.string.dictation_local_processing)
+        }
         if (runCatching { action.request(source, spoken) }.isFailure) return panel.menu(R.string.writing_long)
         panel.working()
         writingJob = scope.launch {
             try {
-                cleanupDrain?.join()
-                retiredServiceScope?.join()
                 if (!ReaderPlayback.awaitIdle()) return@launch panel.menu(R.string.writing_error)
                 val model = SpeakSettings.semanticModel(config)
                 val proposal = withContext(Dispatchers.Default) {
@@ -2427,8 +2427,15 @@ class VoiceAccessibilityService : AccessibilityService() {
                         if (!repository.isInstalled(model)) return@withLock null
                         val lease = repository.acquireVerified(model) ?: throw ModelIntegrityException()
                         lease.use {
-                            SemanticEngine(this@VoiceAccessibilityService, model).use { engine ->
-                                engine.rewrite(action, source, spoken)
+                            val memory = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo)
+                            SpeechEngineCache.shared.release { ModelCatalog.allowsLiveCleanup(it, model, memory.totalMem) }
+                            if (!NativeModelGate.tryReserveCleanup(model, memory.totalMem)) throw CleanupPreparingException()
+                            try {
+                                SemanticEngine(this@VoiceAccessibilityService, model).use { engine ->
+                                    engine.rewrite(action, source, spoken)
+                                }
+                            } finally {
+                                NativeModelGate.releaseCleanup()
                             }
                         }
                     }
@@ -2441,8 +2448,11 @@ class VoiceAccessibilityService : AccessibilityService() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (writingPanel === panel) panel.menu(
-                    if (error is ModelIntegrityException) R.string.dictation_model_invalid else R.string.writing_error)
+                if (writingPanel === panel) panel.menu(when (error) {
+                    is ModelIntegrityException -> R.string.dictation_model_invalid
+                    is CleanupPreparingException -> R.string.dictation_processing
+                    else -> R.string.writing_error
+                })
             }
         }
     }
@@ -2460,8 +2470,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         val result = target.writingReplacement(proposal, current) ?: return toast(getString(R.string.writing_failed))
         val write = PendingFieldWrite(FieldDraft(target), result.text, result.cursor, result.cursor)
         rollbackJob = scope.launch {
-            val status = applyFieldWrite(write, node, current, excluded, null, ::dictationField)
+            val status = applyFieldWrite(write, node, current, excluded, null, ::dictationField, AckTimeout.SETTLE_FOR_ROLLBACK)
             if (status != DraftWrite.APPLIED) {
+                // Some editors accept the text but refuse to move the caret. Restore only our own write.
+                restoreDraft(write.draft)
                 toast(getString(R.string.writing_failed))
             } else if (state == State.READY && configuration == saved) {
                 undo = UndoSnapshot(write.destination, target, null, false)

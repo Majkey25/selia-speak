@@ -311,7 +311,7 @@
     <string name="dictation_route_fallback_missing">The fallback model %1$s is unavailable. Check it in Models.</string>
 
     <string name="writing_tools">Offline writing tools</string>
-    <string name="writing_help">Show a pencil beside the microphone. Dictate, proofread or change the tone on this device. For AI edits, download a cleanup model.</string>
+    <string name="writing_help">Show a pencil beside the microphone. Edit the selection or the whole field on this device. Review changes before replacing text.</string>
     <string name="writing_disclosure">When you open writing tools, DictaTap uses the selection or the whole active field on this device. You review the suggested changes before replacing text.</string>
     <string name="writing_title">Write offline</string>
     <string name="writing_natural">Natural speech</string>

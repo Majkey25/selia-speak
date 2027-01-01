@@ -84,6 +84,7 @@ internal class WritingPanel(
 
     fun menu(@StringRes message: Int? = null) {
         clear()
+        panel.accessibilityPaneTitle = context.getString(message ?: R.string.writing_title)
         message?.let { content.addView(label(it)) }
         row(button(R.string.writing_natural, true) { onRecord(LocalRecording.NATURAL) },
             button(R.string.writing_verbatim) { onRecord(LocalRecording.VERBATIM) })
@@ -109,6 +110,7 @@ internal class WritingPanel(
 
     fun working() {
         clear()
+        panel.accessibilityPaneTitle = context.getString(R.string.writing_progress)
         content.addView(label(R.string.writing_progress))
         row(button(R.string.cancel) { onClose() })
     }
@@ -121,6 +123,7 @@ internal class WritingPanel(
             wm.updateViewLayout(panel, params)
         }
         clear()
+        panel.accessibilityPaneTitle = context.getString(R.string.writing_review)
         val edits = Proofreading(target.writingSource.trim(), proposal)
         val preview = label(R.string.writing_review).apply {
             text = proposal
@@ -135,6 +138,7 @@ internal class WritingPanel(
                 content.addView(CheckBox(context).apply {
                     text = edits.label(index)
                     setTextColor(ink)
+                    buttonTintList = ColorStateList.valueOf(accent)
                     minHeight = dp(48)
                     isChecked = true
                     setOnCheckedChangeListener { _, _ ->

@@ -58,6 +58,11 @@ class WritingToolsTest {
         edits.toggle(2)
         assertEquals("helo 🌄 world!", edits.text())
         assertTrue(Proofreading("I went", "I had gone").changes.isEmpty())
+        assertTrue(Proofreading("helo\nwrold", "Hello world").changes.isEmpty())
+    }
+
+    @Test fun spacingKeepsPathsDecimalsAndFrenchPunctuation() {
+        assertEquals("Open .env, cd .. or .5. Ça va ?", tidySpacing("Open  .env ,  cd .. or .5 . Ça va ?"))
     }
 
     @Test fun panelModesDoNotLeakIntoTheNormalMicrophone() {
