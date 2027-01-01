@@ -1680,7 +1680,7 @@ class MainActivity : ComponentActivity() {
         val selected = when (model.role) {
             ModelRole.ASR -> config.activeModelId == model.id
             ModelRole.LANGUAGE_DETECTOR -> config.detectorModelId == model.id
-            ModelRole.SEMANTIC -> installed && config.semanticEnabled && config.semanticModelId == model.id
+            ModelRole.SEMANTIC -> installed && config.references(model.id)
             ModelRole.FORMATTER -> installed
         }
         val used = config.references(model.id)

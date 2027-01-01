@@ -2405,6 +2405,11 @@ class VoiceAccessibilityService : AccessibilityService() {
         writingJob = null
         panel.dismiss()
         subscribeToEditorEvents()
+        // The last window event can arrive before native cancellation frees the reading voice.
+        if (reader != null) scope.launch {
+            cleanupDrain?.join()
+            reader?.refresh()
+        }
     }
 
     private fun rewrite(action: WritingAction, spoken: String? = null) {

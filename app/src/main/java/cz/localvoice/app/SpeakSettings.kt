@@ -36,7 +36,7 @@ data class SpeakConfig(
     }
 
     fun references(modelId: String): Boolean = activeModelId == modelId || detectorModelId == modelId ||
-        modelId in routes.values || semanticEnabled && semanticModelId == modelId ||
+        modelId in routes.values || (semanticEnabled || writingTools) && semanticModelId == modelId ||
         usesRoutingFallback && routingFallbackModelId == modelId
 
     internal val usesRoutingFallback: Boolean get() = routingAutomaticFallback || routingFallbackOnLanguageChange
@@ -325,6 +325,7 @@ object SpeakSettings {
             detectorModelId = saved.detectorModelId.takeUnless { it == modelId },
             routes = saved.routes.filterValues { it != modelId },
             semanticEnabled = saved.semanticEnabled && saved.semanticModelId != modelId,
+            writingTools = saved.writingTools && saved.semanticModelId != modelId,
             routingAutomaticFallback = saved.routingAutomaticFallback && !fallback,
             routingFallbackOnLanguageChange = saved.routingFallbackOnLanguageChange && !fallback,
             routingFallbackModelId = saved.routingFallbackModelId.takeUnless { fallback },

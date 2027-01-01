@@ -85,7 +85,8 @@ panel heading to move it. Collapse it to keep typing with your keyboard.
 
 **Fix spacing** works without an editing model. For other text edits and
 natural speech, download and select a model under **Text cleanup**. You can
-then turn automatic cleanup off for the regular microphone. Speech actions
+then turn automatic cleanup off for the regular microphone. Choosing **Stop
+using this model** on the active cleanup model also turns off the pencil. Speech actions
 also need a local speech model. The pencil uses only local models even if
 you enabled cloud providers for the regular microphone.
 

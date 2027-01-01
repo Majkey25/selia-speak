@@ -2352,6 +2352,19 @@ class SpeakSettingsTest {
     }
 
     @Test
+    fun disablingAutomaticCleanupDoesNotReleaseTheWritingToolsModel() {
+        val model = "qwen3-06b-editing"
+        markModelInstalled(model)
+        SpeakSettings.save(context, SpeakConfig(semanticModelId = model, semanticEnabled = true, writingTools = true))
+        val manual = SpeakSettings.setTextCleanupEnabled(context, false)
+        assertTrue(manual.writingTools && manual.references(model))
+        assertFalse(manual.references(ModelCatalog.DEFAULT_SEMANTIC_MODEL_ID))
+        val stopped = SpeakSettings.stopUsingModel(context, model)
+        assertFalse(stopped.writingTools || stopped.references(model))
+        assertEquals(stopped, SpeakSettings.load(context))
+    }
+
+    @Test
     fun cleanupSelectionSurvivesReloadAndLegacySettingsKeepTheirOriginalModel() {
         val selected = SpeakConfig(semanticModelId = "qwen3-17b-editing")
         assertEquals("gemma-4-e2b-editing", SpeakSettings.load(context).semanticModelId)
