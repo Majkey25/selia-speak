@@ -331,13 +331,15 @@
     <string name="writing_field">Úprava celého pole</string>
     <string name="writing_apply_selection">Nahradit výběr</string>
     <string name="writing_apply_field">Nahradit celé pole</string>
-    <string name="writing_review">Před nahrazením textu návrh zkontrolujte.</string>
+    <string name="writing_review">Před nahrazením zkontrolujte znění i význam textu.</string>
     <string name="writing_progress">Upravuji v zařízení…</string>
     <string name="writing_missing">V aplikaci DictaTap si v části Úprava textu stáhněte a vyberte místní model.</string>
     <string name="writing_long">Vyberte kratší část textu nebo zkraťte hlasový pokyn.</string>
     <string name="writing_same">Bez navržených změn.</string>
     <string name="writing_error">Návrh se nepovedl. Rozepsaný text zůstal beze změny.</string>
     <string name="writing_failed">Editor nepotvrdil změnu. Zkontrolujte text v poli.</string>
+    <string name="writing_recover_title">Zkontrolujte text v poli</string>
+    <string name="writing_recover">Editor nepotvrdil změnu. Po dobu jedné minuty můžete do systémové schránky zkopírovat návrh níže nebo celý původní obsah pole.</string>
     <string name="writing_instruction">Řekněte, jak text upravit, a klepněte na Zastavit.</string>
     <string name="writing_minimize">Sbalit nástroje pro psaní</string>
     <string name="writing_choices">Vyberte opravy, které chcete použít.</string>

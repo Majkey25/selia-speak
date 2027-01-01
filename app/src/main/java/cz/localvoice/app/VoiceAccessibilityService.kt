@@ -2479,7 +2479,13 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (status != DraftWrite.APPLIED) {
                 // Some editors accept the text but refuse to move the caret. Restore only our own write.
                 restoreDraft(write.draft)
-                toast(getString(R.string.writing_failed))
+                // A filter can also truncate the rest of the field. Never overwrite an unknown change.
+                val active = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
+                if (state == State.READY && configuration == saved && active != null &&
+                    active.node == current.node && active.windowId == current.windowId &&
+                    active.packageName == current.packageName && active.viewId == current.viewId) {
+                    offerCopy(proposal, target.facts.text, R.string.writing_recover, R.string.writing_recover_title)
+                } else toast(getString(R.string.writing_failed))
             } else if (state == State.READY && configuration == saved) {
                 undo = UndoSnapshot(write.destination, target, null, false)
                 showUndo()
@@ -3067,11 +3073,12 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     internal fun offerCopy(
         text: String, originalTranscript: String? = null, @StringRes message: Int = R.string.copy_result_message,
+        @StringRes title: Int = R.string.copy_result_title,
     ) {
         dismissCopy()
         val original = originalTranscript?.takeIf { it.isNotBlank() && it != text }
         val dialog = AlertDialog.Builder(dialogContext())
-            .setTitle(R.string.copy_result_title)
+            .setTitle(title)
             .setMessage(getString(message) + "\n\n" + text)
             .setIcon(R.drawable.ic_copy)
             .setPositiveButton(if (original == null) R.string.copy_result else R.string.copy_edited_result, null)

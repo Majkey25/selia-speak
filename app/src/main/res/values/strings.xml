@@ -331,13 +331,15 @@
     <string name="writing_field">Edit entire field</string>
     <string name="writing_apply_selection">Replace selection</string>
     <string name="writing_apply_field">Replace entire field</string>
-    <string name="writing_review">Check the suggestion before replacing text.</string>
+    <string name="writing_review">Check the wording and meaning before replacing text.</string>
     <string name="writing_progress">Editing on this device…</string>
     <string name="writing_missing">Download and select a local model under Text cleanup in DictaTap.</string>
     <string name="writing_long">Select a shorter passage or use a shorter voice instruction.</string>
     <string name="writing_same">No changes suggested.</string>
     <string name="writing_error">No usable suggestion. Your draft is unchanged.</string>
     <string name="writing_failed">The editor did not confirm the change. Check the field.</string>
+    <string name="writing_recover_title">Check the text in the field</string>
+    <string name="writing_recover">The editor did not confirm the change. For one minute, you can copy the suggestion below or the entire original field to the system clipboard.</string>
     <string name="writing_instruction">Say how to change the text, then tap Stop.</string>
     <string name="writing_minimize">Minimize writing tools</string>
     <string name="writing_choices">Choose which corrections to keep.</string>

@@ -3,7 +3,6 @@ package cz.localvoice.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -20,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.StringRes
+import androidx.core.graphics.toColorInt
 
 /** Keep input focus and the keyboard in the original app, even during review. */
 internal class WritingPanel(
@@ -33,10 +33,10 @@ internal class WritingPanel(
 ) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val metrics get() = context.resources.displayMetrics
-    private val ink = Color.parseColor(if (dark) "#F1F4FC" else "#14213B")
-    private val surface = Color.parseColor(if (dark) "#192338" else "#FAFBFF")
-    private val accent = Color.parseColor(if (dark) "#AEC9FF" else "#1F50C0")
-    private val tint = Color.parseColor(if (dark) "#2B3C5C" else "#E6EEFF")
+    private val ink = (if (dark) "#F1F4FC" else "#14213B").toColorInt()
+    private val surface = (if (dark) "#192338" else "#FAFBFF").toColorInt()
+    private val accent = (if (dark) "#AEC9FF" else "#1F50C0").toColorInt()
+    private val tint = (if (dark) "#2B3C5C" else "#E6EEFF").toColorInt()
     private val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val scroll = ScrollView(context).apply { addView(content) }
     private val selected = target.selectedText.isNotEmpty()
@@ -110,6 +110,7 @@ internal class WritingPanel(
 
     fun working() {
         clear()
+        panel.keepScreenOn = true
         panel.accessibilityPaneTitle = context.getString(R.string.writing_progress)
         content.addView(label(R.string.writing_progress))
         row(button(R.string.cancel) { onClose() })
@@ -156,6 +157,7 @@ internal class WritingPanel(
     }
 
     private fun clear() {
+        panel.keepScreenOn = false
         content.removeAllViews()
         scroll.scrollTo(0, 0)
     }

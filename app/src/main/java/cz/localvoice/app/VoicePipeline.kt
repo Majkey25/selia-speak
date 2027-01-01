@@ -802,6 +802,7 @@ class SemanticEngine(
             val request = action.request(source, spoken)
             val config = ConversationConfig(
                 systemInstruction = Contents.of(action.prompt() + if (model.family == ModelFamily.QWEN) "\n/no_think" else ""),
+                initialMessages = action.example(),
                 samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0, seed = 42),
                 maxOutputToken = 1_024,
                 thinkingConfig = ThinkingConfig(enableThinking = false),

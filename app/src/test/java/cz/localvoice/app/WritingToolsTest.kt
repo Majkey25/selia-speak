@@ -46,6 +46,8 @@ class WritingToolsTest {
             assertFailsWith<IllegalArgumentException> { WritingAction.result(reply) }
         }
         assertEquals("Ano.", WritingAction.result("""{"text":"Ano."}"""))
+        assertEquals("Ano.", WritingAction.result("```json\n{\"text\":\"Ano.\"}\n```"))
+        assertFailsWith<IllegalArgumentException> { WritingAction.result("```json\n{\"text\":\"Ano.\"}\n``` extra") }
     }
 
     @Test fun correctionsCanBeRejectedIndependentlyWithoutSplittingEmoji() {

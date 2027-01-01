@@ -296,6 +296,11 @@ class ServiceSettingsRefreshTest {
             val pencil = requireNotNull(service.bubbleAction(R.string.writing_tools))
             pencil.performClick()
             assertEquals("Hello World", panel()?.target?.writingSource)
+            val view = ReflectionHelpers.getField<View>(requireNotNull(panel()), "panel")
+            panel()?.working()
+            assertTrue(view.keepScreenOn)
+            panel()?.menu()
+            assertFalse(view.keepScreenOn)
             service.onInterrupt()
             assertEquals("Hello World", panel()?.target?.writingSource)
             val draining = Job()
@@ -325,7 +330,12 @@ class ServiceSettingsRefreshTest {
     }
 
     @Test
-    fun writingRestoresTheOriginalWhenAnEditorAcceptsTextButRefusesTheCaret() {
+    fun writingRestoresTheOriginalWhenAnEditorAcceptsTextButRefusesTheCaret() = rejectedWritingEdit(truncate = false)
+
+    @Test
+    fun writingOffersTheWholeOriginalWhenAnEditorTruncatesTheReplacement() = rejectedWritingEdit(truncate = true)
+
+    private fun rejectedWritingEdit(truncate: Boolean) {
         enableDictation()
         markInstalled(requireNotNull(ModelCatalog.byId(SpeakSettings.load(context).activeModelId)))
         SpeakSettings.setWritingTools(context, true)
@@ -342,8 +352,9 @@ class ServiceSettingsRefreshTest {
                 AccessibilityNodeInfo.ACTION_SET_TEXT -> {
                     val text = args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString()
                     writes += text
-                    node.text = text
-                    node.setTextSelection(text.length, text.length)
+                    val stored = if (truncate) text.take(7) else text
+                    node.text = stored
+                    node.setTextSelection(stored.length, stored.length)
                     shadowOf(editor).setRoot(node)
                     true
                 }
@@ -358,8 +369,19 @@ class ServiceSettingsRefreshTest {
             ReflectionHelpers.callInstanceMethod<Unit>(service, "replaceWriting",
                 ReflectionHelpers.ClassParameter.from(String::class.java, "phrase"))
             idle()
-            assertEquals(listOf("A phrase here", "A word here"), writes)
-            assertEquals("A word here", node.text)
+            if (truncate) {
+                assertEquals(listOf("A phrase here"), writes)
+                assertEquals("A phras", node.text)
+                val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+                assertEquals(context.getString(R.string.writing_recover) + "\n\nphrase", shadowOf(dialog).message)
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+                idle()
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                assertEquals("A word here", clipboard.primaryClip?.getItemAt(0)?.text)
+            } else {
+                assertEquals(listOf("A phrase here", "A word here"), writes)
+                assertEquals("A word here", node.text)
+            }
         } finally {
             controller.destroy()
         }

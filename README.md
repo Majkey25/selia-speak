@@ -82,17 +82,22 @@ panel heading to move it. Collapse it to keep typing with your keyboard.
 - Check the suggestion. **Replace selection** or **Replace entire field**
   applies it. **Undo** restores the earlier text and selection. Changing the
   target, text or selection closes the panel.
+- If an app cuts off the replacement, check the field. The recovery dialog
+  lets you copy the suggestion or the entire original field for one minute.
 
 **Fix spacing** works without an editing model. For other text edits and
 natural speech, download and select a model under **Text cleanup**. You can
 then turn automatic cleanup off for the regular microphone. Choosing **Stop
-using this model** on the active cleanup model also turns off the pencil. Speech actions
-also need a local speech model. The pencil uses only local models even if
-you enabled cloud providers for the regular microphone.
+using this model** on the active cleanup model also turns off the pencil.
+Speech actions also need a local speech model. The pencil uses only local
+models even if you enabled cloud providers for the regular microphone.
 
 Edit up to 1,500 characters at once. A long voice instruction or multibyte
 text may require a smaller selection. Small models can miss corrections or
-change the meaning. Check names, numbers and dates before accepting.
+change the meaning. Check names, numbers and dates before accepting. For
+Czech translation, prefer Qwen3 1.7B over 0.6B if your device has enough
+memory. Only the larger of these two models translated our short test
+sentences correctly in both directions.
 
 ## Choose a speech model
 
