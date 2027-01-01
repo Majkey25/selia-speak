@@ -1,22 +1,27 @@
 # DictaTap
 
 [Get the latest Android release](https://github.com/Majkey25/selia-speak/releases/latest) ·
-[Release source](https://github.com/Majkey25/selia-speak/tree/v1.2.2) ·
-[Voice guide](https://github.com/Majkey25/selia-speak/blob/v1.2.2/docs/READ_ALOUD.md) ·
-[Changes](https://github.com/Majkey25/selia-speak/blob/v1.2.2/CHANGELOG.md)
+[Release source](https://github.com/Majkey25/selia-speak/tree/v1.3.0) ·
+[Writing tools](https://github.com/Majkey25/selia-speak/blob/v1.3.0/README.md#write-and-edit-offline) ·
+[Voice guide](https://github.com/Majkey25/selia-speak/blob/v1.3.0/docs/READ_ALOUD.md) ·
+[Changes](https://github.com/Majkey25/selia-speak/blob/v1.3.0/CHANGELOG.md)
 
 Selia Speak is now DictaTap. Update the existing app to keep your models and settings.
 
-DictaTap 1.2.2 lets you dictate offline with your usual keyboard and read
-visible text aloud. The speech model loads while you speak and stays ready for
-the next dictation, so your words arrive sooner. In **Read aloud**, choose Czech or English, pick a Pocket
+DictaTap 1.3.0 adds a floating writing panel that works with your usual keyboard.
+Enable **Offline writing tools** and tap the pencil beside the microphone.
+Select a passage or edit the whole draft. Proofread, rephrase, translate or
+give a spoken instruction. Review the suggestion before replacing text.
+The panel uses local models even if you have cloud providers enabled for the microphone.
+
+To hear visible text, open **Read aloud**, choose Czech or English, pick a Pocket
 TTS voice and tap **Download and use voice**. Try a sample before enabling
 screen reading. You can also import a compatible speaker profile.
 
 ## Development branch
 
 This branch contains an earlier implementation. Use the release source above
-to build version 1.2.2 or review its voice models and licenses.
+to build version 1.3.0 or review its voice models and licenses.
 
 Development build. Native speech recognition passed on Huawei Android 10 and an
 Android 9 emulator, including offline inference. Full floating-dictation acceptance
