@@ -17,7 +17,7 @@
 <header>
   <h1>DictaTap</h1>
   <p>DictaTap was previously called Selia Speak. The app ID and data practices remain the same.</p>
-  <p>Privacy policy and terms | Updated <time datetime="2026-12-17">17 December 2026</time></p>
+  <p>Privacy policy and terms | Updated <time datetime="2027-01-01">1 January 2027</time></p>
   <nav aria-label="Legal sections">
     <a href="#privacy">Privacy</a>
     <a href="#reader">Read aloud</a>
@@ -47,7 +47,7 @@
     Some editors omit the input type but expose an editable field with a text replacement action.
     DictaTap supports those fields and cannot reliably identify unmarked numeric input.
     Password flags still block dictation.</p>
-  <p>The microphone records only when you start dictation or a model benchmark.
+  <p>The microphone records only when you start dictation, a spoken edit or a model benchmark.
     A dictation can last up to 15 minutes. DictaTap holds audio and transcripts in memory
     for processing and briefly keeps the preceding field text for Undo.
     It saves no recordings or dictation history. Local text cleanup edits the current dictation.
@@ -55,6 +55,15 @@
   <p>Inserted text is subject to the receiving app's data practices.
     DictaTap copies a result only when you choose a copy action and marks it as sensitive
     where Android supports that flag. Android and other apps control clipboard access and retention.</p>
+
+  <h3>Optional offline writing tools</h3>
+  <p>When you enable the floating pencil and open its panel, DictaTap reads the active field and
+    selection through Android accessibility. Editing uses the selected passage or, if nothing is
+    selected, the whole draft. The panel processes text and any spoken instructions on this device,
+    even if you have enabled cloud providers for the separate microphone. It keeps no edit history.
+    You review suggested changes before replacing existing text. Undo briefly retains the previous field in memory.
+    If the editor does not confirm a replacement, you can choose to copy the suggestion or the entire
+    original field. The recovery dialog closes after one minute.</p>
 
   <h3 id="reader">Optional Read aloud</h3>
   <p>In versions that include Read aloud, the feature is off by default and requires separate agreement.

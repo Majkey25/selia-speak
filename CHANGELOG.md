@@ -3,6 +3,12 @@
 [GitHub releases](https://github.com/Majkey25/selia-speak/releases) include a
 signed APK, checksum and release notes.
 
+## DictaTap 1.3.0 - 2027-01-01
+
+- Enable **Offline writing tools** to open a movable panel beside the microphone. Choose natural or verbatim dictation for one recording without changing your usual microphone settings.
+- Proofread, rewrite, change the tone, translate to Czech or English, or speak an editing instruction. Review changes to the selection or entire draft before applying them. Undo restores the previous text and selection.
+- The panel uses local models even when the regular microphone uses cloud providers. Fixing spaces needs no editing model.
+
 ## DictaTap 1.2.2 - 2026-12-29
 
 - The language filter prepares names off the main thread and reuses them when reopened. Smallest first now sorts by download size, including recommended models.

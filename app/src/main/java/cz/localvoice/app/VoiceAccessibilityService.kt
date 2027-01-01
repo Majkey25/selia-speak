@@ -86,6 +86,11 @@ class VoiceAccessibilityService : AccessibilityService() {
     private lateinit var undoBubble: BubbleView
     private lateinit var rawBubble: BubbleView
     private lateinit var resizeBubble: BubbleView
+    private lateinit var pencil: BubbleView
+    private lateinit var pencilParams: WindowManager.LayoutParams
+    private var pencilAttached = false
+    private var writingPanel: WritingPanel? = null
+    private var writingJob: Job? = null
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var cancelParams: WindowManager.LayoutParams
     private lateinit var undoParams: WindowManager.LayoutParams
@@ -167,6 +172,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 microphonePosition = UserSettings.bubblePosition(this@VoiceAccessibilityService, orientation)
             } else {
                 cancelPendingStart()
+                closeWritingPanel()
                 configuration = runCatching { SpeakSettings.load(this@VoiceAccessibilityService) }.getOrNull()
             }
             refreshTarget()
@@ -184,7 +190,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             reader = next?.let {
                 ScreenReader(this, scope, it, canRead = {
                     !ServiceConnection.appVisible.value && !ServiceConnection.placementOpen.value &&
-                        pendingStart == null && session == null && rollbackJob?.isActive != true &&
+                        pendingStart == null && session == null && writingPanel == null && rollbackJob?.isActive != true &&
                         cleanupDrain?.isCompleted != false && retiredServiceScope?.isCompleted != false &&
                         (state == State.READY || state == State.HIDDEN)
                 }, excluded = ::excludedPackages)
@@ -215,7 +221,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) reader?.refresh()
-        if (session == null && pendingStart == null && undoHideJob == null && !rawAttached &&
+        if (session == null && pendingStart == null && writingPanel == null && undoHideJob == null && !rawAttached &&
             event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
         refreshTarget()
     }
@@ -224,6 +230,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         super.onConfigurationChanged(newConfig)
         if (!::bubble.isInitialized) return
         reader?.resize()
+        closeWritingPanel()
         val next = BubbleOrientation.from(newConfig)
         if (next != orientation) {
             bubbleDrag.cancelGesture()
@@ -236,7 +243,7 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         reader?.cancel()
-        // Android can interrupt feedback while the user is still dictating.
+        // Android can interrupt feedback while the user is still dictating or reviewing an edit.
         dismissCopy()
         if (BuildConfig.DEBUG) Log.d("SeliaSpeakRouting", "accessibility feedback interrupted")
     }
@@ -307,6 +314,12 @@ class VoiceAccessibilityService : AccessibilityService() {
             show(R.drawable.ic_close, Color.rgb(65, 65, 65), R.string.cancel_recording)
             setOnClickListener { cancelRecording() }
         }
+        pencilParams = WindowManager.LayoutParams().apply { copyFrom(cancelParams) }
+        pencil = BubbleView(this).apply {
+            show(R.drawable.ic_edit, Color.rgb(32, 54, 95), R.string.writing_tools)
+            tooltipText = contentDescription
+            setOnClickListener { openWritingPanel() }
+        }
         undoParams = WindowManager.LayoutParams(
             dp(48),
             dp(48),
@@ -362,7 +375,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         pending.job.cancel()
     }
 
-    private fun startRecording() {
+    private fun startRecording() = startRecording(null, null)
+
+    private fun startRecording(local: LocalRecording?, target: FieldSnapshot?) {
+        closeWritingPanel()
         reader?.cancel()
         if (pendingStart != null) {
             cancelPendingStart()
@@ -377,10 +393,12 @@ class VoiceAccessibilityService : AccessibilityService() {
         cleanupDrain = null
         retiredServiceScope = null
         dismissCopy()
-        val config = runCatching { SpeakSettings.load(this) }.getOrElse {
+        val saved = runCatching { SpeakSettings.load(this) }.getOrElse {
             toast(getString(R.string.dictation_settings_invalid))
             return
         }
+        if (local != null && !saved.writingTools) return
+        val config = local?.config(saved) ?: saved
         if (!config.enabled || !UserSettings.accessibilityDisclosureAccepted(this)) return
         val activeWindows = windows
         if (!keyboardVisible(activeWindows)) return
@@ -393,6 +411,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         val original = FieldSnapshot.from(facts)
+        if (target != null && !FieldTargetPolicy.isFresh(target, facts)) return
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 // The same tap stops reading aloud and starts dictation once the voice is released.
@@ -401,14 +420,18 @@ class VoiceAccessibilityService : AccessibilityService() {
                     return@launch
                 }
                 // Keystore access and model installation checks can wait on storage or another download.
-                val setup = withContext(Dispatchers.IO) { recordingSetup(config) }
+                val setup = withContext(Dispatchers.IO) { recordingSetup(config, local) }
                 if (state != State.READY || !overlayAttached || ServiceConnection.placementOpen.value ||
                     !UserSettings.accessibilityDisclosureAccepted(this@VoiceAccessibilityService) ||
-                    SpeakSettings.load(this@VoiceAccessibilityService) != config) return@launch
+                    SpeakSettings.load(this@VoiceAccessibilityService) != saved) return@launch
                 val current = dictationField()?.takeUnless { isMicrophonePlacementField(it) }
                     ?.toFacts(excludedPackages()) ?: return@launch
                 if (!FieldTargetPolicy.isFresh(original, current)) return@launch
-                beginCapture(config, original, setup)
+                if (local != null && local != LocalRecording.VERBATIM && SpeakSettings.semanticModel(config) !in setup.installed) {
+                    toast(getString(R.string.writing_missing))
+                    return@launch
+                }
+                beginCapture(config, original, setup, saved, local)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -428,13 +451,14 @@ class VoiceAccessibilityService : AccessibilityService() {
         val installed: Set<ModelSpec>,
     )
 
-    private fun recordingSetup(config: SpeakConfig): RecordingSetup {
+    private fun recordingSetup(config: SpeakConfig, local: LocalRecording?): RecordingSetup {
         val repository = ModelRepository(this)
-        val transcription = cloudSettings.active(CloudTask.TRANSCRIPTION)
-        val cleanup = cloudSettings.active(CloudTask.CLEANUP)
+        val transcription = if (local == null) cloudSettings.active(CloudTask.TRANSCRIPTION) else null
+        val cleanup = if (local == null) cloudSettings.active(CloudTask.CLEANUP) else null
         val candidates = buildSet<ModelSpec> {
             if (transcription != null) return@buildSet
-            add(ModelCatalog.formatter)
+            if (local == null || local == LocalRecording.NATURAL) add(ModelCatalog.formatter)
+            if (local != null && local != LocalRecording.VERBATIM) add(SpeakSettings.semanticModel(config))
             if (config.routingEnabled) {
                 config.routes.values.mapNotNullTo(this, ModelCatalog::byId)
                 ModelCatalog.byId(config.detectorModelId)?.let(::add)
@@ -444,7 +468,9 @@ class VoiceAccessibilityService : AccessibilityService() {
         return RecordingSetup(repository, transcription, cleanup, candidates.filterTo(mutableSetOf(), repository::isInstalled))
     }
 
-    private fun beginCapture(config: SpeakConfig, original: FieldSnapshot, setup: RecordingSetup) {
+    private fun beginCapture(
+        config: SpeakConfig, original: FieldSnapshot, setup: RecordingSetup, saved: SpeakConfig, local: LocalRecording?,
+    ) {
         val selected = ModelCatalog.byId(config.activeModelId)
         val transcription = setup.transcription
         val cleanup = setup.cleanup
@@ -507,6 +533,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             // Loading a directly selected model shows nothing in the editor, and the next dictation
             // waits for the same native work, so the microphone need not.
             awaitsRecognition = batchAudio != null && (!directBatch || directOrukeet),
+            saved = saved, local = local,
         )
         if (BuildConfig.DEBUG && livePreviewRequested) {
             running.formatterInputForTest = nextFormatterInputForTest.getAndSet(null)
@@ -537,6 +564,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                 durationLimitSeconds = if (transcription != null) CloudDictation.MAX_AUDIO_SECONDS else AudioCapture.DEFAULT_LIMIT_SECONDS,
                 onLimit = { finishCaptureAutomatically(running) })
             setState(State.LISTENING)
+            if (local == LocalRecording.INSTRUCTION) toast(getString(R.string.writing_instruction))
             if ((previewNeeded || orukeetPreview) && !running.localCleanup &&
                 running.formatting != null && supportsFormatting(config.language)) {
                 running.formatterPreparation = scope.launch { running.formatting.prepare() }
@@ -563,7 +591,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val worker = scope.async {
             SemanticEngine.processWork.withLock {
                 val model = SpeakSettings.semanticModel(running.config)
-                val engine = SemanticEngine(this@VoiceAccessibilityService, model)
+                val engine = SemanticEngine(this@VoiceAccessibilityService, model, running.local == LocalRecording.NATURAL)
                 var verification: Result<Unit>? = null
                 try {
                     running.cleanup.run(
@@ -661,6 +689,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (running.phrasePreview) running.stopPreviewInput()
         processingJob = scope.launch {
             var rawText: String? = null
+            var instruction: String? = null
             var committed = false
             try {
                 if (running.cleanupEnabled) {
@@ -763,6 +792,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (session === running && !offerPartialPreview(running)) {
                         toast(getString(R.string.dictation_no_words))
                     }
+                    return@launch
+                }
+                if (running.local == LocalRecording.INSTRUCTION) {
+                    instruction = transcript
                     return@launch
                 }
                 rawText = transcript
@@ -876,7 +909,10 @@ class VoiceAccessibilityService : AccessibilityService() {
                     if (committed) {
                         setState(State.READY)
                         showUndo()
-                    } else resetTargetState()
+                    } else {
+                        resetTargetState()
+                        instruction?.let { openWritingPanel(running.draft.original, it) }
+                    }
                 }
             }
         }
@@ -931,7 +967,7 @@ class VoiceAccessibilityService : AccessibilityService() {
                         val started = if (measure) SystemClock.elapsedRealtime() else 0L
                         verifyModel(running, model)
                         val verifiedAt = if (measure) SystemClock.elapsedRealtime() else 0L
-                        SemanticEngine(this@VoiceAccessibilityService, model).use { engine ->
+                        SemanticEngine(this@VoiceAccessibilityService, model, running.local == LocalRecording.NATURAL).use { engine ->
                             if (measure) engine.prepare()
                             val initializedAt = if (measure) SystemClock.elapsedRealtime() else 0L
                             engine.editSession(transcript, language).also {
@@ -1043,7 +1079,7 @@ class VoiceAccessibilityService : AccessibilityService() {
     private fun requireCurrentDictation(running: DictationSession) {
         val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
         if (session === running && state == State.PROCESSING && current != null && running.accepts(current) &&
-            UserSettings.accessibilityDisclosureAccepted(this) && SpeakSettings.load(this) == running.config &&
+            UserSettings.accessibilityDisclosureAccepted(this) && SpeakSettings.load(this) == running.saved &&
             CloudTask.entries.all { running.profile(it) == null || running.profile(it) == cloudSettings.active(it) }) return
         if (session === running) {
             cancelSession()
@@ -2329,6 +2365,134 @@ class VoiceAccessibilityService : AccessibilityService() {
                 (!config.routingAutomaticFallback || SpeakSettings.automaticFallbackModel(config)?.id == model.id)
         }
 
+    private fun openWritingPanel(expected: FieldSnapshot? = null, instruction: String? = null) {
+        if (state != State.READY || configuration?.writingTools != true || pendingStart != null ||
+            rollbackJob?.isActive == true || !UserSettings.accessibilityDisclosureAccepted(this)) return
+        if (writingPanel != null) return closeWritingPanel()
+        val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages()) ?: return
+        if (expected != null && !FieldTargetPolicy.isFresh(expected, current)) return
+        reader?.cancel()
+        dismissCopy()
+        val target = FieldSnapshot.from(current)
+        val dark = appearance.theme.isDark(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES)
+        val panel = WritingPanel(this, dark, target, ::closeWritingPanel,
+            onRecord = { startRecording(it, target) },
+            onRewrite = { rewrite(it) },
+            onReplace = ::replaceWriting,
+        )
+        writingPanel = panel
+        subscribeToEditorEvents()
+        try {
+            panel.show()
+        } catch (_: WindowManager.BadTokenException) {
+            return closeWritingPanel()
+        } catch (_: WindowManager.InvalidDisplayException) {
+            return closeWritingPanel()
+        }
+        if (instruction != null) rewrite(WritingAction.VOICE, instruction)
+    }
+
+    private fun closeWritingPanel() {
+        val panel = writingPanel ?: return
+        writingPanel = null
+        writingJob?.let {
+            if (!it.isCompleted) {
+                cleanupDrain = it
+                it.cancel()
+            }
+        }
+        writingJob = null
+        panel.dismiss()
+        subscribeToEditorEvents()
+        // The last window event can arrive before native cancellation frees the reading voice.
+        if (reader != null) scope.launch {
+            cleanupDrain?.join()
+            reader?.refresh()
+        }
+    }
+
+    private fun rewrite(action: WritingAction, spoken: String? = null) {
+        val panel = writingPanel ?: return
+        val config = configuration ?: return
+        val source = panel.target.writingSource.trim()
+        if (writingJob?.isActive == true) return
+        if (cleanupDrain?.isCompleted == false || retiredServiceScope?.isCompleted == false) {
+            return panel.menu(R.string.dictation_local_processing)
+        }
+        if (runCatching { action.request(source, spoken) }.isFailure) return panel.menu(R.string.writing_long)
+        panel.working()
+        writingJob = scope.launch {
+            try {
+                if (!ReaderPlayback.awaitIdle()) return@launch panel.menu(R.string.writing_error)
+                val model = SpeakSettings.semanticModel(config)
+                val proposal = withContext(Dispatchers.Default) {
+                    SemanticEngine.processWork.withLock {
+                        val repository = ModelRepository(this@VoiceAccessibilityService)
+                        if (!repository.isInstalled(model)) return@withLock null
+                        val lease = repository.acquireVerified(model) ?: throw ModelIntegrityException()
+                        lease.use {
+                            val memory = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo)
+                            SpeechEngineCache.shared.release { ModelCatalog.allowsLiveCleanup(it, model, memory.totalMem) }
+                            if (!NativeModelGate.tryReserveCleanup(model, memory.totalMem)) throw CleanupPreparingException()
+                            try {
+                                SemanticEngine(this@VoiceAccessibilityService, model).use { engine ->
+                                    engine.rewrite(action, source, spoken)
+                                }
+                            } finally {
+                                NativeModelGate.releaseCleanup()
+                            }
+                        }
+                    }
+                }
+                if (writingPanel !== panel) return@launch
+                val current = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
+                if (current == null || !FieldTargetPolicy.isFresh(panel.target, current)) return@launch closeWritingPanel()
+                if (proposal == null) panel.menu(R.string.writing_missing)
+                else panel.review(proposal, proofread = action == WritingAction.PROOFREAD)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (writingPanel === panel) panel.menu(when (error) {
+                    is ModelIntegrityException -> R.string.dictation_model_invalid
+                    is CleanupPreparingException -> R.string.dictation_processing
+                    else -> R.string.writing_error
+                })
+            }
+        }
+    }
+
+    private fun replaceWriting(proposal: String) {
+        val target = writingPanel?.target ?: return
+        closeWritingPanel()
+        if (state != State.READY || rollbackJob?.isActive == true || pendingStart != null ||
+            !UserSettings.accessibilityDisclosureAccepted(this)) return
+        val saved = runCatching { SpeakSettings.load(this) }.getOrNull()
+        if (saved != configuration || saved?.enabled != true || !saved.writingTools) return
+        val node = dictationField()?.takeIf { it.refresh() } ?: return
+        val excluded = excludedPackages()
+        val current = node.toFacts(excluded) ?: return
+        val result = target.writingReplacement(proposal, current) ?: return toast(getString(R.string.writing_failed))
+        val write = PendingFieldWrite(FieldDraft(target), result.text, result.cursor, result.cursor)
+        rollbackJob = scope.launch {
+            val status = applyFieldWrite(write, node, current, excluded, null, ::dictationField, AckTimeout.SETTLE_FOR_ROLLBACK)
+            if (status != DraftWrite.APPLIED) {
+                // Some editors accept the text but refuse to move the caret. Restore only our own write.
+                restoreDraft(write.draft)
+                // A filter can also truncate the rest of the field. Never overwrite an unknown change.
+                val active = dictationField()?.takeIf { it.refresh() }?.toFacts(excludedPackages())
+                if (state == State.READY && configuration == saved && active != null &&
+                    active.node == current.node && active.windowId == current.windowId &&
+                    active.packageName == current.packageName && active.viewId == current.viewId) {
+                    offerCopy(proposal, target.facts.text, R.string.writing_recover, R.string.writing_recover_title)
+                } else toast(getString(R.string.writing_failed))
+            } else if (state == State.READY && configuration == saved) {
+                undo = UndoSnapshot(write.destination, target, null, false)
+                showUndo()
+            }
+        }
+    }
+
     private fun restoreLastEdit(useRaw: Boolean) {
         val saved = undo ?: return hideUndo(clearSnapshot = true)
         val raw = if (useRaw) saved.raw ?: return else null
@@ -2518,6 +2682,10 @@ class VoiceAccessibilityService : AccessibilityService() {
             return
         }
         val excluded = excludedPackages()
+        writingPanel?.let { panel ->
+            val current = node?.takeIf { it.refresh() }?.toFacts(excluded)
+            if (!hasKeyboard || current == null || !FieldTargetPolicy.isFresh(panel.target, current)) closeWritingPanel()
+        }
         pendingStart?.let { pending ->
             // A focus change followed by a return to the same field must also revoke the earlier tap.
             val current = node?.toFacts(excluded)
@@ -2536,7 +2704,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val targetLost = running != null && (facts == null || !running.accepts(facts))
         // Only local speech or a dictation the user already finished can proceed without a visible field.
         val fieldGone = node == null && (state == State.PROCESSING || state == State.LISTENING && running?.usesCloud != true)
-        if (running != null && running.config != config || targetLost && !fieldGone) {
+        if (running != null && running.saved != config || targetLost && (!fieldGone || running.local == LocalRecording.INSTRUCTION)) {
             cancelSession()
             toast(getString(R.string.target_lost))
             state = State.HIDDEN
@@ -2564,6 +2732,7 @@ class VoiceAccessibilityService : AccessibilityService() {
             if (session?.keepOriginal?.isCompleted == false) showRawBubble()
         }
         if (state == State.READY && undoHideJob != null) attachUndoView()
+        updatePencil()
     }
 
     private fun subscribeToEditorEvents(
@@ -2573,7 +2742,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         val selectionChanged = AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
         val requested = when {
             !enabled -> 0
-            session != null || pendingStart != null || rawAttached || undoHideJob != null -> textChanged or selectionChanged
+            session != null || pendingStart != null || writingPanel != null || rawAttached || undoHideJob != null ->
+                textChanged or selectionChanged
             editorKeyboardVisible -> textChanged
             else -> 0
         }
@@ -2616,6 +2786,8 @@ class VoiceAccessibilityService : AccessibilityService() {
     }
 
     private fun detachOverlay() {
+        closeWritingPanel()
+        hidePencil()
         cancelPendingStart()
         hideCancel()
         hideResize()
@@ -2624,6 +2796,29 @@ class VoiceAccessibilityService : AccessibilityService() {
         if (state != State.LISTENING) bubbleDrag.cancelGesture()
         runCatching { windowManager.removeView(bubble) }
         overlayAttached = false
+    }
+
+    private fun hidePencil() {
+        if (!pencilAttached) return
+        pencilAttached = false
+        windowManager.removeView(pencil)
+    }
+
+    private fun updatePencil() {
+        if (!overlayAttached || state != State.READY || configuration?.writingTools != true || undoAttached) {
+            hidePencil()
+            return
+        }
+        if (pencilAttached) return
+        positionActionBubble(pencilParams)
+        try {
+            windowManager.addView(pencil, pencilParams)
+            pencilAttached = true
+        } catch (_: WindowManager.BadTokenException) {
+            return
+        } catch (_: WindowManager.InvalidDisplayException) {
+            return
+        }
     }
 
     private fun showCancel() {
@@ -2693,6 +2888,10 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     private fun updateAttachedBubbleLayouts() {
         if (overlayAttached) windowManager.updateViewLayout(bubble, params)
+        if (pencilAttached) {
+            positionActionBubble(pencilParams)
+            windowManager.updateViewLayout(pencil, pencilParams)
+        }
         if (cancelAttached) {
             positionActionBubble(cancelParams)
             windowManager.updateViewLayout(cancelBubble, cancelParams)
@@ -2720,11 +2919,13 @@ class VoiceAccessibilityService : AccessibilityService() {
             undoHideJob = null
             removeUndoView()
             undo = null
+            updatePencil()
         }
     }
 
     private fun attachUndoView() {
         if (!overlayAttached || undoAttached || undo == null) return
+        hidePencil()
         positionActionBubble(undoParams)
         windowManager.addView(undoBubble, undoParams)
         undoAttached = true
@@ -2815,6 +3016,10 @@ class VoiceAccessibilityService : AccessibilityService() {
         state = value
         if (previous != value) reader?.refresh()
         if (!::bubble.isInitialized) return
+        if (value != State.READY) {
+            closeWritingPanel()
+            hidePencil()
+        }
         bubble.keepScreenOn = value == State.LISTENING
         // A release can only finish the action that was pressed. Hold to dictate spans Ready and Listening.
         if (value != previous && value != State.LISTENING) bubbleDrag.cancelGesture()
@@ -2868,11 +3073,12 @@ class VoiceAccessibilityService : AccessibilityService() {
 
     internal fun offerCopy(
         text: String, originalTranscript: String? = null, @StringRes message: Int = R.string.copy_result_message,
+        @StringRes title: Int = R.string.copy_result_title,
     ) {
         dismissCopy()
         val original = originalTranscript?.takeIf { it.isNotBlank() && it != text }
         val dialog = AlertDialog.Builder(dialogContext())
-            .setTitle(R.string.copy_result_title)
+            .setTitle(title)
             .setMessage(getString(message) + "\n\n" + text)
             .setIcon(R.drawable.ic_copy)
             .setPositiveButton(if (original == null) R.string.copy_result else R.string.copy_edited_result, null)
@@ -3105,6 +3311,8 @@ class VoiceAccessibilityService : AccessibilityService() {
         val transcription: CloudProfile?,
         val cloudCleanup: CloudProfile?,
         val awaitsRecognition: Boolean,
+        val saved: SpeakConfig,
+        val local: LocalRecording?,
     ) {
         var cloudBypassed = false
         val cleanupEnabled get() = if (cloudCleanup == null) config.semanticEnabled else !cloudBypassed
@@ -3121,7 +3329,7 @@ class VoiceAccessibilityService : AccessibilityService() {
         val fieldWork = Mutex()
         var pendingWrite: PendingFieldWrite? = null
         var lastAcknowledgedPreview: String? = null
-        var previewWritesBlocked = false
+        var previewWritesBlocked = local == LocalRecording.INSTRUCTION
         var formatterPreparation: Job? = null
         var formatterInputForTest: ((String, Boolean) -> String)? = null
         fun accepts(facts: FieldFacts): Boolean = pendingWrite?.accepts(facts) ?: draft.canRestore(facts)

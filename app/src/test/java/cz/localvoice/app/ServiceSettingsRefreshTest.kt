@@ -274,6 +274,144 @@ class ServiceSettingsRefreshTest {
     }
 
     @Test
+    fun writingPanelIsOptInAndDisappearsWhenTheSelectionOrFocusChanges() {
+        enableDictation()
+        val model = requireNotNull(ModelCatalog.byId(SpeakSettings.load(context).activeModelId))
+        markInstalled(model)
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val keyboard = keyboardWindow()
+        val editor = appWindow("Hello World")
+        val node = requireNotNull(editor.root)
+        node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+        shadowOf(node).setRefreshReturnValue(true)
+        shadowOf(editor).setRoot(node)
+        shadowOf(service).setWindows(listOf(keyboard, editor))
+        fun panel(): WritingPanel? = ReflectionHelpers.getField(service, "writingPanel")
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            assertNull(service.bubbleAction(R.string.writing_tools))
+            SpeakSettings.setWritingTools(context, true)
+            idle()
+            val pencil = requireNotNull(service.bubbleAction(R.string.writing_tools))
+            pencil.performClick()
+            assertEquals("Hello World", panel()?.target?.writingSource)
+            val view = ReflectionHelpers.getField<View>(requireNotNull(panel()), "panel")
+            panel()?.working()
+            assertTrue(view.keepScreenOn)
+            panel()?.menu()
+            assertFalse(view.keepScreenOn)
+            service.onInterrupt()
+            assertEquals("Hello World", panel()?.target?.writingSource)
+            val draining = Job()
+            ReflectionHelpers.setField(service, "cleanupDrain", draining)
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "rewrite",
+                ReflectionHelpers.ClassParameter.from(WritingAction::class.java, WritingAction.VOICE),
+                ReflectionHelpers.ClassParameter.from(String::class.java, "Shorten it"))
+            pencil.performClick()
+            assertTrue(ReflectionHelpers.getField<Job>(service, "cleanupDrain") === draining)
+            draining.complete()
+            pencil.performClick()
+            node.setTextSelection(0, 5)
+            shadowOf(editor).setRoot(node)
+            service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED))
+            assertNull(panel())
+            pencil.performClick()
+            assertEquals("Hello", panel()?.target?.writingSource)
+            shadowOf(service).setWindows(listOf(keyboard, appWindow("Another editor")))
+            service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_FOCUSED))
+            assertNull(panel())
+            SpeakSettings.setWritingTools(context, false)
+            idle()
+            assertNull(service.bubbleAction(R.string.writing_tools))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun writingRestoresTheOriginalWhenAnEditorAcceptsTextButRefusesTheCaret() = rejectedWritingEdit(truncate = false)
+
+    @Test
+    fun writingOffersTheWholeOriginalWhenAnEditorTruncatesTheReplacement() = rejectedWritingEdit(truncate = true)
+
+    private fun rejectedWritingEdit(truncate: Boolean) {
+        enableDictation()
+        markInstalled(requireNotNull(ModelCatalog.byId(SpeakSettings.load(context).activeModelId)))
+        SpeakSettings.setWritingTools(context, true)
+        val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        val service = controller.get()
+        val editor = appWindow("A word here")
+        val node = requireNotNull(editor.root)
+        node.setTextSelection(2, 6)
+        node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+        shadowOf(node).setRefreshReturnValue(true)
+        val writes = mutableListOf<String>()
+        shadowOf(node).setOnPerformActionListener { action, args ->
+            when (action) {
+                AccessibilityNodeInfo.ACTION_SET_TEXT -> {
+                    val text = args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString()
+                    writes += text
+                    val stored = if (truncate) text.take(7) else text
+                    node.text = stored
+                    node.setTextSelection(stored.length, stored.length)
+                    shadowOf(editor).setRoot(node)
+                    true
+                }
+                else -> false
+            }
+        }
+        shadowOf(editor).setRoot(node)
+        shadowOf(service).setWindows(listOf(keyboardWindow(), editor))
+        try {
+            AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+            requireNotNull(service.bubbleAction(R.string.writing_tools)).performClick()
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "replaceWriting",
+                ReflectionHelpers.ClassParameter.from(String::class.java, "phrase"))
+            idle()
+            if (truncate) {
+                assertEquals(listOf("A phrase here"), writes)
+                assertEquals("A phras", node.text)
+                val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+                assertEquals(context.getString(R.string.writing_recover) + "\n\nphrase", shadowOf(dialog).message)
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+                idle()
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                assertEquals("A word here", clipboard.primaryClip?.getItemAt(0)?.text)
+            } else {
+                assertEquals(listOf("A phrase here", "A word here"), writes)
+                assertEquals("A word here", node.text)
+            }
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun writingRecordingsBypassBothConfiguredCloudProfiles() {
+        val service = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
+        try {
+            val settings = ReflectionHelpers.callInstanceMethod<CloudSettings>(service.get(), "getCloudSettings")
+            val cache = ReflectionHelpers.getField<MutableMap<CloudTask, CloudSettings.Metadata>>(settings, "cache")
+            val profile = CloudProfile("custom", "https://dictation.invalid/v1", "fixture", true, askBeforeSending = false)
+            for (task in CloudTask.entries) {
+                settings.active(task)
+                cache[task] = CloudSettings.Metadata(profile, hasKey = true)
+            }
+            val setup = VoiceAccessibilityService::class.java.getDeclaredMethod(
+                "recordingSetup", SpeakConfig::class.java, LocalRecording::class.java).apply { isAccessible = true }
+            for (mode in LocalRecording.entries + listOf(null)) {
+                val value = setup.invoke(service.get(), SpeakConfig(writingTools = true), mode)
+                val expected = profile.takeIf { mode == null }
+                assertEquals(expected, ReflectionHelpers.getField<CloudProfile?>(value, "transcription"))
+                assertEquals(expected, ReflectionHelpers.getField<CloudProfile?>(value, "cleanup"))
+            }
+        } finally {
+            service.destroy()
+        }
+    }
+
+    @Test
     fun leavingTheEditorHidesTheMicrophoneEvenWhileTheKeyboardIsShown() {
         enableDictation()
         val controller = Robolectric.buildService(VoiceAccessibilityService::class.java).create()
